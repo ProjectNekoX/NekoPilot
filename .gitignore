@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+server/.venv/
+server/build/
+server/dist/
+
+# Local secrets & runtime data
+config.yaml
+.env
+.env.*
+logs/
+.cache/
+sandbox_workspace/
+
+# Wails / Node / Go
+desktop/build/bin/
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/frontend/wailsjs/
+desktop/frontend/package.json.md5

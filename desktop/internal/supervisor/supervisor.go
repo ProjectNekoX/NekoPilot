@@ -1,0 +1,279 @@
+package supervisor
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type EngineState struct {
+	Running   bool   `json:"running"`
+	PID       int    `json:"pid"`
+	LastError string `json:"last_error"`
+	PythonExe string `json:"python_exe"`
+}
+
+type Supervisor struct {
+	mu          sync.Mutex
+	repoRoot    string
+	configPath  string
+	adminSecret string
+	cmd         *exec.Cmd
+	running     bool
+	lastError   string
+	pythonExe   string
+	logs        []string
+	logFile     *os.File
+	logFilePath string
+	onLog       func(string)
+	onState     func(EngineState)
+}
+
+const maxServerLogBytes int64 = 5 * 1024 * 1024
+
+func New(repoRoot, configPath, adminSecret string, onLog func(string), onState func(EngineState)) *Supervisor {
+	return &Supervisor{
+		repoRoot:    repoRoot,
+		configPath:  configPath,
+		adminSecret: adminSecret,
+		logs:        make([]string, 0, 200),
+		logFilePath: filepath.Join(repoRoot, "logs", "server.log"),
+		onLog:       onLog,
+		onState:     onState,
+	}
+}
+
+func (s *Supervisor) appendLogFileLocked(line string) {
+	if s.logFilePath == "" {
+		return
+	}
+	if s.logFile == nil {
+		_ = os.MkdirAll(filepath.Dir(s.logFilePath), 0o755)
+		f, err := os.OpenFile(s.logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			return
+		}
+		s.logFile = f
+	}
+	if info, err := s.logFile.Stat(); err == nil && info.Size() >= maxServerLogBytes {
+		_ = s.logFile.Close()
+		s.logFile = nil
+		prev := s.logFilePath + ".1"
+		_ = os.Remove(prev)
+		_ = os.Rename(s.logFilePath, prev)
+		f, err := os.OpenFile(s.logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			return
+		}
+		s.logFile = f
+	}
+	ts := time.Now().Format("2006-01-02 15:04:05.000")
+	_, _ = fmt.Fprintf(s.logFile, "%s %s\n", ts, line)
+}
+
+func (s *Supervisor) closeLogFileLocked() {
+	if s.logFile != nil {
+		_ = s.logFile.Close()
+		s.logFile = nil
+	}
+}
+
+func (s *Supervisor) resolvePython() (string, string, error) {
+	candidates := []string{
+		filepath.Join(s.repoRoot, "server", ".venv", "Scripts", "python.exe"),
+		filepath.Join(s.repoRoot, ".venv", "Scripts", "python.exe"),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c, filepath.Join(s.repoRoot, "server", "src"), nil
+		}
+	}
+	if p, err := exec.LookPath("python"); err == nil {
+		return p, filepath.Join(s.repoRoot, "server", "src"), nil
+	}
+	return "", "", fmt.Errorf("python executable not found (checked server/.venv and PATH)")
+}
+
+func (s *Supervisor) Start() error {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return nil
+	}
+	pyExe, pySrc, err := s.resolvePython()
+	if err != nil {
+		s.lastError = err.Error()
+		s.mu.Unlock()
+		return err
+	}
+	s.pythonExe = pyExe
+
+	cmd := exec.Command(pyExe, "-m", "local_pc_mcp.cli", "serve", "--config", s.configPath)
+	cmd.Dir = s.repoRoot
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+
+	cacheRoot := filepath.Join(s.repoRoot, ".cache")
+	tmpDir := filepath.Join(cacheRoot, "tmp")
+	pycacheDir := filepath.Join(cacheRoot, "pycache")
+	_ = os.MkdirAll(tmpDir, 0o755)
+	_ = os.MkdirAll(pycacheDir, 0o755)
+
+	env := append(os.Environ(),
+		"LOCAL_PC_MCP_ADMIN_SECRET="+s.adminSecret,
+		"PYTHONUTF8=1",
+		"PYTHONUNBUFFERED=1",
+		"TEMP="+tmpDir,
+		"TMP="+tmpDir,
+		"XDG_CACHE_HOME="+cacheRoot,
+		"PYTHONPYCACHEPREFIX="+pycacheDir,
+	)
+	if _, statErr := os.Stat(pySrc); statErr == nil {
+		existing := os.Getenv("PYTHONPATH")
+		if existing != "" {
+			env = append(env, "PYTHONPATH="+pySrc+string(os.PathListSeparator)+existing)
+		} else {
+			env = append(env, "PYTHONPATH="+pySrc)
+		}
+	}
+	cmd.Env = env
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		s.lastError = err.Error()
+		s.mu.Unlock()
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		s.lastError = err.Error()
+		s.mu.Unlock()
+		return err
+	}
+
+	if err := cmd.Start(); err != nil {
+		s.lastError = err.Error()
+		s.mu.Unlock()
+		return err
+	}
+
+	s.cmd = cmd
+	s.running = true
+	s.lastError = ""
+	state := s.stateLocked()
+	s.mu.Unlock()
+
+	if s.onState != nil {
+		s.onState(state)
+	}
+
+	go s.pipeLogs(stdout, "[stdout] ")
+	go s.pipeLogs(stderr, "[stderr] ")
+	go s.waitExit(cmd)
+	return nil
+}
+
+func (s *Supervisor) Stop() error {
+	s.mu.Lock()
+	cmd := s.cmd
+	if !s.running || cmd == nil || cmd.Process == nil {
+		s.running = false
+		s.mu.Unlock()
+		return nil
+	}
+	pid := cmd.Process.Pid
+	s.mu.Unlock()
+
+	// Graceful kill on Windows via taskkill /T /F to ensure child uvicorn workers exit cleanly
+	_ = exec.Command("taskkill", "/PID", fmt.Sprintf("%d", pid), "/T", "/F").Run()
+	time.Sleep(250 * time.Millisecond)
+
+	s.mu.Lock()
+	s.running = false
+	s.cmd = nil
+	s.closeLogFileLocked()
+	state := s.stateLocked()
+	s.mu.Unlock()
+
+	if s.onState != nil {
+		s.onState(state)
+	}
+	return nil
+}
+
+func (s *Supervisor) Restart() error {
+	_ = s.Stop()
+	time.Sleep(300 * time.Millisecond)
+	return s.Start()
+}
+
+func (s *Supervisor) State() EngineState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateLocked()
+}
+
+func (s *Supervisor) Logs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]string, len(s.logs))
+	copy(cp, s.logs)
+	return cp
+}
+
+func (s *Supervisor) stateLocked() EngineState {
+	pid := 0
+	if s.cmd != nil && s.cmd.Process != nil && s.running {
+		pid = s.cmd.Process.Pid
+	}
+	return EngineState{
+		Running:   s.running,
+		PID:       pid,
+		LastError: s.lastError,
+		PythonExe: s.pythonExe,
+	}
+}
+
+func (s *Supervisor) pipeLogs(r io.Reader, prefix string) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := prefix + scanner.Text()
+		s.mu.Lock()
+		if len(s.logs) >= 200 {
+			s.logs = s.logs[1:]
+		}
+		s.logs = append(s.logs, line)
+		s.appendLogFileLocked(line)
+		s.mu.Unlock()
+		if s.onLog != nil {
+			s.onLog(line)
+		}
+	}
+}
+
+func (s *Supervisor) waitExit(cmd *exec.Cmd) {
+	err := cmd.Wait()
+	s.mu.Lock()
+	if s.cmd == cmd {
+		s.running = false
+		s.cmd = nil
+		if err != nil {
+			s.lastError = err.Error()
+		}
+		s.closeLogFileLocked()
+	}
+	state := s.stateLocked()
+	s.mu.Unlock()
+
+	if s.onState != nil {
+		s.onState(state)
+	}
+}

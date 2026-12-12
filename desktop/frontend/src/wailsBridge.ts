@@ -1,0 +1,131 @@
+import type {
+  AppConfig,
+  AuditEvent,
+  CacheCleanResult,
+  CacheStats,
+  DesktopSettings,
+  DeviceTrustState,
+  DiscoveredWindow,
+  EngineState,
+  HealthSnapshot,
+  OAuthState,
+  TunnelStatus,
+} from './types'
+
+interface WailsAppBinding {
+  WindowMinimize(): Promise<void>
+  WindowToggleMaximize(): Promise<void>
+  WindowClose(): Promise<void>
+  GetDesktopSettings(): Promise<DesktopSettings>
+  SaveDesktopSettings(
+    closeAction: string,
+    startMinimized: boolean,
+    autoStart: boolean,
+  ): Promise<DesktopSettings>
+  OpenCacheFolder(): Promise<void>
+  OpenConfigFolder(): Promise<void>
+  GetCacheStats(): Promise<CacheStats>
+  ClearCache(scope: string): Promise<CacheCleanResult>
+  GetConfig(): Promise<AppConfig>
+  GetConfigPath(): Promise<string>
+  SaveConfigAndRestart(cfg: AppConfig): Promise<void>
+  RotatePrimaryToken(): Promise<string>
+  PickWorkspaceDirectory(): Promise<string>
+  PickExecutableFile(): Promise<string>
+  GetEngineState(): Promise<EngineState>
+  GetEngineLogs(): Promise<string[]>
+  StartEngine(): Promise<void>
+  StopEngine(): Promise<void>
+  RestartEngine(): Promise<void>
+  GetHealth(): Promise<HealthSnapshot>
+  TriggerPanic(reason: string): Promise<void>
+  ResumeFromPanic(): Promise<void>
+  GetRecentAudit(limit: number, module: string, decision: string): Promise<AuditEvent[]>
+  DiscoverWindows(): Promise<DiscoveredWindow[]>
+  GetOAuthState(): Promise<OAuthState>
+  RevokeOAuthSession(tokenID: string): Promise<void>
+  RotateOAuthPasscode(): Promise<string>
+  GetDeviceTrustState(): Promise<DeviceTrustState>
+  ApproveDevice(approvalID: string): Promise<DeviceTrustState>
+  DenyDevice(approvalID: string): Promise<DeviceTrustState>
+  RemoveTrustedDevice(deviceKey: string): Promise<DeviceTrustState>
+  StartTunnel(): Promise<void>
+  StopTunnel(): Promise<void>
+  GetTunnelStatus(): Promise<TunnelStatus>
+  GetConnectionSnippets(): Promise<Record<string, string>>
+}
+
+interface WailsRuntime {
+  EventsOn(eventName: string, callback: (...data: unknown[]) => void): () => void
+  EventsOff(eventName: string): void
+}
+
+declare global {
+  interface Window {
+    go?: {
+      main?: {
+        App?: WailsAppBinding
+      }
+    }
+    runtime?: WailsRuntime
+  }
+}
+
+function getApp(): WailsAppBinding {
+  const binding = window.go?.main?.App
+  if (!binding) {
+    throw new Error('Wails runtime is not available (run inside NekoPilot desktop app).')
+  }
+  return binding
+}
+
+export const backend = {
+  isAvailable: () => Boolean(window.go?.main?.App),
+  windowMinimize: () => getApp().WindowMinimize(),
+  windowToggleMaximize: () => getApp().WindowToggleMaximize(),
+  windowClose: () => getApp().WindowClose(),
+  getDesktopSettings: () => getApp().GetDesktopSettings(),
+  saveDesktopSettings: (
+    closeAction: string,
+    startMinimized: boolean,
+    autoStart: boolean,
+  ) => getApp().SaveDesktopSettings(closeAction, startMinimized, autoStart),
+  openCacheFolder: () => getApp().OpenCacheFolder(),
+  openConfigFolder: () => getApp().OpenConfigFolder(),
+  getCacheStats: () => getApp().GetCacheStats(),
+  clearCache: (scope = 'all') => getApp().ClearCache(scope),
+  getConfig: () => getApp().GetConfig(),
+  getConfigPath: () => getApp().GetConfigPath(),
+  saveConfigAndRestart: (cfg: AppConfig) => getApp().SaveConfigAndRestart(cfg),
+  rotatePrimaryToken: () => getApp().RotatePrimaryToken(),
+  pickWorkspaceDirectory: () => getApp().PickWorkspaceDirectory(),
+  pickExecutableFile: () => getApp().PickExecutableFile(),
+  getEngineState: () => getApp().GetEngineState(),
+  getEngineLogs: () => getApp().GetEngineLogs(),
+  startEngine: () => getApp().StartEngine(),
+  stopEngine: () => getApp().StopEngine(),
+  restartEngine: () => getApp().RestartEngine(),
+  getHealth: () => getApp().GetHealth(),
+  triggerPanic: (reason: string) => getApp().TriggerPanic(reason),
+  resumeFromPanic: () => getApp().ResumeFromPanic(),
+  getRecentAudit: (limit = 150, module = '', decision = '') =>
+    getApp().GetRecentAudit(limit, module, decision),
+  discoverWindows: () => getApp().DiscoverWindows(),
+  getOAuthState: () => getApp().GetOAuthState(),
+  revokeOAuthSession: (tokenID: string) => getApp().RevokeOAuthSession(tokenID),
+  rotateOAuthPasscode: () => getApp().RotateOAuthPasscode(),
+  getDeviceTrustState: () => getApp().GetDeviceTrustState(),
+  approveDevice: (approvalID: string) => getApp().ApproveDevice(approvalID),
+  denyDevice: (approvalID: string) => getApp().DenyDevice(approvalID),
+  removeTrustedDevice: (deviceKey: string) => getApp().RemoveTrustedDevice(deviceKey),
+  startTunnel: () => getApp().StartTunnel(),
+  stopTunnel: () => getApp().StopTunnel(),
+  getTunnelStatus: () => getApp().GetTunnelStatus(),
+  getConnectionSnippets: () => getApp().GetConnectionSnippets(),
+  onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
+    if (window.runtime?.EventsOn) {
+      return window.runtime.EventsOn(eventName, handler)
+    }
+    return () => {}
+  },
+}

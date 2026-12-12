@@ -1,0 +1,231 @@
+"""Direct unit tests for System module (status, process list redaction, launch & close guards)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from local_pc_mcp.config import (
+    AppAliasConfig,
+    AppConfig,
+    FilesystemModuleConfig,
+    ModulesConfig,
+    ServerConfig,
+    SystemModuleConfig,
+)
+from local_pc_mcp.modules import system as sys_mod
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.server import build_mcp_server
+
+
+def _make_system_server(
+    tmp_path: Path,
+    *,
+    turbo: bool = False,
+    expose_cmdline: bool = False,
+    allowed_apps: dict[str, AppAliasConfig] | None = None,
+):
+    ws = tmp_path / "sandbox"
+    ws.mkdir(exist_ok=True)
+    cfg = AppConfig(
+        server=ServerConfig(
+            turbo_mode=turbo,
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            filesystem=FilesystemModuleConfig(enabled=True, allowed_roots={"workspace": str(ws)}),
+            system=SystemModuleConfig(
+                enabled=True,
+                expose_process_cmdline=expose_cmdline,
+                allowed_apps=allowed_apps or {},
+            ),
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+    return runtime, mcp
+
+
+@pytest.mark.asyncio
+async def test_sys_get_status_returns_sanitized_telemetry(tmp_path: Path) -> None:
+    _, mcp = _make_system_server(tmp_path)
+    res = await mcp.call_tool("sys_get_status", {})
+    data = json.loads(res.content[0].text)
+    assert data["os"]
+    assert data["cpu_count"] >= 1
+    assert data["memory_total_gb"] > 0
+    assert "workspace" in data["workspace_disks"]
+    assert data["managed_process_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sys_list_processes_omits_cmdline_in_turbo_and_redacts_when_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_procs = [
+        SimpleNamespace(
+            info={
+                "pid": 1001,
+                "name": "worker.exe",
+                "status": "running",
+                "memory_info": SimpleNamespace(rss=50 * 1024 * 1024),
+                "cmdline": [
+                    "worker.exe",
+                    "--token",
+                    "super_secret_tok_12345",
+                    "--api-key=sk-1234567890abcdef1234567890",
+                    "PASSWORD=my_db_pass",
+                    "--host",
+                    "127.0.0.1",
+                ],
+            }
+        ),
+        SimpleNamespace(
+            info={
+                "pid": 2002,
+                "name": "other.exe",
+                "status": "sleeping",
+                "memory_info": SimpleNamespace(rss=10 * 1024 * 1024),
+                "cmdline": ["other.exe", "--mode", "safe"],
+            }
+        ),
+    ]
+    monkeypatch.setattr(sys_mod.psutil, "process_iter", lambda attrs=None: iter(fake_procs))
+
+    # Even in Turbo mode, expose_process_cmdline=False must NOT leak cmdline
+    fake_ctime = 1700000000.0
+
+    class _FakeAliveProc:
+        def __init__(self, pid: int):
+            if pid not in (1001, 2002):
+                raise psutil.NoSuchProcess(pid)
+            self.pid = pid
+
+        def create_time(self) -> float:
+            return fake_ctime
+
+    monkeypatch.setattr(psutil, "Process", _FakeAliveProc)
+    rt_turbo, mcp_turbo = _make_system_server(tmp_path, turbo=True, expose_cmdline=False)
+    rt_turbo.track_managed_process(1001, "worker", "C:/worker.exe")
+    res_turbo = await mcp_turbo.call_tool("sys_list_processes", {"only_managed": True})
+    data_turbo = json.loads(res_turbo.content[0].text)
+    assert data_turbo["count"] == 1
+    assert data_turbo["processes"][0]["pid"] == 1001
+    assert "cmdline" not in data_turbo["processes"][0]
+
+    # When explicitly opted in, cmdline is present but sensitive values are redacted
+    _, mcp_optin = _make_system_server(tmp_path, turbo=False, expose_cmdline=True)
+    res_optin = await mcp_optin.call_tool("sys_list_processes", {"name_filter": "worker"})
+    data_optin = json.loads(res_optin.content[0].text)
+    assert data_optin["count"] == 1
+    cmdline = data_optin["processes"][0]["cmdline"]
+    joined = " ".join(cmdline)
+    assert "super_secret_tok_12345" not in joined
+    assert "sk-1234567890abcdef1234567890" not in joined
+    assert "my_db_pass" not in joined
+    assert "***REDACTED***" in joined
+    assert "--host" in cmdline and "127.0.0.1" in cmdline
+
+
+@pytest.mark.asyncio
+async def test_sys_launch_and_close_app_guards_and_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy_exe = tmp_path / "demo_app.exe"
+    dummy_exe.write_bytes(b"MZ")
+
+    runtime, mcp = _make_system_server(
+        tmp_path,
+        turbo=False,
+        allowed_apps={
+            "demo_no_args": AppAliasConfig(executable=str(dummy_exe), allow_args=False),
+            "demo_args": AppAliasConfig(executable=str(dummy_exe), allow_args=True),
+        },
+    )
+
+    # 1. Unlisted app blocked
+    with pytest.raises(Exception) as exc_denied:
+        await mcp.call_tool("sys_launch_app", {"app_alias": "calc"})
+    assert "APP_NOT_ALLOWED" in str(exc_denied.value.__cause__)
+
+    # 2. Args blocked when allow_args=False
+    with pytest.raises(Exception) as exc_noargs:
+        await mcp.call_tool("sys_launch_app", {"app_alias": "demo_no_args", "args": ["--flag"]})
+    assert "APP_ARGS_FORBIDDEN" in str(exc_noargs.value.__cause__)
+
+    # 3. Control chars in args blocked
+    with pytest.raises(Exception) as exc_ctrl:
+        await mcp.call_tool("sys_launch_app", {"app_alias": "demo_args", "args": ["bad\narg"]})
+    assert "INVALID_ARG" in str(exc_ctrl.value.__cause__)
+
+    # 4. Successful launch tracks PID
+    launched_cmds: list[list[str]] = []
+    events: list[str] = []
+    managed_ctime = 1700000123.0
+
+    class _FakeProcDispatch:
+        def __init__(self, pid: int):
+            self.pid = pid
+            self._wait_calls = 0
+
+        def create_time(self) -> float:
+            return managed_ctime
+
+        def exe(self) -> str:
+            return str(tmp_path / "unrelated.exe")
+
+        def terminate(self) -> None:
+            events.append("terminate")
+
+        def wait(self, timeout: int = 5) -> int:
+            self._wait_calls += 1
+            if self._wait_calls == 1:
+                raise psutil.TimeoutExpired(seconds=timeout, pid=self.pid)
+            events.append("wait_after_kill")
+            return 0
+
+        def kill(self) -> None:
+            events.append("kill")
+
+    monkeypatch.setattr(psutil, "Process", _FakeProcDispatch)
+
+    def _fake_popen(cmd: list[str], shell: bool = False):
+        assert shell is False
+        launched_cmds.append(cmd)
+        return SimpleNamespace(pid=43210)
+
+    monkeypatch.setattr(sys_mod.subprocess, "Popen", _fake_popen)
+    res_ok = await mcp.call_tool(
+        "sys_launch_app", {"app_alias": "demo_args", "args": ["--hello"]}
+    )
+    launch_data = json.loads(res_ok.content[0].text)
+    assert launch_data == {"app_alias": "demo_args", "pid": 43210, "launched": True}
+    assert runtime.get_managed_process(43210) is not None
+    assert launched_cmds == [[str(dummy_exe), "--hello"]]
+
+    # 5. Closing system PID or self PID blocked
+    with pytest.raises(Exception) as exc_sys:
+        await mcp.call_tool("sys_close_app", {"pid": 4})
+    assert "SYSTEM_PROCESS_PROTECTED" in str(exc_sys.value.__cause__)
+
+    with pytest.raises(Exception) as exc_self:
+        await mcp.call_tool("sys_close_app", {"pid": os.getpid()})
+    assert "SYSTEM_PROCESS_PROTECTED" in str(exc_self.value.__cause__)
+
+    # 6. Closing an unmanaged, non-allowlisted process is blocked
+    with pytest.raises(Exception) as exc_unowned:
+        await mcp.call_tool("sys_close_app", {"pid": 55555})
+    assert "PROCESS_NOT_OWNED_OR_ALLOWED" in str(exc_unowned.value.__cause__)
+
+    # 7. Closing a managed process: graceful terminate then forced kill fallback
+    res_close = await mcp.call_tool("sys_close_app", {"pid": 43210, "force_after_sec": 1})
+    close_data = json.loads(res_close.content[0].text)
+    assert close_data == {"pid": 43210, "closed": True, "forced": True}
+    assert events == ["terminate", "kill", "wait_after_kill"]

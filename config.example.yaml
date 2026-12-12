@@ -1,0 +1,134 @@
+# LocalPC-MCP 严格沙箱默认配置模板
+# 首次运行可通过 `local-pc-mcp init` 或 Wails 桌面客户端自动生成本地配置与高熵 Token。
+
+server:
+  host: "127.0.0.1"
+  port: 8765
+  admin_host: "127.0.0.1"
+  admin_port: 8766
+  public_base_url: ""
+  # 高风险开关：开启后解除目录/命令/窗口/应用白名单限制，允许完全访问本机资源与任意 Shell 命令
+  turbo_mode: false
+  enable_streamable_http: true
+  enable_legacy_sse: true
+  allowed_hosts:
+    - "127.0.0.1:8765"
+    - "localhost:8765"
+  cors_allowed_origins:
+    - "http://localhost:3000"
+    - "http://localhost:5173"
+    - "http://127.0.0.1:3000"
+  rate_limit_per_minute: 60
+  max_concurrency: 4
+  audit_log_path: "./logs/audit.jsonl"
+  cache_dir: "./.cache"
+  panic_hotkey: "ctrl+alt+shift+k"
+
+auth:
+  tokens:
+    - id: "default-web-agent"
+      # 推荐使用 token_env 从环境变量读取；也可在本地私有 config.yaml 中填写 token
+      token_env: "LOCAL_PC_MCP_TOKEN"
+      token: ""
+      allowed_modules:
+        - "filesystem"
+        - "terminal"
+        - "gui"
+        - "system"
+  oauth:
+    enabled: true
+    allow_dynamic_registration: true
+    # 推荐使用 *_env 从 .env / 环境变量读取敏感凭据，避免明文写入 config.yaml
+    approval_passcode_env: "LOCAL_PC_MCP_OAUTH_PASSCODE"
+    approval_passcode: ""
+    static_client_id: "local-pc-mcp-client"
+    static_client_secret_env: "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET"
+    static_client_secret: ""
+    static_redirect_uris: []
+    access_token_ttl_sec: 3600
+    refresh_token_ttl_sec: 2592000
+    store_path: "./logs/oauth_store.json"
+  device_trust:
+    enabled: true
+    approval_timeout_sec: 180
+    store_path: "./logs/trusted_devices.json"
+
+modules:
+  filesystem:
+    enabled: true
+    allowed_roots:
+      workspace: "./sandbox_workspace"
+    deny_globs:
+      - "**/.env"
+      - "**/.env.*"
+      - "**/*.key"
+      - "**/*.pem"
+      - "**/.git/config"
+    max_file_size_bytes: 1048576
+    soft_delete: true
+    disabled_tools: []
+
+  terminal:
+    enabled: false
+    default_timeout_sec: 30
+    max_output_bytes: 65536
+    allowed_env_vars:
+      - "PATH"
+      - "SYSTEMROOT"
+      - "TEMP"
+      - "TMP"
+      - "PYTHONUTF8"
+      - "PATHEXT"
+      - "COMSPEC"
+    disabled_tools: []
+    commands:
+      git_readonly:
+        executable: "git"
+        description: "只读 Git 状态与日志查询"
+        allowed_subcommands: ["status", "diff", "log", "branch"]
+        denied_flags: ["-c", "--exec-path", "--git-dir", "--work-tree"]
+        max_timeout_sec: 15
+      dir_list:
+        executable: "where"
+        description: "查询命令可执行路径"
+        allowed_subcommands: []
+        denied_flags: []
+        max_timeout_sec: 10
+
+  gui:
+    enabled: false
+    allow_fullscreen_capture: false
+    allow_clipboard: false
+    max_clipboard_chars: 4096
+    disabled_tools: []
+    allowed_windows:
+      - process_name: "notepad.exe"
+        title_regex: ".*"
+    blocked_hotkeys:
+      - "win+r"
+      - "win+x"
+      - "ctrl+shift+esc"
+      - "ctrl+alt+del"
+      - "alt+tab"
+      - "alt+f4"
+
+  system:
+    enabled: true
+    expose_process_cmdline: false
+    disabled_tools: []
+    allowed_apps:
+      notepad:
+        executable: "C:/Windows/System32/notepad.exe"
+        allow_args: false
+        description: "Windows 记事本"
+
+tunnel:
+  provider: "none" # none | cloudflare | frp
+  cloudflare:
+    binary_path: "cloudflared"
+    mode: "quick" # quick | named
+    tunnel_name: ""
+    hostname: ""
+  frp:
+    binary_path: "frpc"
+    config_path: "./frpc.toml"

@@ -1,0 +1,888 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"local-pc-mcp-desktop/internal/adminclient"
+	"local-pc-mcp-desktop/internal/configstore"
+	"local-pc-mcp-desktop/internal/supervisor"
+	"local-pc-mcp-desktop/internal/tunnelmgr"
+	"local-pc-mcp-desktop/internal/winnative"
+)
+
+type App struct {
+	ctx         context.Context
+	cancelBg    context.CancelFunc
+	mu          sync.Mutex
+	repoRoot    string
+	configPath  string
+	adminSecret string
+	cfg         configstore.AppConfig
+	sup         *supervisor.Supervisor
+	admin       *adminclient.Client
+	tunnel      *tunnelmgr.Manager
+	hotkey      *winnative.HotkeyListener
+	tray        trayController
+}
+
+type DesktopSettings struct {
+	CloseAction    string `json:"close_action"`
+	StartMinimized bool   `json:"start_minimized"`
+	AutoStart      bool   `json:"auto_start"`
+	TrayReady      bool   `json:"tray_ready"`
+	CacheDir       string `json:"cache_dir"`
+	ConfigPath     string `json:"config_path"`
+}
+
+type CacheCategoryStat struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Bytes    int64  `json:"bytes"`
+	Files    int    `json:"files"`
+	CanClear bool   `json:"can_clear"`
+	Note     string `json:"note"`
+}
+
+type CacheStats struct {
+	CacheDir   string              `json:"cache_dir"`
+	TotalBytes int64               `json:"total_bytes"`
+	TotalFiles int                 `json:"total_files"`
+	Categories []CacheCategoryStat `json:"categories"`
+}
+
+type CacheCleanResult struct {
+	FreedBytes   int64      `json:"freed_bytes"`
+	RemovedFiles int        `json:"removed_files"`
+	SkippedFiles int        `json:"skipped_files"`
+	After        CacheStats `json:"after"`
+}
+
+func NewApp() *App {
+	root := detectRepoRoot()
+	cfgPath := filepath.Join(root, "config.yaml")
+	cfg, _ := configstore.LoadOrCreate(cfgPath)
+	secret := configstore.GenerateAdminSecret()
+
+	return &App{
+		repoRoot:    root,
+		configPath:  cfgPath,
+		adminSecret: secret,
+		cfg:         cfg,
+	}
+}
+
+// CacheDir resolves the unified root cache directory (defaulting to <repoRoot>/.cache, never C:\Users).
+func (a *App) CacheDir() string {
+	raw := a.cfg.Server.CacheDir
+	if raw == "" {
+		raw = "./.cache"
+	}
+	if filepath.IsAbs(raw) {
+		return raw
+	}
+	return filepath.Join(a.repoRoot, raw)
+}
+
+func detectRepoRoot() string {
+	// Check current working directory and parent directories for server/pyproject.toml or config.example.yaml
+	candidates := []string{}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, wd, filepath.Dir(wd), filepath.Dir(filepath.Dir(wd)), filepath.Dir(filepath.Dir(filepath.Dir(wd))))
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		candidates = append(candidates, dir, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir)), filepath.Dir(filepath.Dir(filepath.Dir(dir))))
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(filepath.Join(c, "server", "pyproject.toml")); err == nil {
+			return c
+		}
+		if _, err := os.Stat(filepath.Join(c, "config.example.yaml")); err == nil {
+			return c
+		}
+	}
+	wd, _ := os.Getwd()
+	return wd
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	bgCtx, cancel := context.WithCancel(ctx)
+	a.cancelBg = cancel
+
+	cfg, err := configstore.LoadOrCreate(a.configPath)
+	if err == nil {
+		a.cfg = cfg
+	}
+
+	a.admin = adminclient.New(a.cfg.Server.AdminHost, a.cfg.Server.AdminPort, a.adminSecret)
+	a.sup = supervisor.New(
+		a.repoRoot,
+		a.configPath,
+		a.adminSecret,
+		func(line string) {
+			wailsRuntime.EventsEmit(a.ctx, "engine:log", line)
+		},
+		func(state supervisor.EngineState) {
+			wailsRuntime.EventsEmit(a.ctx, "engine:state", state)
+		},
+	)
+	a.tunnel = tunnelmgr.New(
+		func(host, fullURL string) {
+			// Automatically register runtime tunnel hostname in Python Host allowlist
+			callCtx, c := context.WithTimeout(context.Background(), 4*time.Second)
+			defer c()
+			_ = a.admin.AddAllowedHost(callCtx, host)
+			wailsRuntime.EventsEmit(a.ctx, "tunnel:url", fullURL)
+		},
+		func(status tunnelmgr.TunnelStatus) {
+			wailsRuntime.EventsEmit(a.ctx, "tunnel:status", status)
+		},
+	)
+
+	// Register Windows native global Panic hotkey (Ctrl+Alt+Shift+K)
+	a.hotkey = winnative.StartPanicHotkey(func() {
+		_ = a.TriggerPanic("Global Hotkey Ctrl+Alt+Shift+K")
+		wailsRuntime.EventsEmit(a.ctx, "panic:triggered", "Global Hotkey Ctrl+Alt+Shift+K")
+	})
+
+	// Start Windows System Tray
+	a.startTray()
+
+	// Auto-start Python MCP engine on desktop launch
+	go func() {
+		_ = a.sup.Start()
+	}()
+
+	// Background loop: subscribe to SSE audit stream & periodic health sync
+	go a.auditStreamLoop(bgCtx)
+	go a.healthPollLoop(bgCtx)
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	a.stopTray()
+	if a.cancelBg != nil {
+		a.cancelBg()
+	}
+	if a.hotkey != nil {
+		a.hotkey.Stop()
+	}
+	if a.tunnel != nil {
+		_ = a.tunnel.Stop()
+	}
+	if a.sup != nil {
+		_ = a.sup.Stop()
+	}
+}
+
+func (a *App) auditStreamLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if a.admin == nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		_ = a.admin.StreamAudit(
+			ctx,
+			func(ev adminclient.AuditEvent) {
+				wailsRuntime.EventsEmit(a.ctx, "audit:event", ev)
+			},
+			func(snap adminclient.HealthSnapshot) {
+				wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
+			},
+			func(devEv adminclient.DeviceApprovalEvent) {
+				wailsRuntime.EventsEmit(a.ctx, "device:approval", devEv)
+				if devEv.Action == "new_pending" {
+					a.showMainWindow()
+				}
+			},
+		)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (a *App) healthPollLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if a.admin == nil {
+				continue
+			}
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			snap, err := a.admin.Health(c)
+			cancel()
+			if err == nil {
+				wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
+			}
+		}
+	}
+}
+
+// --- Exposed Wails Bindings ---
+
+func (a *App) WindowMinimize() {
+	if a.ctx != nil {
+		wailsRuntime.WindowMinimise(a.ctx)
+	}
+}
+
+func (a *App) WindowToggleMaximize() {
+	if a.ctx != nil {
+		wailsRuntime.WindowToggleMaximise(a.ctx)
+	}
+}
+
+func (a *App) WindowClose() {
+	if a.ctx == nil {
+		return
+	}
+	a.mu.Lock()
+	closeAction := a.cfg.Desktop.CloseAction
+	a.mu.Unlock()
+	if closeAction == "tray" && a.tray.ready.Load() {
+		wailsRuntime.WindowHide(a.ctx)
+		return
+	}
+	a.tray.quitting.Store(true)
+	wailsRuntime.Quit(a.ctx)
+}
+
+func (a *App) GetDesktopSettings() DesktopSettings {
+	a.mu.Lock()
+	cfg := a.cfg
+	a.mu.Unlock()
+	closeAction := cfg.Desktop.CloseAction
+	if closeAction != "tray" && closeAction != "exit" {
+		closeAction = "tray"
+	}
+	return DesktopSettings{
+		CloseAction:    closeAction,
+		StartMinimized: cfg.Desktop.StartMinimized,
+		AutoStart:      winnative.IsAutoStartEnabled(),
+		TrayReady:      a.tray.ready.Load(),
+		CacheDir:       a.CacheDir(),
+		ConfigPath:     a.configPath,
+	}
+}
+
+func (a *App) SaveDesktopSettings(closeAction string, startMinimized bool, autoStart bool) (DesktopSettings, error) {
+	if closeAction != "tray" && closeAction != "exit" {
+		return a.GetDesktopSettings(), fmt.Errorf("无效的窗口关闭行为: %s", closeAction)
+	}
+	if err := winnative.SetAutoStart(autoStart, startMinimized); err != nil {
+		return a.GetDesktopSettings(), err
+	}
+
+	a.mu.Lock()
+	a.cfg.Desktop.CloseAction = closeAction
+	a.cfg.Desktop.StartMinimized = startMinimized
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+
+	if err := configstore.Save(a.configPath, cfgCopy); err != nil {
+		return a.GetDesktopSettings(), err
+	}
+	return a.GetDesktopSettings(), nil
+}
+
+func (a *App) OpenCacheFolder() {
+	dir := a.CacheDir()
+	_ = os.MkdirAll(dir, 0o755)
+	_ = exec.Command("explorer.exe", dir).Start()
+}
+
+func (a *App) OpenConfigFolder() {
+	_ = exec.Command("explorer.exe", a.repoRoot).Start()
+}
+
+func dirSizeAndCount(root string) (int64, int) {
+	var total int64
+	var files int
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil {
+			total += info.Size()
+			files++
+		}
+		return nil
+	})
+	return total, files
+}
+
+func removeDirContentsBestEffort(root string, removeSelf bool) (freed int64, removed int, skipped int) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return 0, 0, 0
+	}
+	if !info.IsDir() {
+		sz := info.Size()
+		if os.Remove(root) == nil {
+			return sz, 1, 0
+		}
+		return 0, 0, 1
+	}
+
+	var dirs []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != root || removeSelf {
+				dirs = append(dirs, path)
+			}
+			return nil
+		}
+		var sz int64
+		if fi, e := d.Info(); e == nil {
+			sz = fi.Size()
+		}
+		if os.Remove(path) == nil {
+			freed += sz
+			removed++
+		} else {
+			skipped++
+		}
+		return nil
+	})
+	// Remove empty directories deepest-first
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
+	return freed, removed, skipped
+}
+
+func (a *App) GetCacheStats() CacheStats {
+	base := a.CacheDir()
+	_ = os.MkdirAll(base, 0o755)
+
+	tmpB, tmpF := dirSizeAndCount(filepath.Join(base, "tmp"))
+	pycB, pycF := dirSizeAndCount(filepath.Join(base, "pycache"))
+
+	var buildB int64
+	var buildF int
+	for _, sub := range []string{"go-build", "vite", "pytest"} {
+		b, f := dirSizeAndCount(filepath.Join(base, sub))
+		buildB += b
+		buildF += f
+	}
+
+	wvB, wvF := dirSizeAndCount(filepath.Join(base, "webview2"))
+
+	// Count any remaining top-level entries inside .cache
+	known := map[string]bool{
+		"tmp": true, "pycache": true, "go-build": true, "vite": true, "pytest": true, "webview2": true,
+	}
+	var otherB int64
+	var otherF int
+	if entries, err := os.ReadDir(base); err == nil {
+		for _, e := range entries {
+			if known[e.Name()] {
+				continue
+			}
+			p := filepath.Join(base, e.Name())
+			if e.IsDir() {
+				b, f := dirSizeAndCount(p)
+				otherB += b
+				otherF += f
+			} else if fi, statErr := e.Info(); statErr == nil {
+				otherB += fi.Size()
+				otherF++
+			}
+		}
+	}
+
+	cats := []CacheCategoryStat{
+		{
+			Key:      "tmp",
+			Label:    "运行临时文件",
+			Bytes:    tmpB,
+			Files:    tmpF,
+			CanClear: true,
+			Note:     ".cache/tmp（Python / 进程临时缓冲）",
+		},
+		{
+			Key:      "pycache",
+			Label:    "Python 字节码缓存",
+			Bytes:    pycB,
+			Files:    pycF,
+			CanClear: true,
+			Note:     ".cache/pycache（下次启动自动按需重建）",
+		},
+		{
+			Key:      "build",
+			Label:    "构建与测试缓存",
+			Bytes:    buildB,
+			Files:    buildF,
+			CanClear: true,
+			Note:     ".cache/go-build · vite · pytest",
+		},
+		{
+			Key:      "webview2",
+			Label:    "WebView2 渲染缓存",
+			Bytes:    wvB,
+			Files:    wvF,
+			CanClear: true,
+			Note:     "仅清理渲染与代码缓存，保留主题偏好并跳过运行中锁定文件",
+		},
+	}
+	if otherF > 0 || otherB > 0 {
+		cats = append(cats, CacheCategoryStat{
+			Key:      "other",
+			Label:    "其他缓存文件",
+			Bytes:    otherB,
+			Files:    otherF,
+			CanClear: true,
+			Note:     ".cache 下其他杂项缓存",
+		})
+	}
+
+	totalB := tmpB + pycB + buildB + wvB + otherB
+	totalF := tmpF + pycF + buildF + wvF + otherF
+	return CacheStats{
+		CacheDir:   base,
+		TotalBytes: totalB,
+		TotalFiles: totalF,
+		Categories: cats,
+	}
+}
+
+func (a *App) ClearCache(scope string) (CacheCleanResult, error) {
+	base := filepath.Clean(a.CacheDir())
+	if base == "" || base == "." || base == string(os.PathSeparator) {
+		return CacheCleanResult{}, fmt.Errorf("无效的缓存目录路径")
+	}
+
+	var freed int64
+	var removed, skipped int
+	addRes := func(f int64, r, s int) {
+		freed += f
+		removed += r
+		skipped += s
+	}
+
+	clearTmp := func() {
+		addRes(removeDirContentsBestEffort(filepath.Join(base, "tmp"), false))
+		_ = os.MkdirAll(filepath.Join(base, "tmp"), 0o755)
+	}
+	clearPycache := func() {
+		addRes(removeDirContentsBestEffort(filepath.Join(base, "pycache"), false))
+		_ = os.MkdirAll(filepath.Join(base, "pycache"), 0o755)
+	}
+	clearBuild := func() {
+		for _, sub := range []string{"go-build", "vite", "pytest"} {
+			addRes(removeDirContentsBestEffort(filepath.Join(base, sub), true))
+		}
+	}
+	clearWebview2 := func() {
+		// Clean volatile WebView2 caches while keeping Local Storage (theme preferences) intact
+		eb := filepath.Join(base, "webview2", "EBWebView")
+		volatileDirs := []string{
+			filepath.Join(eb, "Default", "Cache"),
+			filepath.Join(eb, "Default", "Code Cache"),
+			filepath.Join(eb, "Default", "GPUCache"),
+			filepath.Join(eb, "Default", "DawnGraphiteCache"),
+			filepath.Join(eb, "Default", "DawnWebGPUCache"),
+			filepath.Join(eb, "Default", "Service Worker", "CacheStorage"),
+			filepath.Join(eb, "GrShaderCache"),
+			filepath.Join(eb, "GraphiteDawnCache"),
+			filepath.Join(eb, "ShaderCache"),
+			filepath.Join(eb, "Crashpad"),
+		}
+		for _, d := range volatileDirs {
+			addRes(removeDirContentsBestEffort(d, false))
+		}
+	}
+	clearOther := func() {
+		known := map[string]bool{
+			"tmp": true, "pycache": true, "go-build": true, "vite": true, "pytest": true, "webview2": true,
+		}
+		if entries, err := os.ReadDir(base); err == nil {
+			for _, e := range entries {
+				if known[e.Name()] {
+					continue
+				}
+				addRes(removeDirContentsBestEffort(filepath.Join(base, e.Name()), true))
+			}
+		}
+	}
+
+	switch scope {
+	case "", "all":
+		clearTmp()
+		clearPycache()
+		clearBuild()
+		clearWebview2()
+		clearOther()
+	case "tmp":
+		clearTmp()
+	case "pycache":
+		clearPycache()
+	case "build":
+		clearBuild()
+	case "webview2":
+		clearWebview2()
+	case "other":
+		clearOther()
+	default:
+		return CacheCleanResult{}, fmt.Errorf("未知的缓存清理范围: %s", scope)
+	}
+
+	return CacheCleanResult{
+		FreedBytes:   freed,
+		RemovedFiles: removed,
+		SkippedFiles: skipped,
+		After:        a.GetCacheStats(),
+	}, nil
+}
+
+func (a *App) GetConfig() configstore.AppConfig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg
+}
+
+func (a *App) GetConfigPath() string {
+	return a.configPath
+}
+
+func (a *App) SaveConfigAndRestart(cfg configstore.AppConfig) error {
+	a.mu.Lock()
+	a.cfg = cfg
+	a.mu.Unlock()
+
+	if err := configstore.Save(a.configPath, cfg); err != nil {
+		return err
+	}
+	a.admin = adminclient.New(cfg.Server.AdminHost, cfg.Server.AdminPort, a.adminSecret)
+	if a.sup != nil {
+		return a.sup.Restart()
+	}
+	return nil
+}
+
+func (a *App) RotatePrimaryToken() (string, error) {
+	a.mu.Lock()
+	newTok := configstore.GenerateToken()
+	if len(a.cfg.Auth.Tokens) == 0 {
+		a.cfg.Auth.Tokens = []configstore.TokenEntry{
+			{
+				ID:             "default-web-agent",
+				TokenEnv:       "LOCAL_PC_MCP_TOKEN",
+				Token:          newTok,
+				AllowedModules: []string{"filesystem", "terminal", "gui", "system"},
+			},
+		}
+	} else {
+		a.cfg.Auth.Tokens[0].Token = newTok
+	}
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+
+	if err := configstore.Save(a.configPath, cfgCopy); err != nil {
+		return "", err
+	}
+	if a.sup != nil {
+		_ = a.sup.Restart()
+	}
+	return newTok, nil
+}
+
+func (a *App) PickWorkspaceDirectory() (string, error) {
+	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择沙箱工作区目录",
+	})
+}
+
+func (a *App) PickExecutableFile() (string, error) {
+	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择允许启动的可执行程序 (.exe)",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "Windows 可执行文件 (*.exe)", Pattern: "*.exe"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
+		},
+	})
+}
+
+func (a *App) GetEngineState() supervisor.EngineState {
+	if a.sup == nil {
+		return supervisor.EngineState{}
+	}
+	return a.sup.State()
+}
+
+func (a *App) GetEngineLogs() []string {
+	if a.sup == nil {
+		return []string{}
+	}
+	return a.sup.Logs()
+}
+
+func (a *App) StartEngine() error {
+	if a.sup == nil {
+		return fmt.Errorf("supervisor not initialized")
+	}
+	return a.sup.Start()
+}
+
+func (a *App) StopEngine() error {
+	if a.sup == nil {
+		return nil
+	}
+	return a.sup.Stop()
+}
+
+func (a *App) RestartEngine() error {
+	if a.sup == nil {
+		return fmt.Errorf("supervisor not initialized")
+	}
+	return a.sup.Restart()
+}
+
+func (a *App) GetHealth() (adminclient.HealthSnapshot, error) {
+	if a.admin == nil {
+		return adminclient.HealthSnapshot{}, fmt.Errorf("admin client not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.Health(ctx)
+}
+
+func (a *App) TriggerPanic(reason string) error {
+	if a.admin == nil {
+		return fmt.Errorf("admin client not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.admin.TriggerPanic(ctx, reason); err != nil {
+		return err
+	}
+	a.updateTrayLockState(true)
+	if snap, err := a.admin.Health(ctx); err == nil {
+		wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
+	}
+	return nil
+}
+
+func (a *App) ResumeFromPanic() error {
+	if a.admin == nil {
+		return fmt.Errorf("admin client not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.admin.Resume(ctx); err != nil {
+		return err
+	}
+	a.updateTrayLockState(false)
+	if snap, err := a.admin.Health(ctx); err == nil {
+		wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
+	}
+	return nil
+}
+
+func (a *App) GetRecentAudit(limit int, module, decision string) ([]adminclient.AuditEvent, error) {
+	if a.admin == nil {
+		return []adminclient.AuditEvent{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RecentAudit(ctx, limit, module, decision)
+}
+
+func (a *App) DiscoverWindows() ([]adminclient.DiscoveredWindow, error) {
+	if a.admin == nil {
+		return []adminclient.DiscoveredWindow{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.DiscoverWindows(ctx)
+}
+
+func (a *App) GetOAuthState() (adminclient.OAuthState, error) {
+	if a.admin == nil {
+		return adminclient.OAuthState{Sessions: []adminclient.OAuthSession{}}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.GetOAuthState(ctx)
+}
+
+func (a *App) RevokeOAuthSession(tokenID string) error {
+	if a.admin == nil {
+		return fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RevokeOAuthSession(ctx, tokenID)
+}
+
+func (a *App) GetDeviceTrustState() (adminclient.DeviceTrustState, error) {
+	if a.admin == nil {
+		return adminclient.DeviceTrustState{
+			Pending: []adminclient.PendingApproval{},
+			Trusted: []adminclient.TrustedDevice{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.GetDeviceTrustState(ctx)
+}
+
+func (a *App) ApproveDevice(approvalID string) (adminclient.DeviceTrustState, error) {
+	if a.admin == nil {
+		return adminclient.DeviceTrustState{
+			Pending: []adminclient.PendingApproval{},
+			Trusted: []adminclient.TrustedDevice{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.ApproveDevice(ctx, approvalID)
+}
+
+func (a *App) DenyDevice(approvalID string) (adminclient.DeviceTrustState, error) {
+	if a.admin == nil {
+		return adminclient.DeviceTrustState{
+			Pending: []adminclient.PendingApproval{},
+			Trusted: []adminclient.TrustedDevice{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.DenyDevice(ctx, approvalID)
+}
+
+func (a *App) RemoveTrustedDevice(deviceKey string) (adminclient.DeviceTrustState, error) {
+	if a.admin == nil {
+		return adminclient.DeviceTrustState{
+			Pending: []adminclient.PendingApproval{},
+			Trusted: []adminclient.TrustedDevice{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RemoveTrustedDevice(ctx, deviceKey)
+}
+
+func (a *App) RotateOAuthPasscode() (string, error) {
+	a.mu.Lock()
+	code := configstore.GeneratePasscode()
+	a.cfg.Auth.OAuth.ApprovalPasscode = code
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+
+	if err := configstore.Save(a.configPath, cfgCopy); err != nil {
+		return "", err
+	}
+	if a.sup != nil {
+		_ = a.sup.Restart()
+	}
+	return code, nil
+}
+
+func (a *App) StartTunnel() error {
+	a.mu.Lock()
+	tcfg := a.cfg.Tunnel
+	port := a.cfg.Server.Port
+	a.mu.Unlock()
+	if a.tunnel == nil {
+		return fmt.Errorf("tunnel manager not ready")
+	}
+	return a.tunnel.Start(tcfg, port)
+}
+
+func (a *App) StopTunnel() error {
+	if a.tunnel == nil {
+		return nil
+	}
+	return a.tunnel.Stop()
+}
+
+func (a *App) GetTunnelStatus() tunnelmgr.TunnelStatus {
+	if a.tunnel == nil {
+		return tunnelmgr.TunnelStatus{}
+	}
+	return a.tunnel.Status()
+}
+
+func (a *App) GetConnectionSnippets() map[string]string {
+	a.mu.Lock()
+	cfg := a.cfg
+	a.mu.Unlock()
+
+	baseURL := fmt.Sprintf("http://%s:%d", cfg.Server.Host, cfg.Server.Port)
+	if cfg.Server.PublicBaseURL != "" {
+		baseURL = cfg.Server.PublicBaseURL
+		for len(baseURL) > 0 && baseURL[len(baseURL)-1] == '/' {
+			baseURL = baseURL[:len(baseURL)-1]
+		}
+	}
+	if a.tunnel != nil {
+		if st := a.tunnel.Status(); st.Running && st.PublicURL != "" {
+			baseURL = st.PublicURL
+		}
+	}
+	token := "<YOUR_TOKEN>"
+	if len(cfg.Auth.Tokens) > 0 && cfg.Auth.Tokens[0].Token != "" {
+		token = cfg.Auth.Tokens[0].Token
+	}
+
+	mcpConfig := map[string]interface{}{
+		"mcpServers": map[string]interface{}{
+			"nekopilot": map[string]interface{}{
+				"type": "streamable-http",
+				"url":  baseURL + "/mcp",
+				"headers": map[string]string{
+					"Authorization": "Bearer " + token,
+				},
+			},
+		},
+	}
+	mcpJSON, _ := json.MarshalIndent(mcpConfig, "", "  ")
+
+	sseConfig := map[string]interface{}{
+		"mcpServers": map[string]interface{}{
+			"nekopilot-sse": map[string]interface{}{
+				"type": "sse",
+				"url":  baseURL + "/sse",
+				"headers": map[string]string{
+					"Authorization": "Bearer " + token,
+				},
+			},
+		},
+	}
+	sseJSON, _ := json.MarshalIndent(sseConfig, "", "  ")
+
+	return map[string]string{
+		"streamable_http_url": baseURL + "/mcp",
+		"legacy_sse_url":      baseURL + "/sse",
+		"oauth_discovery_url": baseURL + "/.well-known/oauth-authorization-server",
+		"oauth_authorize_url": baseURL + "/oauth/authorize",
+		"oauth_token_url":     baseURL + "/oauth/token",
+		"mcp_json":            string(mcpJSON),
+		"sse_json":            string(sseJSON),
+	}
+}

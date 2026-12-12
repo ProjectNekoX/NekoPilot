@@ -1,0 +1,340 @@
+import { useEffect, useState } from 'react'
+import { FolderOpen, HardDrive, Monitor, Moon, Power, RefreshCw, Save, Sun, Trash2 } from 'lucide-react'
+import type { CacheStats, DesktopSettings } from '../types'
+import { backend } from '../wailsBridge'
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let val = bytes
+  let idx = 0
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`
+}
+
+interface Props {
+  theme: 'light' | 'dark'
+  onChangeTheme: (t: 'light' | 'dark') => void
+  onRefresh: () => void
+  onNotify: (type: 'ok' | 'err', text: string) => void
+}
+
+function PillSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean
+  onChange: (next: boolean) => void
+  label: string
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className="neko-switch"
+    >
+      <span />
+    </button>
+  )
+}
+
+export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: Props) {
+  const [settings, setSettings] = useState<DesktopSettings>({
+    close_action: 'tray',
+    start_minimized: false,
+    auto_start: false,
+    tray_ready: true,
+    cache_dir: './.cache',
+    config_path: './config.yaml',
+  })
+  const [saving, setSaving] = useState(false)
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
+  const [cleaningScope, setCleaningScope] = useState<string>('')
+
+  const loadCacheStats = () => {
+    if (!backend.isAvailable()) return
+    backend
+      .getCacheStats()
+      .then(setCacheStats)
+      .catch(() => {})
+  }
+
+  useEffect(() => {
+    if (!backend.isAvailable()) return
+    backend
+      .getDesktopSettings()
+      .then(setSettings)
+      .catch(() => {})
+    loadCacheStats()
+  }, [])
+
+  const handleClearCache = async (scope: string, label: string) => {
+    setCleaningScope(scope)
+    try {
+      const res = await backend.clearCache(scope)
+      setCacheStats(res.after)
+      const skipHint = res.skipped_files > 0 ? `（跳过 ${res.skipped_files} 个运行中占用文件）` : ''
+      if (res.removed_files === 0 && res.freed_bytes === 0) {
+        onNotify('ok', `${label}无需清理${skipHint}`)
+      } else {
+        onNotify(
+          'ok',
+          `已清理 ${label}：释放 ${formatBytes(res.freed_bytes)}，删除 ${res.removed_files} 个文件${skipHint}`,
+        )
+      }
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setCleaningScope('')
+    }
+  }
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      const updated = await backend.saveDesktopSettings(
+        settings.close_action,
+        settings.start_minimized,
+        settings.auto_start,
+      )
+      setSettings(updated)
+      onNotify('ok', '桌面与系统设置已保存并立即生效')
+      window.setTimeout(onRefresh, 600)
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4 pb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="m-0 text-[18px] font-extrabold tracking-tight">应用设置</h1>
+          <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
+            管理开机自启、系统托盘与窗口关闭行为、界面主题及统一根目录缓存
+          </p>
+        </div>
+        <button disabled={saving} onClick={handleSave} className="neko-btn neko-btn-primary">
+          <Save className="h-3.5 w-3.5" />
+          {saving ? '保存中...' : '保存设置'}
+        </button>
+      </div>
+
+      {/* 1. Startup & Window Close Behavior */}
+      <section className="neko-card space-y-3.5">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-xl"
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+          >
+            <Power className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="m-0 text-[13.5px] font-bold">启动与托盘窗口行为</h2>
+            <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+              托盘状态：{settings.tray_ready ? '系统托盘已就绪（右键可急停/重启/退出）' : '初始化中...'}
+            </div>
+          </div>
+        </div>
+
+        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-semibold">Windows 开机自动启动</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              写入当前用户启动项 (HKCU\...\Run\NekoPilot)，登录后自动拉起 NekoPilot 与 MCP 引擎
+            </div>
+          </div>
+          <PillSwitch
+            label="Windows 开机自动启动"
+            checked={settings.auto_start}
+            onChange={(checked) => setSettings({ ...settings, auto_start: checked })}
+          />
+        </div>
+
+        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-semibold">开机启动时静默最小化到系统托盘</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              开机自启时附加 --minimized 参数，不弹出主窗口，直接在右下角托盘静默运行
+            </div>
+          </div>
+          <PillSwitch
+            label="开机启动时最小化到托盘"
+            checked={settings.start_minimized}
+            onChange={(checked) => setSettings({ ...settings, start_minimized: checked })}
+          />
+        </div>
+
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-semibold">点击窗口关闭按钮 (×) 时的行为</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              推荐选择「最小化到系统托盘」，保持本地 MCP 服务后台持续在线
+            </div>
+          </div>
+          <div className="neko-modes">
+            <button
+              aria-pressed={settings.close_action === 'tray'}
+              onClick={() => setSettings({ ...settings, close_action: 'tray' })}
+            >
+              最小化到托盘
+            </button>
+            <button
+              aria-pressed={settings.close_action === 'exit'}
+              onClick={() => setSettings({ ...settings, close_action: 'exit' })}
+            >
+              直接退出程序
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Appearance & Unified Root Cache */}
+      <section className="neko-card space-y-3">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-xl"
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent-2)' }}
+          >
+            <Monitor className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="m-0 text-[13.5px] font-bold">外观主题与本地存储</h2>
+            <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+              所有 WebView2、Python 临时文件与构建缓存均统一收拢在项目根路径 .cache 下，不占用 C 盘
+            </div>
+          </div>
+        </div>
+
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+          <span className="font-semibold">界面色彩主题</span>
+          <div className="neko-modes">
+            <button aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
+              <Sun className="mr-1 inline h-3 w-3" /> 浅色晴空紫
+            </button>
+            <button aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
+              <Moon className="mr-1 inline h-3 w-3" /> 深色暮紫夜
+            </button>
+          </div>
+        </div>
+
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+          <div className="min-w-0">
+            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+              统一缓存根目录 (WebView2 / Temp / PyCache)
+            </div>
+            <div className="mono truncate font-semibold mt-0.5 select-text">{settings.cache_dir}</div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => backend.openCacheFolder()}
+              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> 打开缓存目录
+            </button>
+            <button
+              onClick={() => backend.openConfigFolder()}
+              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> 打开项目目录
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Cache Inspection & Cleanup */}
+      <section className="neko-card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-8 w-8 items-center justify-center rounded-xl"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <HardDrive className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="m-0 text-[13.5px] font-bold">缓存占用与清理</h2>
+                <span
+                  className="mono rounded-full px-2 py-0.5 text-[11px] font-bold"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  {cacheStats ? formatBytes(cacheStats.total_bytes) : '统计中...'}
+                </span>
+                {cacheStats && (
+                  <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    共 {cacheStats.total_files} 个文件
+                  </span>
+                )}
+              </div>
+              <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+                安全清理临时文件、Python 字节码、构建测试缓存与 WebView2 渲染缓存（不影响 config.yaml 与信任设备名单）
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={loadCacheStats}
+              disabled={cleaningScope !== ''}
+              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> 刷新统计
+            </button>
+            <button
+              onClick={() => handleClearCache('all', '全部缓存')}
+              disabled={cleaningScope !== ''}
+              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
+              style={{ color: 'var(--bad)' }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {cleaningScope === 'all' ? '清理中...' : '一键清理全部缓存'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {(cacheStats?.categories ?? []).map((cat) => (
+            <div
+              key={cat.key}
+              className="neko-subbox flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold">{cat.label}</span>
+                  <span
+                    className="mono rounded-md px-1.5 py-0.5 text-[10.5px] font-bold"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    {formatBytes(cat.bytes)}
+                  </span>
+                </div>
+                <div className="truncate text-[11px]" style={{ color: 'var(--muted)' }}>
+                  {cat.files} 个文件 · {cat.note}
+                </div>
+              </div>
+              <button
+                disabled={cleaningScope !== '' || cat.files === 0}
+                onClick={() => handleClearCache(cat.key, cat.label)}
+                className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px] shrink-0"
+                style={{ color: cat.files > 0 ? 'var(--bad)' : 'var(--muted)' }}
+              >
+                <Trash2 className="h-3 w-3" />
+                {cleaningScope === cat.key ? '清理中...' : '清理'}
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}

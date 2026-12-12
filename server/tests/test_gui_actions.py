@@ -1,0 +1,155 @@
+"""Unit tests for GUI interaction tools (focus, mouse, keyboard, clipboard, OCR) with mocked OS drivers."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image as PILImage
+
+from local_pc_mcp.config import (
+    AppConfig,
+    GuiModuleConfig,
+    ModulesConfig,
+    ServerConfig,
+    WindowRuleConfig,
+)
+from local_pc_mcp.modules import gui as gui_mod
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo
+from local_pc_mcp.server import build_mcp_server
+
+
+def _make_gui_server(tmp_path: Path, *, turbo: bool = False, allow_clipboard: bool = True):
+    cfg = AppConfig(
+        server=ServerConfig(
+            turbo_mode=turbo,
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            gui=GuiModuleConfig(
+                enabled=True,
+                allow_fullscreen_capture=False,
+                allow_clipboard=allow_clipboard,
+                max_clipboard_chars=64,
+                allowed_windows=[WindowRuleConfig(process_name="notepad.exe", title_regex=".*")],
+            )
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+    return runtime, mcp
+
+
+@pytest.mark.asyncio
+async def test_gui_mouse_keyboard_clipboard_and_ocr_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, mcp = _make_gui_server(tmp_path, turbo=False, allow_clipboard=True)
+    mock_win = WindowInfo(
+        hwnd=123456,
+        title="Untitled - Notepad",
+        process_name="notepad.exe",
+        pid=9876,
+        left=100,
+        top=200,
+        width=800,
+        height=600,
+    )
+    monkeypatch.setattr(GuiGuard, "verify_window_allowed", lambda self, wid: mock_win)
+    monkeypatch.setattr(gui_mod, "_focus_hwnd", lambda hwnd: None)
+    monkeypatch.setattr(gui_mod, "ensure_dpi_aware", lambda: None)
+
+    # Fake pyautogui module
+    mouse_calls: list[tuple] = []
+    key_calls: list[tuple] = []
+    fake_pyautogui = SimpleNamespace(
+        FAILSAFE=False,
+        click=lambda x, y: mouse_calls.append(("click", x, y)),
+        doubleClick=lambda x, y: mouse_calls.append(("double_click", x, y)),
+        rightClick=lambda x, y: mouse_calls.append(("right_click", x, y)),
+        moveTo=lambda x, y, duration=0: mouse_calls.append(("move", x, y)),
+        scroll=lambda d: mouse_calls.append(("scroll", d)),
+        press=lambda k: key_calls.append(("press", k)),
+        hotkey=lambda *ks: key_calls.append(("hotkey", ks)),
+        write=lambda txt, interval=0: key_calls.append(("write", txt)),
+    )
+    monkeypatch.setitem(sys.modules, "pyautogui", fake_pyautogui)
+
+    # Fake pyperclip module
+    clip_state = {"value": ""}
+    fake_pyperclip = SimpleNamespace(
+        paste=lambda: clip_state["value"],
+        copy=lambda v: clip_state.__setitem__("value", v),
+    )
+    monkeypatch.setitem(sys.modules, "pyperclip", fake_pyperclip)
+
+    # 1. Focus window
+    res_focus = await mcp.call_tool("gui_focus_window", {"window_id": 123456})
+    assert json.loads(res_focus.content[0].text)["focused"]["window_id"] == 123456
+
+    # 2. Mouse click & scroll (relative coords converted to absolute screen coords)
+    await mcp.call_tool(
+        "gui_mouse_action",
+        {"window_id": 123456, "action": "click", "rel_x": 50, "rel_y": 60},
+    )
+    await mcp.call_tool(
+        "gui_mouse_action",
+        {"window_id": 123456, "action": "scroll", "rel_x": 10, "rel_y": 20, "scroll_delta": -120},
+    )
+    assert ("click", 150, 260) in mouse_calls
+    assert ("scroll", -120) in mouse_calls
+
+    # 3. Keyboard typing, allowed hotkey, and blocked dangerous hotkey
+    await mcp.call_tool("gui_keyboard_input", {"window_id": 123456, "text": "hello"})
+    await mcp.call_tool("gui_keyboard_input", {"window_id": 123456, "keys": ["ctrl", "c"]})
+    assert ("write", "hello") in key_calls
+    assert ("hotkey", ("ctrl", "c")) in key_calls
+
+    with pytest.raises(Exception) as exc_key:
+        await mcp.call_tool("gui_keyboard_input", {"window_id": 123456, "keys": ["alt", "f4"]})
+    assert "HOTKEY_BLOCKED" in str(exc_key.value.__cause__)
+
+    # 4. Clipboard write, read truncation, and oversized write rejection
+    await mcp.call_tool("gui_clipboard", {"action": "write", "text": "short text"})
+    assert clip_state["value"] == "short text"
+
+    clip_state["value"] = "A" * 100
+    res_clip_read = await mcp.call_tool("gui_clipboard", {"action": "read"})
+    clip_data = json.loads(res_clip_read.content[0].text)
+    assert clip_data["truncated"] is True
+    assert len(clip_data["text"]) == 64
+
+    with pytest.raises(Exception) as exc_clip:
+        await mcp.call_tool("gui_clipboard", {"action": "write", "text": "B" * 100})
+    assert "CLIPBOARD_LIMIT_EXCEEDED" in str(exc_clip.value.__cause__)
+
+    # 5. OCR window: fullscreen blocked in strict mode, allowlisted window succeeds
+    with pytest.raises(Exception) as exc_ocr:
+        await mcp.call_tool("gui_ocr_window", {"window_id": 0})
+    assert "FULLSCREEN_CAPTURE_BLOCKED" in str(exc_ocr.value.__cause__)
+
+    fake_img = PILImage.new("RGB", (800, 600), color=(20, 30, 40))
+    monkeypatch.setattr(gui_mod, "_grab_window_pil", lambda w: (fake_img, "print_window", False))
+    monkeypatch.setattr(
+        gui_mod,
+        "_run_winrt_ocr",
+        lambda path, scale_x=1.0, scale_y=1.0, language="": {
+            "ok": True,
+            "language": "zh-Hans-CN",
+            "line_count": 1,
+            "lines": [{"text": "确认", "rel_x": 400, "rel_y": 300, "x": 380, "y": 290, "w": 40, "h": 20}],
+            "full_text": "确认",
+        },
+    )
+    res_ocr = await mcp.call_tool("gui_ocr_window", {"window_id": 123456})
+    ocr_data = json.loads(res_ocr.content[0].text)
+    assert ocr_data["ok"] is True
+    assert ocr_data["capture_method"] == "print_window"
+    assert ocr_data["is_foreground"] is False
+    assert ocr_data["lines"][0]["text"] == "确认"

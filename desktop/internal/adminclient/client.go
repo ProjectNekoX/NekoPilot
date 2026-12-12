@@ -1,0 +1,349 @@
+package adminclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type HealthSnapshot struct {
+	Status              string   `json:"status"`
+	LockedDown          bool     `json:"locked_down"`
+	LockdownReason      string   `json:"lockdown_reason"`
+	UptimeSec           float64  `json:"uptime_sec"`
+	Host                string   `json:"host"`
+	Port                int      `json:"port"`
+	AdminPort           int      `json:"admin_port"`
+	ActiveRequests      int      `json:"active_requests"`
+	TotalAllowed        int      `json:"total_allowed"`
+	TotalDenied         int      `json:"total_denied"`
+	EnabledModules      []string `json:"enabled_modules"`
+	ManagedProcessCount int      `json:"managed_process_count"`
+	OAuthEnabled        bool     `json:"oauth_enabled"`
+	TurboMode           bool     `json:"turbo_mode"`
+	ConfigPath          string   `json:"config_path"`
+}
+
+type AuditEvent struct {
+	ID         string                 `json:"id"`
+	Timestamp  string                 `json:"timestamp"`
+	ClientID   string                 `json:"client_id"`
+	Module     string                 `json:"module"`
+	Tool       string                 `json:"tool"`
+	Args       map[string]interface{} `json:"args"`
+	Decision   string                 `json:"decision"`
+	Status     string                 `json:"status"`
+	DurationMs float64                `json:"duration_ms"`
+	Message    string                 `json:"message"`
+}
+
+type DiscoveredWindow struct {
+	WindowID    int    `json:"window_id"`
+	Title       string `json:"title"`
+	ProcessName string `json:"process_name"`
+	PID         int    `json:"pid"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+}
+
+type OAuthSession struct {
+	TokenID        string   `json:"token_id"`
+	ClientID       string   `json:"client_id"`
+	ClientName     string   `json:"client_name"`
+	AllowedModules []string `json:"allowed_modules"`
+	IssuedAt       float64  `json:"issued_at"`
+	ExpiresAt      float64  `json:"expires_at"`
+	Active         bool     `json:"active"`
+}
+
+type OAuthState struct {
+	Enabled                  bool           `json:"enabled"`
+	AllowDynamicRegistration bool           `json:"allow_dynamic_registration"`
+	ApprovalPasscode         string         `json:"approval_passcode"`
+	StaticClientID           string         `json:"static_client_id"`
+	HasStaticSecret          bool           `json:"has_static_secret"`
+	RegisteredClientCount    int            `json:"registered_client_count"`
+	Sessions                 []OAuthSession `json:"sessions"`
+}
+
+type PendingApproval struct {
+	ApprovalID       string   `json:"approval_id"`
+	DeviceKey        string   `json:"device_key"`
+	Label            string   `json:"label"`
+	AuthType         string   `json:"auth_type"`
+	ClientName       string   `json:"client_name"`
+	RemoteIP         string   `json:"remote_ip"`
+	UserAgent        string   `json:"user_agent"`
+	RedirectURI      string   `json:"redirect_uri"`
+	RequestedModules []string `json:"requested_modules"`
+	CreatedAt        float64  `json:"created_at"`
+	ExpiresAt        float64  `json:"expires_at"`
+	Status           string   `json:"status"`
+}
+
+type TrustedDevice struct {
+	DeviceKey    string  `json:"device_key"`
+	Label        string  `json:"label"`
+	AuthType     string  `json:"auth_type"`
+	ClientName   string  `json:"client_name"`
+	RemoteIP     string  `json:"remote_ip"`
+	UserAgent    string  `json:"user_agent"`
+	RedirectHost string  `json:"redirect_host"`
+	ApprovedAt   float64 `json:"approved_at"`
+	LastSeenAt   float64 `json:"last_seen_at"`
+}
+
+type DeviceTrustState struct {
+	Enabled            bool              `json:"enabled"`
+	ApprovalTimeoutSec int               `json:"approval_timeout_sec"`
+	Pending            []PendingApproval `json:"pending"`
+	Trusted            []TrustedDevice   `json:"trusted"`
+}
+
+type DeviceApprovalEvent struct {
+	Action    string           `json:"action"`
+	Approval  *PendingApproval `json:"approval,omitempty"`
+	DeviceKey string           `json:"device_key,omitempty"`
+}
+
+type Client struct {
+	baseURL    string
+	secret     string
+	httpClient *http.Client
+}
+
+func New(adminHost string, adminPort int, secret string) *Client {
+	if adminHost == "" {
+		adminHost = "127.0.0.1"
+	}
+	return &Client{
+		baseURL: fmt.Sprintf("http://%s:%d", adminHost, adminPort),
+		secret:  secret,
+		httpClient: &http.Client{
+			Timeout: 5 * time.Second,
+		},
+	}
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body interface{}, out interface{}) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Admin-Secret", c.secret)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("admin api %s %s failed (%d): %s", method, path, resp.StatusCode, string(msg))
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+func (c *Client) Health(ctx context.Context) (HealthSnapshot, error) {
+	var snap HealthSnapshot
+	err := c.doJSON(ctx, http.MethodGet, "/admin/health", nil, &snap)
+	return snap, err
+}
+
+func (c *Client) TriggerPanic(ctx context.Context, reason string) error {
+	return c.doJSON(ctx, http.MethodPost, "/admin/panic", map[string]string{"reason": reason}, nil)
+}
+
+func (c *Client) Resume(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/admin/resume", nil, nil)
+}
+
+func (c *Client) AddAllowedHost(ctx context.Context, host string) error {
+	return c.doJSON(ctx, http.MethodPost, "/admin/allowed-hosts", map[string]string{"host": host}, nil)
+}
+
+func (c *Client) DiscoverWindows(ctx context.Context) ([]DiscoveredWindow, error) {
+	var resp struct {
+		Windows []DiscoveredWindow `json:"windows"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/windows/discover", nil, &resp)
+	return resp.Windows, err
+}
+
+func (c *Client) GetOAuthState(ctx context.Context) (OAuthState, error) {
+	var st OAuthState
+	err := c.doJSON(ctx, http.MethodGet, "/admin/oauth/state", nil, &st)
+	if st.Sessions == nil {
+		st.Sessions = []OAuthSession{}
+	}
+	return st, err
+}
+
+func (c *Client) RevokeOAuthSession(ctx context.Context, tokenID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/admin/oauth/revoke", map[string]string{"token_id": tokenID}, nil)
+}
+
+func (c *Client) GetDeviceTrustState(ctx context.Context) (DeviceTrustState, error) {
+	var st DeviceTrustState
+	err := c.doJSON(ctx, http.MethodGet, "/admin/devices/state", nil, &st)
+	if st.Pending == nil {
+		st.Pending = []PendingApproval{}
+	}
+	if st.Trusted == nil {
+		st.Trusted = []TrustedDevice{}
+	}
+	return st, err
+}
+
+func (c *Client) ApproveDevice(ctx context.Context, approvalID string) (DeviceTrustState, error) {
+	var resp struct {
+		State DeviceTrustState `json:"state"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/devices/approve", map[string]string{"approval_id": approvalID}, &resp)
+	if resp.State.Pending == nil {
+		resp.State.Pending = []PendingApproval{}
+	}
+	if resp.State.Trusted == nil {
+		resp.State.Trusted = []TrustedDevice{}
+	}
+	return resp.State, err
+}
+
+func (c *Client) DenyDevice(ctx context.Context, approvalID string) (DeviceTrustState, error) {
+	var resp struct {
+		State DeviceTrustState `json:"state"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/devices/deny", map[string]string{"approval_id": approvalID}, &resp)
+	if resp.State.Pending == nil {
+		resp.State.Pending = []PendingApproval{}
+	}
+	if resp.State.Trusted == nil {
+		resp.State.Trusted = []TrustedDevice{}
+	}
+	return resp.State, err
+}
+
+func (c *Client) RemoveTrustedDevice(ctx context.Context, deviceKey string) (DeviceTrustState, error) {
+	var resp struct {
+		State DeviceTrustState `json:"state"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/devices/remove", map[string]string{"device_key": deviceKey}, &resp)
+	if resp.State.Pending == nil {
+		resp.State.Pending = []PendingApproval{}
+	}
+	if resp.State.Trusted == nil {
+		resp.State.Trusted = []TrustedDevice{}
+	}
+	return resp.State, err
+}
+
+func (c *Client) RecentAudit(ctx context.Context, limit int, module, decision string) ([]AuditEvent, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	if module != "" {
+		q.Set("module", module)
+	}
+	if decision != "" {
+		q.Set("decision", decision)
+	}
+	var resp struct {
+		Events []AuditEvent `json:"events"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/audit/recent?"+q.Encode(), nil, &resp)
+	return resp.Events, err
+}
+
+func (c *Client) StreamAudit(
+	ctx context.Context,
+	onAudit func(AuditEvent),
+	onHealth func(HealthSnapshot),
+	onDeviceEvent func(DeviceApprovalEvent),
+) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/admin/audit/stream", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Admin-Secret", c.secret)
+	req.Header.Set("Accept", "text/event-stream")
+
+	streamClient := &http.Client{Timeout: 0}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("audit stream failed with status %d", resp.StatusCode)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	eventType := ""
+	var dataLines []string
+
+	flush := func() {
+		if len(dataLines) == 0 {
+			eventType = ""
+			return
+		}
+		payload := strings.Join(dataLines, "\n")
+		switch eventType {
+		case "audit":
+			var ev AuditEvent
+			if json.Unmarshal([]byte(payload), &ev) == nil && onAudit != nil {
+				onAudit(ev)
+			}
+		case "health":
+			var snap HealthSnapshot
+			if json.Unmarshal([]byte(payload), &snap) == nil && onHealth != nil {
+				onHealth(snap)
+			}
+		case "device_approval":
+			var devEv DeviceApprovalEvent
+			if json.Unmarshal([]byte(payload), &devEv) == nil && onDeviceEvent != nil {
+				onDeviceEvent(devEv)
+			}
+		}
+		eventType = ""
+		dataLines = nil
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	return scanner.Err()
+}

@@ -1,0 +1,98 @@
+package supervisor
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPipeLogsRingBufferAndFilePersistence(t *testing.T) {
+	repoRoot := t.TempDir()
+	var received []string
+	sup := New(repoRoot, filepath.Join(repoRoot, "config.yaml"), "secret", func(line string) {
+		received = append(received, line)
+	}, nil)
+
+	var sb strings.Builder
+	for i := 0; i < 230; i++ {
+		sb.WriteString(fmt.Sprintf("line-%03d\n", i))
+	}
+
+	sup.pipeLogs(strings.NewReader(sb.String()), "[stdout] ")
+	sup.mu.Lock()
+	sup.closeLogFileLocked()
+	sup.mu.Unlock()
+
+	if len(received) != 230 {
+		t.Fatalf("expected 230 callbacks, got %d", len(received))
+	}
+	logs := sup.Logs()
+	if len(logs) != 200 {
+		t.Fatalf("expected memory ring buffer capped at 200, got %d", len(logs))
+	}
+	if logs[0] != "[stdout] line-030" || logs[199] != "[stdout] line-229" {
+		t.Fatalf("unexpected ring buffer bounds: first=%q last=%q", logs[0], logs[199])
+	}
+
+	logPath := filepath.Join(repoRoot, "logs", "server.log")
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("expected logs/server.log to be created: %v", err)
+	}
+	text := string(content)
+	if !strings.Contains(text, "[stdout] line-000") || !strings.Contains(text, "[stdout] line-229") {
+		t.Fatalf("expected persisted server.log to contain all lines")
+	}
+}
+
+func TestAppendLogFileRotatesAboveMaxSize(t *testing.T) {
+	repoRoot := t.TempDir()
+	logPath := filepath.Join(repoRoot, "logs", "server.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	// Pre-populate server.log beyond 5MB threshold to trigger rotation
+	oversized := make([]byte, maxServerLogBytes+128)
+	for i := range oversized {
+		oversized[i] = 'A'
+	}
+	if err := os.WriteFile(logPath, oversized, 0o644); err != nil {
+		t.Fatalf("seed oversized log: %v", err)
+	}
+
+	sup := New(repoRoot, filepath.Join(repoRoot, "config.yaml"), "secret", nil, nil)
+	sup.mu.Lock()
+	sup.appendLogFileLocked("[stderr] rotated entry")
+	sup.closeLogFileLocked()
+	sup.mu.Unlock()
+
+	rotatedPath := logPath + ".1"
+	rotInfo, err := os.Stat(rotatedPath)
+	if err != nil {
+		t.Fatalf("expected rotated backup server.log.1: %v", err)
+	}
+	if rotInfo.Size() < maxServerLogBytes {
+		t.Fatalf("expected rotated file size >= %d, got %d", maxServerLogBytes, rotInfo.Size())
+	}
+
+	freshBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read fresh server.log: %v", err)
+	}
+	if !strings.Contains(string(freshBytes), "[stderr] rotated entry") {
+		t.Fatalf("expected new entry in fresh server.log, got: %q", string(freshBytes))
+	}
+}
+
+func TestStopWhenNotRunningIsSafe(t *testing.T) {
+	sup := New(t.TempDir(), "config.yaml", "secret", nil, nil)
+	if err := sup.Stop(); err != nil {
+		t.Fatalf("expected nil error on Stop when idle, got: %v", err)
+	}
+	st := sup.State()
+	if st.Running || st.PID != 0 {
+		t.Fatalf("unexpected state: %+v", st)
+	}
+}

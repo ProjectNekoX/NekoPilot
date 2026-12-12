@@ -1,0 +1,348 @@
+"""Loopback-only Local Admin Control Plane API (127.0.0.1:8766) for Wails Desktop Client."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+from urllib.parse import urlencode
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Route
+
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.auth import verify_admin_secret
+from local_pc_mcp.security.device_trust import PendingApproval
+from local_pc_mcp.security.gui_guard import GuiGuard
+
+
+def create_admin_app(runtime: RuntimeState) -> Starlette:
+    """Build the isolated loopback-only Admin API Starlette application."""
+
+    def _auth_guard(request: Request) -> JSONResponse | None:
+        # Reject requests carrying reverse-proxy forwarding headers
+        if request.headers.get("x-forwarded-for") or request.headers.get("cf-connecting-ip"):
+            return JSONResponse(
+                {"error": "ADMIN_PROXY_FORBIDDEN"},
+                status_code=403,
+            )
+        if not verify_admin_secret(request.headers.get("x-admin-secret")):
+            return JSONResponse(
+                {"error": "ADMIN_UNAUTHORIZED"},
+                status_code=401,
+            )
+        return None
+
+    async def health(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(runtime.snapshot_health())
+
+    async def panic(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        reason = "Triggered by Wails Desktop Panic Switch"
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("reason"):
+                reason = str(body["reason"])
+        except Exception:
+            pass
+        result = runtime.trigger_panic(reason=reason)
+        return JSONResponse(result)
+
+    async def resume(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(runtime.resume_from_panic())
+
+    async def add_allowed_host(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        host = str(body.get("host", "")).strip()
+        if not host:
+            return JSONResponse({"error": "MISSING_HOST"}, status_code=400)
+        runtime.add_dynamic_host(host)
+        return JSONResponse({"allowed_hosts": sorted(runtime.effective_allowed_hosts())})
+
+    async def discover_windows(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        guard = GuiGuard(runtime.config)
+        windows = [w.to_dict() for w in guard.discover_all_windows()]
+        return JSONResponse({"windows": windows})
+
+    async def oauth_state(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(runtime.oauth.snapshot_admin_state())
+
+    async def oauth_revoke(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        token_id = str(body.get("token_id", "")).strip()
+        if not token_id:
+            return JSONResponse({"error": "MISSING_TOKEN_ID"}, status_code=400)
+        revoked = runtime.oauth.revoke_by_id(token_id)
+        if revoked:
+            runtime.audit.record_sync(
+                client_id="admin",
+                module="security",
+                tool="oauth_revoke",
+                args={"token_id": token_id},
+                decision="DENY",
+                status="REVOKED",
+                duration_ms=0.0,
+                message=f"Revoked OAuth session {token_id} from desktop console.",
+            )
+        return JSONResponse({"revoked": revoked, "token_id": token_id})
+
+    def _build_oauth_approve_url(req: PendingApproval) -> str:
+        p = req.oauth_payload
+        if not p or not p.get("client_id") or not p.get("redirect_uri"):
+            return ""
+        auth_code = runtime.oauth.create_auth_code(
+            client_id=str(p["client_id"]),
+            redirect_uri=str(p["redirect_uri"]),
+            code_challenge=str(p.get("code_challenge", "")),
+            code_challenge_method=str(p.get("code_challenge_method", "S256")),
+            allowed_modules=list(
+                p.get("allowed_modules") or runtime.config.modules.enabled_module_names()
+            ),
+            device_key=req.device_key,
+        )
+        q = {"code": auth_code.code}
+        if p.get("state"):
+            q["state"] = str(p["state"])
+        sep = "&" if "?" in str(p["redirect_uri"]) else "?"
+        return f"{p['redirect_uri']}{sep}{urlencode(q)}"
+
+    def _build_oauth_deny_url(req: PendingApproval) -> str:
+        p = req.oauth_payload
+        if not p or not p.get("redirect_uri"):
+            return ""
+        q = {
+            "error": "access_denied",
+            "error_description": "Local desktop user denied new device approval",
+        }
+        if p.get("state"):
+            q["state"] = str(p["state"])
+        sep = "&" if "?" in str(p["redirect_uri"]) else "?"
+        return f"{p['redirect_uri']}{sep}{urlencode(q)}"
+
+    async def devices_state(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(runtime.device_trust.snapshot_admin_state())
+
+    async def devices_approve(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        approval_id = str(body.get("approval_id", "")).strip()
+        if not approval_id:
+            return JSONResponse({"error": "MISSING_APPROVAL_ID"}, status_code=400)
+        req = runtime.device_trust.approve_pending(
+            approval_id,
+            oauth_code_builder=_build_oauth_approve_url,
+        )
+        if req is None:
+            return JSONResponse(
+                {"error": "APPROVAL_NOT_FOUND_OR_EXPIRED", "approval_id": approval_id},
+                status_code=404,
+            )
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="device_trust",
+            args={
+                "approval_id": approval_id,
+                "device_key": req.device_key,
+                "label": req.label,
+                "remote_ip": req.remote_ip,
+            },
+            decision="ALLOW",
+            status="DEVICE_TRUSTED",
+            duration_ms=0.0,
+            message=f"Approved and trusted device '{req.label}' ({req.remote_ip}) from desktop console.",
+        )
+        return JSONResponse(
+            {
+                "approved": True,
+                "approval": req.to_admin_dict(),
+                "state": runtime.device_trust.snapshot_admin_state(),
+            }
+        )
+
+    async def devices_deny(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        approval_id = str(body.get("approval_id", "")).strip()
+        if not approval_id:
+            return JSONResponse({"error": "MISSING_APPROVAL_ID"}, status_code=400)
+        req = runtime.device_trust.deny_pending(
+            approval_id,
+            deny_url_builder=_build_oauth_deny_url,
+        )
+        if req is None:
+            return JSONResponse(
+                {"error": "APPROVAL_NOT_FOUND_OR_EXPIRED", "approval_id": approval_id},
+                status_code=404,
+            )
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="device_trust",
+            args={
+                "approval_id": approval_id,
+                "device_key": req.device_key,
+                "label": req.label,
+                "remote_ip": req.remote_ip,
+            },
+            decision="DENY",
+            status="DEVICE_DENIED",
+            duration_ms=0.0,
+            message=f"Denied new device '{req.label}' ({req.remote_ip}) from desktop console.",
+        )
+        return JSONResponse(
+            {
+                "denied": True,
+                "approval": req.to_admin_dict(),
+                "state": runtime.device_trust.snapshot_admin_state(),
+            }
+        )
+
+    async def devices_remove(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        device_key = str(body.get("device_key", "")).strip()
+        if not device_key:
+            return JSONResponse({"error": "MISSING_DEVICE_KEY"}, status_code=400)
+        removed = runtime.device_trust.remove_trusted_device(device_key)
+        revoked_tokens = runtime.oauth.revoke_by_device_key(device_key) if removed else 0
+        if removed:
+            runtime.audit.record_sync(
+                client_id="admin",
+                module="security",
+                tool="device_trust",
+                args={"device_key": device_key, "revoked_tokens": revoked_tokens},
+                decision="DENY",
+                status="DEVICE_REVOKED",
+                duration_ms=0.0,
+                message=f"Removed trusted device '{device_key}' (revoked {revoked_tokens} OAuth sessions).",
+            )
+        return JSONResponse(
+            {
+                "removed": removed,
+                "device_key": device_key,
+                "revoked_tokens": revoked_tokens,
+                "state": runtime.device_trust.snapshot_admin_state(),
+            }
+        )
+
+    async def audit_recent(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            limit = int(request.query_params.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        limit = max(1, min(limit, 500))
+        module = request.query_params.get("module") or None
+        decision = request.query_params.get("decision") or None
+        events = runtime.audit.recent(limit=limit, module=module, decision=decision)
+        return JSONResponse({"events": events})
+
+    async def audit_stream(request: Request):
+        if err := _auth_guard(request):
+            return err
+
+        audit_queue = runtime.audit.subscribe()
+        device_queue = runtime.device_trust.subscribe()
+
+        async def event_generator():
+            audit_task: asyncio.Task[dict[str, Any]] | None = None
+            device_task: asyncio.Task[dict[str, Any]] | None = None
+            try:
+                # Send an initial hello event with health snapshot
+                init_payload = json.dumps(runtime.snapshot_health(), ensure_ascii=False)
+                yield f"event: health\ndata: {init_payload}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    if audit_task is None:
+                        audit_task = asyncio.create_task(audit_queue.get())
+                    if device_task is None:
+                        device_task = asyncio.create_task(device_queue.get())
+                    done, _ = await asyncio.wait(
+                        {audit_task, device_task},
+                        timeout=15.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        yield ": keepalive\n\n"
+                        continue
+                    if audit_task in done:
+                        event = audit_task.result()
+                        audit_task = None
+                        payload = json.dumps(event, ensure_ascii=False)
+                        yield f"event: audit\ndata: {payload}\n\n"
+                    if device_task in done:
+                        dev_event = device_task.result()
+                        device_task = None
+                        payload = json.dumps(dev_event, ensure_ascii=False)
+                        yield f"event: device_approval\ndata: {payload}\n\n"
+            finally:
+                for t in (audit_task, device_task):
+                    if t is not None and not t.done():
+                        t.cancel()
+                runtime.audit.unsubscribe(audit_queue)
+                runtime.device_trust.unsubscribe(device_queue)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    routes = [
+        Route("/admin/health", health, methods=["GET"]),
+        Route("/admin/panic", panic, methods=["POST"]),
+        Route("/admin/resume", resume, methods=["POST"]),
+        Route("/admin/allowed-hosts", add_allowed_host, methods=["POST"]),
+        Route("/admin/windows/discover", discover_windows, methods=["GET"]),
+        Route("/admin/oauth/state", oauth_state, methods=["GET"]),
+        Route("/admin/oauth/revoke", oauth_revoke, methods=["POST"]),
+        Route("/admin/devices/state", devices_state, methods=["GET"]),
+        Route("/admin/devices/approve", devices_approve, methods=["POST"]),
+        Route("/admin/devices/deny", devices_deny, methods=["POST"]),
+        Route("/admin/devices/remove", devices_remove, methods=["POST"]),
+        Route("/admin/audit/recent", audit_recent, methods=["GET"]),
+        Route("/admin/audit/stream", audit_stream, methods=["GET"]),
+    ]
+    return Starlette(routes=routes)

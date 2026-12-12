@@ -1,0 +1,252 @@
+"""Shared runtime state between MCP Data Plane and Local Admin Control Plane."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from local_pc_mcp.config import AppConfig
+from local_pc_mcp.security.audit import AuditLogger
+from local_pc_mcp.security.device_trust import DeviceTrustManager
+from local_pc_mcp.security.oauth import OAuthManager
+
+logger = logging.getLogger("local_pc_mcp.runtime")
+
+
+@dataclass
+class ManagedProcess:
+    pid: int
+    create_time: float
+    app_alias: str
+    executable: str
+    launched_at: float = field(default_factory=time.time)
+
+
+class RuntimeState:
+    """Holds live server state, lockdown flag, active subprocesses, and stats."""
+
+    def __init__(self, config: AppConfig, config_path: Path | None = None) -> None:
+        self.config = config
+        self.config_path = config_path
+        self.cache_dir = config.resolved_cache_dir()
+        self.tmp_dir = self.cache_dir / "tmp"
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        # Keep Python runtime & library temp/cache files under project root .cache instead of C:
+        os.environ["TEMP"] = str(self.tmp_dir)
+        os.environ["TMP"] = str(self.tmp_dir)
+        os.environ["XDG_CACHE_HOME"] = str(self.cache_dir)
+        tempfile.tempdir = str(self.tmp_dir)
+        self.audit = AuditLogger(config.resolved_audit_log_path())
+        self.oauth = OAuthManager(config)
+        self.device_trust = DeviceTrustManager(config)
+        self.started_at = time.time()
+
+        self._lock = threading.RLock()
+        self._locked_down = False
+        self._lockdown_reason: str = ""
+        self._lockdown_at: float | None = None
+
+        self._active_requests = 0
+        self._total_allowed = 0
+        self._total_denied = 0
+
+        # Active terminal subprocesses & Job Objects for instant panic termination
+        self._active_subprocesses: set[subprocess.Popen[Any]] = set()
+        self._active_job_handles: set[Any] = set()
+
+        # Processes explicitly launched via sys_launch_app (PID -> ManagedProcess)
+        self._managed_processes: dict[int, ManagedProcess] = {}
+
+        # Optional dynamic host additions (e.g. cloudflare quick tunnel hostname)
+        self._dynamic_allowed_hosts: set[str] = set()
+
+        # Async semaphore rebuilt when config reloads
+        self.concurrency_semaphore = asyncio.Semaphore(config.server.max_concurrency)
+
+    @property
+    def is_locked_down(self) -> bool:
+        with self._lock:
+            return self._locked_down
+
+    def trigger_panic(self, reason: str = "Triggered by user panic switch") -> dict[str, Any]:
+        """Engage lockdown immediately and kill all active terminal processes."""
+        killed_pids: list[int] = []
+        with self._lock:
+            self._locked_down = True
+            self._lockdown_reason = reason
+            self._lockdown_at = time.time()
+            procs = list(self._active_subprocesses)
+            jobs = list(self._active_job_handles)
+
+        # Terminate Windows Job Objects first
+        if os.name == "nt":
+            try:
+                import win32job  # type: ignore
+
+                for hjob in jobs:
+                    try:
+                        win32job.TerminateJobObject(hjob, 1)
+                    except Exception:
+                        pass
+            except ImportError:
+                pass
+
+        # Terminate any tracked Popen instances
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    killed_pids.append(proc.pid)
+            except Exception:
+                pass
+
+        self.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="panic_lockdown",
+            args={"reason": reason},
+            decision="DENY",
+            status="LOCKED",
+            duration_ms=0.0,
+            message=f"Panic lockdown engaged. Killed {len(killed_pids)} active subprocess(es).",
+        )
+        return {
+            "locked_down": True,
+            "reason": reason,
+            "killed_pids": killed_pids,
+        }
+
+    def resume_from_panic(self) -> dict[str, Any]:
+        with self._lock:
+            self._locked_down = False
+            self._lockdown_reason = ""
+            self._lockdown_at = None
+
+        self.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="panic_resume",
+            args={},
+            decision="ALLOW",
+            status="RESUMED",
+            duration_ms=0.0,
+            message="Server resumed from panic lockdown.",
+        )
+        return {"locked_down": False}
+
+    def register_subprocess(
+        self, proc: subprocess.Popen[Any], job_handle: Any = None
+    ) -> None:
+        with self._lock:
+            self._active_subprocesses.add(proc)
+            if job_handle is not None:
+                self._active_job_handles.add(job_handle)
+
+    def unregister_subprocess(
+        self, proc: subprocess.Popen[Any], job_handle: Any = None
+    ) -> None:
+        with self._lock:
+            self._active_subprocesses.discard(proc)
+            if job_handle is not None:
+                self._active_job_handles.discard(job_handle)
+
+    def track_managed_process(self, pid: int, app_alias: str, executable: str) -> ManagedProcess:
+        create_time = time.time()
+        try:
+            create_time = psutil.Process(pid).create_time()
+        except Exception:
+            pass
+        mp = ManagedProcess(
+            pid=pid,
+            create_time=create_time,
+            app_alias=app_alias,
+            executable=executable,
+        )
+        with self._lock:
+            self._managed_processes[pid] = mp
+        return mp
+
+    def get_managed_process(self, pid: int) -> ManagedProcess | None:
+        with self._lock:
+            mp = self._managed_processes.get(pid)
+        if mp is None:
+            return None
+        try:
+            proc = psutil.Process(pid)
+            if abs(proc.create_time() - mp.create_time) > 2.0:
+                # PID was recycled by the OS — no longer ours!
+                with self._lock:
+                    self._managed_processes.pop(pid, None)
+                return None
+            return mp
+        except psutil.NoSuchProcess:
+            with self._lock:
+                self._managed_processes.pop(pid, None)
+            return None
+
+    def list_managed_pids(self) -> set[int]:
+        with self._lock:
+            pids = list(self._managed_processes.keys())
+        alive: set[int] = set()
+        for pid in pids:
+            if self.get_managed_process(pid) is not None:
+                alive.add(pid)
+        return alive
+
+    def add_dynamic_host(self, host: str) -> None:
+        cleaned = host.strip().lower()
+        if cleaned:
+            with self._lock:
+                self._dynamic_allowed_hosts.add(cleaned)
+
+    def effective_allowed_hosts(self) -> set[str]:
+        hosts = self.config.effective_allowed_hosts()
+        with self._lock:
+            hosts.update(self._dynamic_allowed_hosts)
+        return hosts
+
+    def inc_active_requests(self) -> None:
+        with self._lock:
+            self._active_requests += 1
+
+    def dec_active_requests(self) -> None:
+        with self._lock:
+            self._active_requests = max(0, self._active_requests - 1)
+
+    def record_decision(self, allowed: bool) -> None:
+        with self._lock:
+            if allowed:
+                self._total_allowed += 1
+            else:
+                self._total_denied += 1
+
+    def snapshot_health(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "status": "locked" if self._locked_down else "running",
+                "locked_down": self._locked_down,
+                "lockdown_reason": self._lockdown_reason,
+                "lockdown_at": self._lockdown_at,
+                "uptime_sec": round(time.time() - self.started_at, 1),
+                "host": self.config.server.host,
+                "port": self.config.server.port,
+                "admin_port": self.config.server.admin_port,
+                "active_requests": self._active_requests,
+                "total_allowed": self._total_allowed,
+                "total_denied": self._total_denied,
+                "enabled_modules": self.config.modules.enabled_module_names(),
+                "managed_process_count": len(self.list_managed_pids()),
+                "oauth_enabled": self.oauth.enabled,
+                "turbo_mode": self.config.server.turbo_mode,
+                "config_path": str(self.config_path) if self.config_path else "",
+            }

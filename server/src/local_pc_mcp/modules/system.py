@@ -1,0 +1,268 @@
+"""Strictly sandboxed System & App Management MCP module."""
+
+from __future__ import annotations
+
+import os
+import platform
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import psutil
+from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
+
+from local_pc_mcp.modules.base import guarded_tool
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.audit import redact_secrets_in_text
+from local_pc_mcp.security.path_guard import SandboxViolationError
+
+_SENSITIVE_CLI_FLAGS = frozenset(
+    {
+        "-p",
+        "--password",
+        "--passwd",
+        "--pwd",
+        "--token",
+        "--access-token",
+        "--refresh-token",
+        "--secret",
+        "--client-secret",
+        "--api-key",
+        "--apikey",
+        "--auth",
+        "--authorization",
+        "--passcode",
+        "--key",
+    }
+)
+_SENSITIVE_KEY_WORDS = (
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "apikey",
+    "api_key",
+    "passcode",
+    "authorization",
+    "credential",
+)
+
+
+def _sanitize_cmdline(cmdline: list[str]) -> list[str]:
+    """Mask sensitive CLI flags, inline KEY=VALUE secrets, and known token prefixes in process cmdline."""
+    sanitized: list[str] = []
+    redact_next = False
+    for raw_arg in cmdline:
+        arg = str(raw_arg)
+        if redact_next:
+            sanitized.append("***REDACTED***")
+            redact_next = False
+            continue
+        low = arg.lower()
+        if low in _SENSITIVE_CLI_FLAGS:
+            sanitized.append(arg)
+            redact_next = True
+            continue
+        if "=" in arg:
+            k, _ = arg.split("=", 1)
+            if any(w in k.lower() for w in _SENSITIVE_KEY_WORDS):
+                sanitized.append(f"{k}=***REDACTED***")
+                continue
+        sanitized.append(redact_secrets_in_text(arg))
+    return sanitized
+
+
+def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
+    cfg = runtime.config.modules.system
+    if not cfg.enabled:
+        return
+
+    turbo = runtime.config.server.turbo_mode
+    disabled = set(cfg.disabled_tools)
+
+    def _enabled(name: str) -> bool:
+        return name not in disabled
+
+    if _enabled("sys_get_status"):
+
+        @mcp.tool(
+            name="sys_get_status",
+            description="Get sanitized local system telemetry (CPU, memory, OS version, workspace disk free space).",
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_get_status")
+        def sys_get_status() -> dict[str, Any]:
+            vm = psutil.virtual_memory()
+            disks: dict[str, dict[str, Any]] = {}
+            if runtime.config.modules.filesystem.enabled:
+                for alias, root in runtime.config.resolved_allowed_roots().items():
+                    try:
+                        usage = psutil.disk_usage(str(root))
+                        disks[alias] = {
+                            "total_gb": round(usage.total / (1024**3), 2),
+                            "free_gb": round(usage.free / (1024**3), 2),
+                            "percent_used": usage.percent,
+                        }
+                    except OSError:
+                        continue
+
+            return {
+                "os": platform.system(),
+                "os_release": platform.release(),
+                "cpu_percent": psutil.cpu_percent(interval=0.1),
+                "cpu_count": psutil.cpu_count(logical=True),
+                "memory_total_gb": round(vm.total / (1024**3), 2),
+                "memory_available_gb": round(vm.available / (1024**3), 2),
+                "memory_percent": vm.percent,
+                "workspace_disks": disks,
+                "managed_process_count": len(runtime.list_managed_pids()),
+            }
+
+    if _enabled("sys_list_processes"):
+
+        @mcp.tool(
+            name="sys_list_processes",
+            description="List running processes (sanitized: command-line arguments are omitted by default).",
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_list_processes")
+        def sys_list_processes(
+            name_filter: str = "",
+            only_managed: bool = False,
+            max_results: int = 80,
+        ) -> dict[str, Any]:
+            managed_pids = runtime.list_managed_pids()
+            filt = name_filter.strip().lower()
+            limit = max(1, min(max_results, 200))
+            items: list[dict[str, Any]] = []
+
+            attrs = ["pid", "name", "status", "memory_info"]
+            # Never auto-expose raw process command lines even in Turbo mode; require explicit opt-in and sanitize
+            show_cmdline = cfg.expose_process_cmdline
+            if show_cmdline:
+                attrs.append("cmdline")
+
+            for proc in psutil.process_iter(attrs=attrs):
+                if len(items) >= limit:
+                    break
+                info = proc.info
+                pid = int(info["pid"])
+                if only_managed and pid not in managed_pids:
+                    continue
+                name = str(info.get("name") or "")
+                if filt and filt not in name.lower():
+                    continue
+                mem_info = info.get("memory_info")
+                mem_mb = round(mem_info.rss / (1024 * 1024), 1) if mem_info else 0.0
+                entry: dict[str, Any] = {
+                    "pid": pid,
+                    "name": name,
+                    "status": info.get("status", ""),
+                    "memory_mb": mem_mb,
+                    "managed_by_mcp": pid in managed_pids,
+                }
+                if show_cmdline:
+                    entry["cmdline"] = _sanitize_cmdline(info.get("cmdline") or [])
+                items.append(entry)
+
+            return {"count": len(items), "processes": items}
+
+    if _enabled("sys_launch_app"):
+
+        @mcp.tool(
+            name="sys_launch_app",
+            description="Launch an allowlisted desktop application by its configured alias and track its PID.",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_launch_app")
+        def sys_launch_app(
+            app_alias: str,
+            args: list[str] | None = None,
+        ) -> dict[str, Any]:
+            clean_args: list[str] = []
+            if app_alias in cfg.allowed_apps:
+                app_rule = cfg.allowed_apps[app_alias]
+                exe_str = str(Path(app_rule.executable))
+                if not Path(exe_str).exists():
+                    raise FileNotFoundError(f"Configured executable for '{app_alias}' was not found.")
+                if args:
+                    if not app_rule.allow_args and not turbo:
+                        raise SandboxViolationError(
+                            "APP_ARGS_FORBIDDEN",
+                            f"Arguments are disabled for app alias '{app_alias}'.",
+                        )
+                    for a in args:
+                        if "\x00" in a or "\n" in a or "\r" in a:
+                            raise SandboxViolationError("INVALID_ARG", "Control chars forbidden in app args.")
+                        clean_args.append(a)
+            elif turbo:
+                exe_str = app_alias
+                clean_args = [str(a) for a in (args or [])]
+            else:
+                raise SandboxViolationError(
+                    "APP_NOT_ALLOWED",
+                    f"Application alias '{app_alias}' is not in system.allowed_apps.",
+                )
+
+            proc = subprocess.Popen([exe_str, *clean_args], shell=False)
+            mp = runtime.track_managed_process(proc.pid, app_alias, exe_str)
+            return {
+                "app_alias": app_alias,
+                "pid": mp.pid,
+                "launched": True,
+            }
+
+    if _enabled("sys_close_app"):
+
+        @mcp.tool(
+            name="sys_close_app",
+            description="Gracefully close a process launched by this MCP server or matching an allowlisted app executable.",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_close_app")
+        def sys_close_app(pid: int, force_after_sec: int = 5) -> dict[str, Any]:
+            if pid <= 4 or pid == os.getpid():
+                raise SandboxViolationError(
+                    "SYSTEM_PROCESS_PROTECTED", "Refusing to close system or self process."
+                )
+
+            managed = runtime.get_managed_process(pid)
+            allowed_exe_paths = {
+                str(Path(rule.executable).resolve(strict=False)).lower()
+                for rule in cfg.allowed_apps.values()
+            }
+
+            try:
+                proc = psutil.Process(pid)
+            except psutil.NoSuchProcess:
+                return {"pid": pid, "closed": True, "already_exited": True}
+
+            if managed is None and not turbo:
+                try:
+                    proc_exe = str(Path(proc.exe()).resolve(strict=False)).lower()
+                except Exception:
+                    proc_exe = ""
+                if proc_exe not in allowed_exe_paths:
+                    raise SandboxViolationError(
+                        "PROCESS_NOT_OWNED_OR_ALLOWED",
+                        f"PID {pid} was not launched by LocalPC-MCP and is not in system.allowed_apps.",
+                    )
+
+            proc.terminate()
+            timeout = max(1, min(force_after_sec, 15))
+            try:
+                proc.wait(timeout=timeout)
+                return {"pid": pid, "closed": True, "forced": False}
+            except psutil.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+                return {"pid": pid, "closed": True, "forced": True}

@@ -1,0 +1,394 @@
+"""ASGI Security Middleware for MCP Data Plane: Host check, CORS+PNA, Lockdown, Bearer + OAuth 2.1 Auth, Rate Limit."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from typing import Any
+
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.auth import (
+    TokenPrincipal,
+    reset_current_principal,
+    set_current_principal,
+    verify_bearer_token,
+)
+from local_pc_mcp.security.device_trust import (
+    compute_bearer_device_key,
+    extract_client_ip,
+)
+
+logger = logging.getLogger("local_pc_mcp.http")
+
+_OAUTH_PUBLIC_PREFIXES = (
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/openid-configuration",
+    "/mcp/.well-known/oauth-authorization-server",
+    "/mcp/.well-known/openid-configuration",
+    "/oauth/register",
+    "/oauth/authorize",
+    "/oauth/pending",
+    "/oauth/token",
+    "/oauth/revoke",
+    "/oauth/assets",
+)
+
+
+def _host_matches(host: str, host_without_port: str, allowed_hosts: set[str]) -> bool:
+    if not host:
+        return True
+    if host in allowed_hosts or host_without_port in allowed_hosts:
+        return True
+    for pat in allowed_hosts:
+        if pat.startswith("*.") and host_without_port.endswith(pat[1:]):
+            return True
+    return False
+
+
+class SlidingWindowRateLimiter:
+    def __init__(self, max_per_minute: int) -> None:
+        self.max_per_minute = max(1, max_per_minute)
+        self._buckets: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._lock:
+            q = self._buckets.setdefault(key, deque())
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= self.max_per_minute:
+                return False
+            q.append(now)
+            return True
+
+
+class McpSecurityMiddleware:
+    """Defense-in-depth ASGI middleware protecting the MCP Data Plane (8765)."""
+
+    def __init__(self, app: ASGIApp, runtime: RuntimeState) -> None:
+        self.app = app
+        self.runtime = runtime
+        self.limiter = SlidingWindowRateLimiter(runtime.config.server.rate_limit_per_minute)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = _decode_headers(scope.get("headers", []))
+        method = scope.get("method", "GET").upper()
+        path = scope.get("path", "")
+        origin = headers.get("origin")
+        host = headers.get("host", "").lower().strip()
+        is_oauth_public = self.runtime.oauth.enabled and any(
+            path == p or path.startswith(p + "/") for p in _OAUTH_PUBLIC_PREFIXES
+        )
+        is_self_authed = is_oauth_public
+
+        # 1. Host header anti-DNS-rebinding check (supports exact & *.domain wildcards)
+        allowed_hosts = self.runtime.effective_allowed_hosts()
+        host_without_port = host.split(":", 1)[0] if ":" in host else host
+        if not _host_matches(host, host_without_port, allowed_hosts):
+            resp = JSONResponse(
+                {"error": "FORBIDDEN_HOST", "detail": "Host header is not in allowed_hosts."},
+                status_code=403,
+            )
+            await resp(scope, receive, send)
+            return
+
+        # 2. CORS + Private Network Access (PNA) preflight validation
+        cors_headers = self._build_cors_headers(origin, headers, allow_oauth_origin=is_self_authed)
+        # Allow same-origin POSTs on /oauth/authorize (consent form submit)
+        same_origin_post = (
+            is_self_authed
+            and origin
+            and host
+            and (origin.endswith("://" + host) or origin.endswith("://" + host_without_port))
+        )
+        if origin and not cors_headers and not same_origin_post:
+            resp = JSONResponse(
+                {"error": "CORS_ORIGIN_DENIED", "detail": "Origin is not in cors_allowed_origins."},
+                status_code=403,
+            )
+            await resp(scope, receive, send)
+            return
+
+        if method == "OPTIONS":
+            resp = JSONResponse({}, status_code=204, headers=cors_headers)
+            await resp(scope, receive, send)
+            return
+
+        # 3. Panic Lockdown check (blocks both MCP and OAuth endpoints)
+        if self.runtime.is_locked_down:
+            self.runtime.record_decision(False)
+            self.runtime.audit.record_sync(
+                client_id="blocked",
+                module="security",
+                tool="http_gate",
+                args={"path": path},
+                decision="DENY",
+                status="LOCKED",
+                duration_ms=0.0,
+                message="Request blocked because server is in Panic Lockdown.",
+            )
+            resp = JSONResponse(
+                {
+                    "error": "SERVER_LOCKED",
+                    "detail": "NekoPilot is currently locked down by the user.",
+                },
+                status_code=503,
+                headers=cors_headers,
+            )
+            await resp(scope, receive, send)
+            return
+
+        # Helper to inject CORS headers on downstream responses and capture HTTP status code
+        req_started = time.perf_counter()
+        response_status = {"code": 0}
+
+        async def send_with_cors(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                response_status["code"] = int(message.get("status", 0))
+                if cors_headers:
+                    raw_headers = list(message.get("headers", []))
+                    existing_names = {k.lower() for k, _ in raw_headers}
+                    for k, v in cors_headers.items():
+                        kb = k.lower().encode("latin-1")
+                        if kb not in existing_names:
+                            raw_headers.append((kb, v.encode("latin-1")))
+                    message["headers"] = raw_headers
+            await send(message)
+
+        # 4. OAuth 2.1 public endpoints (including /oauth/pending status polling)
+        if is_self_authed:
+            if not path.startswith("/oauth/pending/") and not self.limiter.allow(f"public:{path}"):
+                logger.warning("%s %s -> 429 RATE_LIMITED (public)", method, path)
+                resp = JSONResponse(
+                    {"error": "RATE_LIMITED", "detail": "Rate limit exceeded."},
+                    status_code=429,
+                    headers=cors_headers,
+                )
+                await resp(scope, receive, send)
+                return
+            await self.app(scope, receive, send_with_cors)
+            if not path.startswith("/oauth/pending/"):
+                elapsed_ms = (time.perf_counter() - req_started) * 1000.0
+                logger.info("%s %s -> %d (oauth-public, %.1fms)", method, path, response_status["code"], elapsed_ms)
+            return
+
+        # 5. Bearer Token OR OAuth 2.1 Access Token authentication (+ Device Trust 2FA)
+        auth_header = headers.get("authorization")
+        auth_reason = "ok"
+        static_principal = verify_bearer_token(auth_header, self.runtime.config.auth)
+        if static_principal is not None:
+            if self.runtime.device_trust.enabled:
+                peer = scope.get("client")
+                peer_host = str(peer[0]) if peer else ""
+                remote_ip = extract_client_ip(headers, peer_host)
+                ua = headers.get("user-agent", "")
+                device_key = compute_bearer_device_key(static_principal.token_id, remote_ip, ua)
+                if not self.runtime.device_trust.is_trusted(device_key):
+                    pending, _ = self.runtime.device_trust.create_or_get_pending(
+                        device_key=device_key,
+                        auth_type="bearer",
+                        client_name=static_principal.token_id,
+                        remote_ip=remote_ip,
+                        user_agent=ua,
+                        requested_modules=sorted(static_principal.allowed_modules),
+                    )
+                    self.runtime.record_decision(False)
+                    self.runtime.audit.record_sync(
+                        client_id=static_principal.token_id,
+                        module="security",
+                        tool="device_trust",
+                        args={
+                            "approval_id": pending.approval_id,
+                            "device_key": device_key,
+                            "remote_ip": remote_ip,
+                            "path": path,
+                        },
+                        decision="DENY",
+                        status="DEVICE_PENDING_APPROVAL",
+                        duration_ms=0.0,
+                        message=(
+                            f"New Bearer device '{pending.label}' blocked pending local desktop 2FA approval."
+                        ),
+                    )
+                    resp = JSONResponse(
+                        {
+                            "error": "DEVICE_PENDING_APPROVAL",
+                            "approval_id": pending.approval_id,
+                            "device_key": device_key,
+                            "detail": (
+                                "New device detected. Please approve this device in the local "
+                                "NekoPilot desktop client, then retry."
+                            ),
+                        },
+                        status_code=403,
+                        headers=cors_headers,
+                    )
+                    await resp(scope, receive, send)
+                    return
+            principal: TokenPrincipal | None = static_principal
+        else:
+            principal, auth_reason = self._authenticate_oauth_with_reason(auth_header)
+
+        if principal is None:
+            has_auth = bool(auth_header and auth_header.strip())
+            auth_scheme = (
+                auth_header.strip().split(" ", 1)[0].lower()[:24] if has_auth and auth_header else ""
+            )
+            has_session_id = bool(headers.get("mcp-session-id", "").strip())
+            ua_short = headers.get("user-agent", "").strip()[:80]
+            self.runtime.record_decision(False)
+            self.runtime.audit.record_sync(
+                client_id="anonymous",
+                module="security",
+                tool="auth",
+                args={
+                    "path": path,
+                    "method": method,
+                    "has_auth_header": has_auth,
+                    "auth_scheme": auth_scheme,
+                    "auth_reason": auth_reason,
+                    "has_mcp_session_id": has_session_id,
+                    "user_agent": ua_short,
+                },
+                decision="DENY",
+                status="UNAUTHORIZED",
+                duration_ms=0.0,
+                message=f"Unauthorized ({auth_reason}): missing or invalid Bearer/OAuth token.",
+            )
+            logger.warning(
+                "%s %s -> 401 UNAUTHORIZED (reason=%s, has_auth=%s, has_session=%s)",
+                method,
+                path,
+                auth_reason,
+                has_auth,
+                has_session_id,
+            )
+            www_auth = self._build_www_authenticate(scope, headers)
+            resp = JSONResponse(
+                {
+                    "error": "UNAUTHORIZED",
+                    "reason": auth_reason,
+                    "detail": "Invalid or missing Bearer/OAuth token.",
+                },
+                status_code=401,
+                headers={**cors_headers, "WWW-Authenticate": www_auth},
+            )
+            await resp(scope, receive, send)
+            return
+
+        # 6. Per-token sliding window rate limit
+        if not self.limiter.allow(principal.token_id):
+            self.runtime.record_decision(False)
+            logger.warning("%s %s -> 429 RATE_LIMITED (client=%s)", method, path, principal.token_id)
+            resp = JSONResponse(
+                {"error": "RATE_LIMITED", "detail": "Rate limit exceeded."},
+                status_code=429,
+                headers=cors_headers,
+            )
+            await resp(scope, receive, send)
+            return
+
+        ctx_token = set_current_principal(principal)
+        self.runtime.inc_active_requests()
+        try:
+            await self.app(scope, receive, send_with_cors)
+        finally:
+            self.runtime.dec_active_requests()
+            reset_current_principal(ctx_token)
+            elapsed_ms = (time.perf_counter() - req_started) * 1000.0
+            code = response_status["code"]
+            if code >= 500:
+                logger.error("%s %s -> %d (client=%s, %.1fms)", method, path, code, principal.token_id, elapsed_ms)
+            elif code >= 400:
+                logger.warning("%s %s -> %d (client=%s, %.1fms)", method, path, code, principal.token_id, elapsed_ms)
+            else:
+                logger.info("%s %s -> %d (client=%s, %.1fms)", method, path, code, principal.token_id, elapsed_ms)
+
+    def _authenticate_oauth_with_reason(
+        self, auth_header: str | None
+    ) -> tuple[TokenPrincipal | None, str]:
+        if not auth_header or not auth_header.strip():
+            return None, "missing_auth_header"
+        parts = auth_header.strip().split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            return None, "invalid_auth_scheme"
+        token_val = parts[1].strip()
+        if not token_val:
+            return None, "empty_bearer_token"
+        return self.runtime.oauth.diagnose_access_token(
+            token_val,
+            device_trust=self.runtime.device_trust,
+        )
+
+    def _authenticate_oauth(self, auth_header: str | None) -> TokenPrincipal | None:
+        principal, _ = self._authenticate_oauth_with_reason(auth_header)
+        return principal
+
+    def _build_www_authenticate(self, scope: Scope, headers: dict[str, str]) -> str:
+        if not self.runtime.oauth.enabled:
+            return "Bearer"
+        configured_public = self.runtime.config.server.public_base_url.strip().rstrip("/")
+        if configured_public:
+            metadata_url = f"{configured_public}/.well-known/oauth-protected-resource"
+            return f'Bearer resource_metadata="{metadata_url}"'
+        host = (
+            headers.get("x-forwarded-host", "").split(",")[0].strip()
+            or headers.get("x-original-host", "").split(",")[0].strip()
+            or headers.get("host", "").strip()
+            or f"{self.runtime.config.server.host}:{self.runtime.config.server.port}"
+        )
+        host_only = host.split(":", 1)[0].lower()
+        xf_proto = (
+            headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            or headers.get("x-forwarded-scheme", "").split(",")[0].strip().lower()
+        )
+        if xf_proto in ("http", "https"):
+            scheme = xf_proto
+        elif host_only not in ("127.0.0.1", "localhost", "::1"):
+            scheme = "https"
+        else:
+            scheme = str(scope.get("scheme", "http"))
+        metadata_url = f"{scheme}://{host}/.well-known/oauth-protected-resource"
+        return f'Bearer resource_metadata="{metadata_url}"'
+
+    def _build_cors_headers(
+        self,
+        origin: str | None,
+        req_headers: dict[str, str],
+        *,
+        allow_oauth_origin: bool = False,
+    ) -> dict[str, str]:
+        if not origin:
+            return {}
+        allowed = self.runtime.config.server.cors_allowed_origins
+        if origin not in allowed and not allow_oauth_origin:
+            return {}
+        out = {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Session-Id, Accept",
+            "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+            "Vary": "Origin",
+        }
+        if req_headers.get("access-control-request-private-network", "").lower() == "true":
+            out["Access-Control-Allow-Private-Network"] = "true"
+        return out
+
+
+def _decode_headers(raw_headers: list[tuple[bytes, bytes]]) -> dict[str, str]:
+    decoded: dict[str, str] = {}
+    for k, v in raw_headers:
+        decoded[k.decode("latin-1").lower()] = v.decode("latin-1")
+    return decoded

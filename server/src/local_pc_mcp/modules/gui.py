@@ -1,0 +1,813 @@
+"""Strictly sandboxed Windows Desktop GUI MCP module (window-scoped isolation + UIA tree)."""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import io
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver import Image
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+
+from local_pc_mcp.modules.base import guarded_tool
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo, ensure_dpi_aware
+from local_pc_mcp.security.path_guard import SandboxViolationError
+
+
+def _focus_hwnd(hwnd: int) -> None:
+    if os.name != "nt":
+        raise SandboxViolationError("UNSUPPORTED_OS", "Desktop GUI control requires Windows.")
+    ensure_dpi_aware()
+    from ctypes import wintypes
+    import win32con  # type: ignore
+    import win32gui  # type: ignore
+
+    # Skip redundant focus switching if the target window is already active and not minimized
+    if not win32gui.IsIconic(hwnd) and win32gui.GetForegroundWindow() == hwnd:
+        return
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        # Windows focus stealing prevention workaround: attach foreground thread briefly with typed Win32 calls
+        try:
+            import win32process  # type: ignore
+
+            fg = win32gui.GetForegroundWindow()
+            get_tid = ctypes.windll.kernel32.GetCurrentThreadId
+            get_tid.restype = wintypes.DWORD
+            cur_tid = int(get_tid())
+            fg_tid = int(win32process.GetWindowThreadProcessId(fg)[0]) if fg else 0
+            if fg_tid and fg_tid != cur_tid:
+                attach = ctypes.windll.user32.AttachThreadInput
+                attach.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+                attach.restype = wintypes.BOOL
+                attached = bool(attach(cur_tid, fg_tid, True))
+                try:
+                    win32gui.SetForegroundWindow(hwnd)
+                    win32gui.BringWindowToTop(hwnd)
+                finally:
+                    if attached:
+                        attach(cur_tid, fg_tid, False)
+            else:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+                win32gui.BringWindowToTop(hwnd)
+        except Exception:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            win32gui.BringWindowToTop(hwnd)
+    time.sleep(0.12)
+
+
+def _is_all_black(pil_img: Any) -> bool:
+    try:
+        extrema = pil_img.getextrema()
+        if isinstance(extrema, tuple) and len(extrema) >= 3:
+            return all(hi == 0 for _, hi in extrema[:3])
+    except Exception:
+        pass
+    return False
+
+
+def _capture_via_print_window(hwnd: int, width: int, height: int) -> Any | None:
+    """Fallback Win32 PrintWindow(PW_RENDERFULLCONTENT=2) capture for DWM/occluded/3D windows."""
+    if os.name != "nt" or width <= 0 or height <= 0:
+        return None
+    hwnd_dc = 0
+    mfc_dc = None
+    save_dc = None
+    bitmap = None
+    try:
+        from ctypes import wintypes
+        import win32gui  # type: ignore
+        import win32ui  # type: ignore
+        from PIL import Image as PILImage  # type: ignore
+
+        hwnd_dc = win32gui.GetWindowDC(hwnd)
+        if not hwnd_dc:
+            return None
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(bitmap)
+
+        # Explicit 64-bit Win32 types so 64-bit HDC/HWND handles are never truncated on x64 Windows
+        pw = ctypes.windll.user32.PrintWindow
+        pw.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+        pw.restype = wintypes.BOOL
+        ok = bool(pw(hwnd, save_dc.GetSafeHdc(), 2))
+        if not ok:
+            return None
+        bmpinfo = bitmap.GetInfo()
+        bmpstr = bitmap.GetBitmapBits(True)
+        return PILImage.frombuffer(
+            "RGB",
+            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+            bmpstr,
+            "raw",
+            "BGRX",
+            0,
+            1,
+        )
+    except Exception:
+        return None
+    finally:
+        try:
+            import win32gui  # type: ignore
+
+            if bitmap is not None:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            if save_dc is not None:
+                save_dc.DeleteDC()
+            if mfc_dc is not None:
+                mfc_dc.DeleteDC()
+            if hwnd_dc:
+                win32gui.ReleaseDC(hwnd, hwnd_dc)
+        except Exception:
+            pass
+
+
+def _encode_pil_image(
+    pil_img: Any,
+    fmt: Literal["jpeg", "png"],
+    quality: int,
+    max_width: int,
+    max_bytes: int = 200_000,
+) -> tuple[bytes, Literal["jpeg", "png"], int, int]:
+    from PIL import Image as PILImage  # type: ignore
+
+    work = pil_img
+    if max_width > 0 and work.width > max_width:
+        ratio = max_width / float(work.width)
+        new_h = max(1, int(work.height * ratio))
+        work = work.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    if fmt == "png":
+        work.save(buf, format="PNG", optimize=True)
+        raw = buf.getvalue()
+        # Keep PNG under reasonable MCP transport payload (~900 KB) by resizing if huge
+        if len(raw) > max_bytes * 2 and work.width > 800:
+            ratio = 800.0 / float(work.width)
+            work = work.resize((800, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            work.save(buf, format="PNG", optimize=True)
+            raw = buf.getvalue()
+        return raw, "png", work.width, work.height
+
+    q = max(25, min(quality, 95))
+    work.save(buf, format="JPEG", quality=q, optimize=True)
+    raw = buf.getvalue()
+    # Adaptive JPEG compression so Web MCP gateways never drop oversized base64 images
+    while len(raw) > max_bytes and q > 40:
+        q = max(40, q - 15)
+        buf = io.BytesIO()
+        work.save(buf, format="JPEG", quality=q, optimize=True)
+        raw = buf.getvalue()
+    if len(raw) > max_bytes and work.width > 960:
+        ratio = 960.0 / float(work.width)
+        work = work.resize((960, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        work.save(buf, format="JPEG", quality=q, optimize=True)
+        raw = buf.getvalue()
+    return raw, "jpeg", work.width, work.height
+
+
+def _save_cache_screenshot(runtime: RuntimeState, window_id: int, data: bytes, fmt: str) -> str:
+    try:
+        out_dir: Path = runtime.config.resolved_cache_dir() / "tmp" / "screenshots"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ext = "png" if fmt == "png" else "jpg"
+        out_path = out_dir / f"latest_win_{window_id}.{ext}"
+        out_path.write_bytes(data)
+        return str(out_path)
+    except Exception:
+        return ""
+
+
+def _is_window_foreground(hwnd: int) -> bool:
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        import win32gui  # type: ignore
+
+        return int(win32gui.GetForegroundWindow()) == int(hwnd)
+    except Exception:
+        return False
+
+
+def _run_winrt_ocr(
+    image_path: str,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    language: str = "",
+    timeout_sec: float = 15.0,
+) -> dict[str, Any]:
+    """Run Windows native WinRT OCR on a saved image file and map coordinates to window-relative pixels."""
+    if os.name != "nt":
+        return {"ok": False, "error": "WinRT OCR requires Windows.", "lines": [], "full_text": ""}
+    if not image_path or not Path(image_path).is_file():
+        return {"ok": False, "error": "Screenshot file not found for OCR.", "lines": [], "full_text": ""}
+
+    ps_script = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ImgPath = $env:NEKOPILOT_OCR_IMG
+$ScaleX = [double]$env:NEKOPILOT_OCR_SX
+$ScaleY = [double]$env:NEKOPILOT_OCR_SY
+$LangTag = $env:NEKOPILOT_OCR_LANG
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+try {
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $engine = $null
+    if ($LangTag) {
+        try {
+            $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+            $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
+            if ($null -ne $match) {
+                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
+            }
+        } catch {}
+    }
+    if ($null -eq $engine) {
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    }
+    if ($null -eq $engine) {
+        @{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+    $linesOut = @()
+    $texts = @()
+    foreach ($line in $res.Lines) {
+        $words = @($line.Words)
+        if ($words.Count -eq 0) { continue }
+        $minX = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+        $minY = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+        $maxX = ($words | ForEach-Object { $_.BoundingRect.X + $_.BoundingRect.Width } | Measure-Object -Maximum).Maximum
+        $maxY = ($words | ForEach-Object { $_.BoundingRect.Y + $_.BoundingRect.Height } | Measure-Object -Maximum).Maximum
+        $rx = [int][math]::Round($minX * $ScaleX)
+        $ry = [int][math]::Round($minY * $ScaleY)
+        $rw = [int][math]::Round(($maxX - $minX) * $ScaleX)
+        $rh = [int][math]::Round(($maxY - $minY) * $ScaleY)
+        $linesOut += [ordered]@{
+            text = $line.Text
+            rel_x = [int][math]::Round($rx + ($rw / 2.0))
+            rel_y = [int][math]::Round($ry + ($rh / 2.0))
+            x = $rx
+            y = $ry
+            w = $rw
+            h = $rh
+        }
+        $texts += $line.Text
+    }
+    $out = [ordered]@{
+        ok = $true
+        language = $engine.RecognizerLanguage.LanguageTag
+        line_count = $linesOut.Count
+        lines = $linesOut
+        full_text = ($texts -join "`n")
+    }
+    $out | ConvertTo-Json -Depth 4 -Compress
+} finally {
+    $stream.Dispose()
+}
+"""
+    try:
+        encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+        env = dict(os.environ)
+        env["NEKOPILOT_OCR_IMG"] = str(Path(image_path).resolve())
+        env["NEKOPILOT_OCR_SX"] = str(scale_x)
+        env["NEKOPILOT_OCR_SY"] = str(scale_y)
+        env["NEKOPILOT_OCR_LANG"] = language.strip()
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            creationflags=creationflags,
+        )
+        raw_out = (proc.stdout or "").strip()
+        if proc.returncode != 0 or not raw_out:
+            err_msg = (proc.stderr or raw_out or f"exit_code={proc.returncode}").strip()[:300]
+            return {"ok": False, "error": err_msg, "lines": [], "full_text": ""}
+        # Parse last JSON line in case PowerShell printed preamble
+        last_line = raw_out.splitlines()[-1]
+        parsed = json.loads(last_line)
+        if isinstance(parsed, dict):
+            return parsed
+        return {"ok": False, "error": "Unexpected OCR output format.", "lines": [], "full_text": ""}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "lines": [], "full_text": ""}
+
+
+def _grab_window_pil(win: WindowInfo) -> tuple[Any, str, bool]:
+    """Capture a window as a PIL image, preferring PrintWindow when the window is occluded."""
+    ensure_dpi_aware()
+    import mss  # type: ignore
+    from PIL import Image as PILImage  # type: ignore
+
+    is_fg = _is_window_foreground(win.hwnd)
+
+    # When target window is occluded (not foreground), prefer PrintWindow so we don't capture covering windows
+    if not is_fg:
+        fb = _capture_via_print_window(win.hwnd, win.width, win.height)
+        if fb is not None and not _is_all_black(fb):
+            return fb, "print_window", False
+
+    mss_cls = getattr(mss, "MSS", mss.mss)
+    with mss_cls() as sct:
+        virtual = sct.monitors[0]
+        v_left = int(virtual["left"])
+        v_top = int(virtual["top"])
+        v_right = v_left + int(virtual["width"])
+        v_bottom = v_top + int(virtual["height"])
+
+        # Clamp window rect to virtual desktop bounds (handles maximized -8px DWM borders cleanly)
+        c_left = max(v_left, win.left)
+        c_top = max(v_top, win.top)
+        c_right = min(v_right, win.left + win.width)
+        c_bottom = min(v_bottom, win.top + win.height)
+
+        monitor = {
+            "left": c_left,
+            "top": c_top,
+            "width": max(1, c_right - c_left),
+            "height": max(1, c_bottom - c_top),
+        }
+        shot = sct.grab(monitor)
+        pil_img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+
+    capture_method = "mss"
+    if is_fg and _is_all_black(pil_img):
+        fb = _capture_via_print_window(win.hwnd, win.width, win.height)
+        if fb is not None and not _is_all_black(fb):
+            pil_img = fb
+            capture_method = "print_window"
+
+    return pil_img, capture_method, is_fg
+
+
+def _capture_window_image(
+    runtime: RuntimeState,
+    win: WindowInfo,
+    fmt: Literal["jpeg", "png"],
+    quality: int,
+    max_width: int,
+    include_ocr: bool = False,
+) -> list[ImageContent | TextContent]:
+    pil_img, capture_method, is_fg = _grab_window_pil(win)
+
+    orig_w, orig_h = pil_img.width, pil_img.height
+    raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
+    saved_path = _save_cache_screenshot(runtime, win.hwnd, raw, actual_fmt)
+
+    scale_x = round(orig_w / float(max(1, out_w)), 4)
+    scale_y = round(orig_h / float(max(1, out_h)), 4)
+    img_content = Image(data=raw, format=actual_fmt).to_image_content()
+    meta: dict[str, Any] = {
+        "window_id": win.hwnd,
+        "title": win.title,
+        "process_name": win.process_name,
+        "is_foreground": is_fg,
+        "window_bounds": {"left": win.left, "top": win.top, "width": win.width, "height": win.height},
+        "original_size": {"width": orig_w, "height": orig_h},
+        "image_size": {"width": out_w, "height": out_h},
+        "coord_scale": {
+            "x": scale_x,
+            "y": scale_y,
+        },
+        "format": actual_fmt,
+        "bytes": len(raw),
+        "capture_method": capture_method,
+        "saved_path": saved_path,
+    }
+    if include_ocr and saved_path:
+        meta["ocr"] = _run_winrt_ocr(saved_path, scale_x=scale_x, scale_y=scale_y)
+    return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
+
+
+def _dump_uia_tree(win: WindowInfo, max_depth: int, max_nodes: int = 120) -> dict[str, Any]:
+    if os.name != "nt":
+        raise SandboxViolationError("UNSUPPORTED_OS", "UI Automation requires Windows.")
+    from pywinauto import Desktop  # type: ignore
+
+    wrapper = Desktop(backend="uia").window(handle=win.hwnd).wrapper_object()
+    counter = {"count": 0}
+    depth_cap = max(1, min(max_depth, 6))
+
+    def _serialize(elem: Any, depth: int) -> dict[str, Any]:
+        counter["count"] += 1
+        info = elem.element_info
+        node: dict[str, Any] = {
+            "control_type": getattr(info, "control_type", "") or "",
+            "name": (getattr(info, "name", "") or "")[:120],
+            "automation_id": (getattr(info, "automation_id", "") or "")[:80],
+        }
+        try:
+            rect = elem.rectangle()
+            node["rel_rect"] = {
+                "x": rect.left - win.left,
+                "y": rect.top - win.top,
+                "w": rect.width(),
+                "h": rect.height(),
+                "center_x": (rect.left + rect.right) // 2 - win.left,
+                "center_y": (rect.top + rect.bottom) // 2 - win.top,
+            }
+        except Exception:
+            pass
+
+        if depth < depth_cap and counter["count"] < max_nodes:
+            children_nodes: list[dict[str, Any]] = []
+            try:
+                for child in elem.children():
+                    if counter["count"] >= max_nodes:
+                        break
+                    children_nodes.append(_serialize(child, depth + 1))
+            except Exception:
+                pass
+            if children_nodes:
+                node["children"] = children_nodes
+        return node
+
+    tree = _serialize(wrapper, 1)
+    return {
+        "window": win.to_dict(),
+        "node_count": counter["count"],
+        "truncated": counter["count"] >= max_nodes,
+        "tree": tree,
+    }
+
+
+def _capture_fullscreen_image(
+    runtime: RuntimeState,
+    fmt: Literal["jpeg", "png"],
+    quality: int,
+    max_width: int,
+    include_ocr: bool = False,
+) -> list[ImageContent | TextContent]:
+    ensure_dpi_aware()
+    import mss  # type: ignore
+    from PIL import Image as PILImage  # type: ignore
+
+    mss_cls = getattr(mss, "MSS", mss.mss)
+    with mss_cls() as sct:
+        monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+        shot = sct.grab(monitor)
+        pil_img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+
+    orig_w, orig_h = pil_img.width, pil_img.height
+    raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
+    saved_path = _save_cache_screenshot(runtime, 0, raw, actual_fmt)
+
+    scale_x = round(orig_w / float(max(1, out_w)), 4)
+    scale_y = round(orig_h / float(max(1, out_h)), 4)
+    img_content = Image(data=raw, format=actual_fmt).to_image_content()
+    meta: dict[str, Any] = {
+        "window_id": 0,
+        "title": "Primary Monitor Fullscreen",
+        "is_foreground": True,
+        "original_size": {"width": orig_w, "height": orig_h},
+        "image_size": {"width": out_w, "height": out_h},
+        "coord_scale": {
+            "x": scale_x,
+            "y": scale_y,
+        },
+        "format": actual_fmt,
+        "bytes": len(raw),
+        "capture_method": "mss",
+        "saved_path": saved_path,
+    }
+    if include_ocr and saved_path:
+        meta["ocr"] = _run_winrt_ocr(saved_path, scale_x=scale_x, scale_y=scale_y)
+    return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
+
+
+def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
+    cfg = runtime.config.modules.gui
+    if not cfg.enabled:
+        return
+
+    turbo = runtime.config.server.turbo_mode
+    guard = GuiGuard(runtime.config)
+    disabled = set(cfg.disabled_tools)
+
+    def _enabled(name: str) -> bool:
+        return name not in disabled
+
+    if _enabled("gui_list_windows"):
+
+        @mcp.tool(
+            name="gui_list_windows",
+            description="List visible desktop windows matching the GUI sandbox allowlist.",
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_list_windows")
+        def gui_list_windows() -> dict[str, Any]:
+            wins = [w.to_dict() for w in guard.list_allowed_windows()]
+            return {"count": len(wins), "windows": wins}
+
+    if _enabled("gui_focus_window"):
+
+        @mcp.tool(
+            name="gui_focus_window",
+            description="Restore and focus an allowlisted window by window_id.",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_focus_window")
+        def gui_focus_window(window_id: int) -> dict[str, Any]:
+            win = guard.verify_window_allowed(window_id)
+            _focus_hwnd(win.hwnd)
+            return {"focused": win.to_dict()}
+
+    if _enabled("gui_screenshot"):
+
+        @mcp.tool(
+            name="gui_screenshot",
+            description=(
+                "Capture a screenshot of a window by window_id (pass window_id=0 for fullscreen capture when enabled / in Turbo Mode). "
+                "Set include_ocr=true to also attach local OCR text lines with window-relative click coordinates in the text metadata."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_screenshot")
+        def gui_screenshot(
+            window_id: int = 0,
+            format: Literal["jpeg", "png"] = "jpeg",
+            quality: int = 75,
+            max_width: int = 1280,
+            include_ocr: bool = False,
+        ) -> list[ImageContent | TextContent]:
+            if window_id == 0:
+                if not turbo and not cfg.allow_fullscreen_capture:
+                    raise SandboxViolationError(
+                        "FULLSCREEN_CAPTURE_BLOCKED",
+                        "Fullscreen screenshot is blocked in strict sandbox mode; pass an allowlisted window_id.",
+                    )
+                return _capture_fullscreen_image(
+                    runtime, format, quality, max_width, include_ocr=include_ocr
+                )
+            win = guard.verify_window_allowed(window_id)
+            _focus_hwnd(win.hwnd)
+            # Refresh geometry after restoring/focusing
+            win = guard.verify_window_allowed(window_id)
+            return _capture_window_image(
+                runtime, win, format, quality, max_width, include_ocr=include_ocr
+            )
+
+    if _enabled("gui_ocr_window"):
+
+        @mcp.tool(
+            name="gui_ocr_window",
+            description=(
+                "Capture a window (or fullscreen when window_id=0 in Turbo Mode) and extract visible text lines "
+                "with window-relative center coordinates (rel_x, rel_y) via local Windows OCR."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_ocr_window")
+        def gui_ocr_window(
+            window_id: int = 0,
+            language: str = "",
+        ) -> dict[str, Any]:
+            if window_id == 0:
+                if not turbo and not cfg.allow_fullscreen_capture:
+                    raise SandboxViolationError(
+                        "FULLSCREEN_CAPTURE_BLOCKED",
+                        "Fullscreen OCR is blocked in strict sandbox mode; pass an allowlisted window_id.",
+                    )
+                ensure_dpi_aware()
+                import mss  # type: ignore
+                from PIL import Image as PILImage  # type: ignore
+
+                mss_cls = getattr(mss, "MSS", mss.mss)
+                with mss_cls() as sct:
+                    monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                    shot = sct.grab(monitor)
+                    pil_img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+                buf = io.BytesIO()
+                pil_img.save(buf, format="PNG")
+                saved_path = _save_cache_screenshot(runtime, 0, buf.getvalue(), "png")
+                ocr = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0, language=language)
+                return {
+                    "window_id": 0,
+                    "title": "Primary Monitor Fullscreen",
+                    "is_foreground": True,
+                    "original_size": {"width": pil_img.width, "height": pil_img.height},
+                    "capture_method": "mss",
+                    "saved_path": saved_path,
+                    **ocr,
+                }
+
+            win = guard.verify_window_allowed(window_id)
+            _focus_hwnd(win.hwnd)
+            win = guard.verify_window_allowed(window_id)
+            pil_img, capture_method, is_fg = _grab_window_pil(win)
+            buf = io.BytesIO()
+            pil_img.save(buf, format="PNG")
+            saved_path = _save_cache_screenshot(runtime, win.hwnd, buf.getvalue(), "png")
+            ocr = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0, language=language)
+            return {
+                "window_id": win.hwnd,
+                "title": win.title,
+                "process_name": win.process_name,
+                "is_foreground": is_fg,
+                "window_bounds": {
+                    "left": win.left,
+                    "top": win.top,
+                    "width": win.width,
+                    "height": win.height,
+                },
+                "original_size": {"width": pil_img.width, "height": pil_img.height},
+                "capture_method": capture_method,
+                "saved_path": saved_path,
+                **ocr,
+            }
+
+    if _enabled("gui_inspect_ui_tree"):
+
+        @mcp.tool(
+            name="gui_inspect_ui_tree",
+            description="Inspect the Windows UI Automation control tree of an allowlisted window with window-relative coordinates.",
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_inspect_ui_tree")
+        def gui_inspect_ui_tree(window_id: int, max_depth: int = 4) -> dict[str, Any]:
+            win = guard.verify_window_allowed(window_id)
+            return _dump_uia_tree(win, max_depth=max_depth)
+
+    if _enabled("gui_mouse_action"):
+
+        @mcp.tool(
+            name="gui_mouse_action",
+            description="Perform a mouse action (click, double_click, right_click, move, scroll) using window-relative coordinates on an allowlisted window.",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_mouse_action")
+        def gui_mouse_action(
+            window_id: int,
+            action: Literal["click", "double_click", "right_click", "move", "scroll"],
+            rel_x: int,
+            rel_y: int,
+            scroll_delta: int = 0,
+        ) -> dict[str, Any]:
+            ensure_dpi_aware()
+            import pyautogui  # type: ignore
+
+            pyautogui.FAILSAFE = True
+            win = guard.verify_window_allowed(window_id)
+            _focus_hwnd(win.hwnd)
+            win = guard.verify_window_allowed(window_id)
+            abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
+
+            if action == "click":
+                pyautogui.click(abs_x, abs_y)
+            elif action == "double_click":
+                pyautogui.doubleClick(abs_x, abs_y)
+            elif action == "right_click":
+                pyautogui.rightClick(abs_x, abs_y)
+            elif action == "move":
+                pyautogui.moveTo(abs_x, abs_y, duration=0.1)
+            elif action == "scroll":
+                pyautogui.moveTo(abs_x, abs_y)
+                pyautogui.scroll(scroll_delta)
+
+            return {
+                "window_id": win.hwnd,
+                "action": action,
+                "rel_x": rel_x,
+                "rel_y": rel_y,
+            }
+
+    if _enabled("gui_keyboard_input"):
+
+        @mcp.tool(
+            name="gui_keyboard_input",
+            description="Type text or press an allowed key combination into an allowlisted window (dangerous system hotkeys are blocked).",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_keyboard_input")
+        def gui_keyboard_input(
+            window_id: int,
+            text: str = "",
+            keys: list[str] | None = None,
+        ) -> dict[str, Any]:
+            import pyautogui  # type: ignore
+
+            pyautogui.FAILSAFE = True
+            if not text and not keys:
+                raise ValueError("Provide either 'text' or 'keys'.")
+            win = guard.verify_window_allowed(window_id)
+            _focus_hwnd(win.hwnd)
+            guard.verify_window_allowed(window_id)
+
+            if keys:
+                validated = guard.validate_hotkey(keys)
+                if len(validated) == 1:
+                    pyautogui.press(validated[0])
+                else:
+                    pyautogui.hotkey(*validated)
+                return {"window_id": win.hwnd, "keys_sent": validated}
+
+            if len(text) > 2000:
+                raise SandboxViolationError("TEXT_TOO_LONG", "Text input exceeds 2000 character limit.")
+            # Use pywinauto send_keys or pyautogui write for ASCII
+            if all(ord(ch) < 128 for ch in text):
+                pyautogui.write(text, interval=0.01)
+            else:
+                from pywinauto.keyboard import send_keys  # type: ignore
+
+                escaped = (
+                    text.replace("{", "{{}")
+                    .replace("}", "{}}")
+                    .replace("+", "{+}")
+                    .replace("^", "{^}")
+                    .replace("%", "{%}")
+                    .replace("~", "{~}")
+                )
+                send_keys(escaped, with_spaces=True)
+            return {"window_id": win.hwnd, "chars_typed": len(text)}
+
+    if (cfg.allow_clipboard or turbo) and _enabled("gui_clipboard"):
+
+        @mcp.tool(
+            name="gui_clipboard",
+            description="Read or write plain text on the local clipboard (opt-in only, size limited).",
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_clipboard")
+        def gui_clipboard(
+            action: Literal["read", "write"],
+            text: str = "",
+        ) -> dict[str, Any]:
+            import pyperclip  # type: ignore
+
+            if action == "read":
+                content = pyperclip.paste() or ""
+                truncated = len(content) > cfg.max_clipboard_chars
+                return {
+                    "action": "read",
+                    "text": content[: cfg.max_clipboard_chars],
+                    "truncated": truncated,
+                }
+            if len(text) > cfg.max_clipboard_chars:
+                raise SandboxViolationError(
+                    "CLIPBOARD_LIMIT_EXCEEDED",
+                    f"Text exceeds max_clipboard_chars ({cfg.max_clipboard_chars}).",
+                )
+            pyperclip.copy(text)
+            return {"action": "write", "chars_written": len(text)}

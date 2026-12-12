@@ -1,0 +1,334 @@
+"""End-to-end tests for OAuth 2.1 (RFC 9728, RFC 8414, RFC 7591, PKCE S256, Refresh, Revoke)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+
+from local_pc_mcp.admin_api import create_admin_app
+from local_pc_mcp.config import (
+    AppConfig,
+    AuthConfig,
+    DeviceTrustConfig,
+    FilesystemModuleConfig,
+    ModulesConfig,
+    OAuthConfig,
+    ServerConfig,
+    SystemModuleConfig,
+    TokenEntry,
+)
+from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.server import build_data_plane_app, build_mcp_server
+
+
+def _pkce_pair(verifier: str = "test_pkce_verifier_value_that_is_long_enough_1234567890") -> tuple[str, str]:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _build_oauth_stack(tmp_path: Path):
+    ws = tmp_path / "sandbox"
+    ws.mkdir()
+    cfg = AppConfig(
+        server=ServerConfig(
+            host="127.0.0.1",
+            port=18865,
+            admin_port=18866,
+            allowed_hosts=["127.0.0.1:18865", "localhost:18865", "mcp.tunnel.example"],
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+        ),
+        auth=AuthConfig(
+            tokens=[TokenEntry(id="static", token="lpcmcp_static_tok", allowed_modules=["filesystem", "system"])],
+            oauth=OAuthConfig(
+                enabled=True,
+                allow_dynamic_registration=True,
+                approval_passcode="654321",
+                static_client_id="preconf-client",
+                static_client_secret="preconf-secret-xyz",
+                store_path=str(tmp_path / "oauth_store.json"),
+            ),
+            device_trust=DeviceTrustConfig(
+                enabled=False,
+                store_path=str(tmp_path / "trusted_devices.json"),
+            ),
+        ),
+        modules=ModulesConfig(
+            filesystem=FilesystemModuleConfig(enabled=True, allowed_roots={"workspace": str(ws)}),
+            system=SystemModuleConfig(enabled=True),
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+    data_app = build_data_plane_app(mcp, runtime)
+    admin_app = create_admin_app(runtime)
+    return runtime, data_app, admin_app
+
+
+@pytest.mark.asyncio
+async def test_oauth_discovery_and_www_authenticate_behind_tunnel(tmp_path: Path) -> None:
+    _, data_app, _ = _build_oauth_stack(tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=data_app),
+        base_url="http://127.0.0.1:18865",
+    ) as client:
+        # 401 returns RFC 9728 resource_metadata hint respecting X-Forwarded-Proto & Host
+        r401 = await client.post(
+            "/mcp",
+            headers={"Host": "mcp.tunnel.example", "X-Forwarded-Proto": "https"},
+            json={},
+        )
+        assert r401.status_code == 401
+        assert (
+            'resource_metadata="https://mcp.tunnel.example/.well-known/oauth-protected-resource"'
+            in r401.headers["www-authenticate"]
+        )
+
+        r_res = await client.get(
+            "/.well-known/oauth-protected-resource",
+            headers={"Host": "mcp.tunnel.example", "X-Forwarded-Proto": "https"},
+        )
+        assert r_res.status_code == 200
+        res_json = r_res.json()
+        assert res_json["resource"] == "https://mcp.tunnel.example/mcp"
+        assert res_json["authorization_servers"] == ["https://mcp.tunnel.example"]
+
+        r_as = await client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "mcp.tunnel.example", "X-Forwarded-Proto": "https"},
+        )
+        assert r_as.status_code == 200
+        as_json = r_as.json()
+        assert as_json["authorization_endpoint"] == "https://mcp.tunnel.example/oauth/authorize"
+        assert as_json["token_endpoint"] == "https://mcp.tunnel.example/oauth/token"
+        assert as_json["registration_endpoint"] == "https://mcp.tunnel.example/oauth/register"
+        assert "S256" in as_json["code_challenge_methods_supported"]
+
+
+@pytest.mark.asyncio
+async def test_oauth_full_pkce_flow_refresh_and_admin_revoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "admin-sec")
+    runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
+    verifier, challenge = _pkce_pair()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=data_app),
+        base_url="http://127.0.0.1:18865",
+        follow_redirects=False,
+    ) as client:
+        # 1. Dynamic client registration (RFC 7591)
+        r_reg = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "WebAgent Test",
+                "redirect_uris": ["https://webagent.example/cb"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert r_reg.status_code == 201
+        client_id = r_reg.json()["client_id"]
+
+        # 2. Render consent page
+        r_auth_get = await client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://webagent.example/cb",
+                "state": "xyz123",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert r_auth_get.status_code == 200
+        assert "WebAgent Test" in r_auth_get.text
+
+        # 3. Wrong passcode rejected with 403
+        r_bad_pass = await client.post(
+            "/oauth/authorize",
+            data={
+                "action": "approve",
+                "client_id": client_id,
+                "redirect_uri": "https://webagent.example/cb",
+                "state": "xyz123",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "passcode": "000000",
+                "modules": ["filesystem"],
+            },
+        )
+        assert r_bad_pass.status_code == 403
+
+        # 4. Correct passcode issues single-use authorization code
+        r_ok = await client.post(
+            "/oauth/authorize",
+            data={
+                "action": "approve",
+                "client_id": client_id,
+                "redirect_uri": "https://webagent.example/cb",
+                "state": "xyz123",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "passcode": "654321",
+                "modules": ["filesystem"],
+            },
+        )
+        assert r_ok.status_code == 302
+        qs = parse_qs(urlparse(r_ok.headers["location"]).query)
+        assert qs["state"] == ["xyz123"]
+        code = qs["code"][0]
+
+        # 5. Wrong PKCE verifier rejected
+        r_bad_pkce = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": client_id,
+                "redirect_uri": "https://webagent.example/cb",
+                "code_verifier": "wrong_verifier",
+            },
+        )
+        assert r_bad_pkce.status_code == 400
+
+        # 6. Valid PKCE verifier exchanges for access + refresh token
+        r_tok = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": client_id,
+                "redirect_uri": "https://webagent.example/cb",
+                "code_verifier": verifier,
+            },
+        )
+        assert r_tok.status_code == 200
+        tok_data = r_tok.json()
+        access_token = tok_data["access_token"]
+        refresh_token = tok_data["refresh_token"]
+
+        # Verify principal scope via OAuthManager directly
+        principal = runtime.oauth.verify_access_token(access_token)
+        assert principal is not None
+        assert principal.token_id == "oauth:WebAgent Test"
+        assert principal.allowed_modules == frozenset({"filesystem"})
+
+        # 7. Refresh token rotation
+        r_ref = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+            },
+        )
+        assert r_ref.status_code == 200
+        new_access = r_ref.json()["access_token"]
+        assert runtime.oauth.verify_access_token(access_token) is None
+        assert runtime.oauth.verify_access_token(new_access) is not None
+
+        # 8. Client credentials grant with static client
+        r_cc = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": "preconf-client",
+                "client_secret": "preconf-secret-xyz",
+            },
+        )
+        assert r_cc.status_code == 200
+        assert runtime.oauth.verify_access_token(r_cc.json()["access_token"]) is not None
+
+        # 9. Admin API lists sessions & revokes session
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admin_app),
+            base_url="http://127.0.0.1:18866",
+        ) as admin_client:
+            r_state = await admin_client.get(
+                "/admin/oauth/state", headers={"X-Admin-Secret": "admin-sec"}
+            )
+            assert r_state.status_code == 200
+            sessions = r_state.json()["sessions"]
+            target_session = next(s for s in sessions if s["client_name"] == "WebAgent Test")
+
+            r_rev = await admin_client.post(
+                "/admin/oauth/revoke",
+                headers={"X-Admin-Secret": "admin-sec"},
+                json={"token_id": target_session["token_id"]},
+            )
+            assert r_rev.status_code == 200
+            assert r_rev.json()["revoked"] is True
+            assert runtime.oauth.verify_access_token(new_access) is None
+
+
+@pytest.mark.asyncio
+async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: Path) -> None:
+    ws = tmp_path / "sandbox"
+    ws.mkdir()
+    cfg = AppConfig(
+        server=ServerConfig(
+            host="127.0.0.1",
+            port=18865,
+            admin_port=18866,
+            public_base_url="https://19f1bfd2.r10.cpolar.top",
+            allowed_hosts=["127.0.0.1:18865", "*.cpolar.top"],
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+        ),
+        auth=AuthConfig(
+            oauth=OAuthConfig(
+                enabled=True,
+                allow_dynamic_registration=True,
+                approval_passcode="123456",
+                store_path=str(tmp_path / "oauth_store.json"),
+            )
+        ),
+        modules=ModulesConfig(
+            filesystem=FilesystemModuleConfig(enabled=True, allowed_roots={"workspace": str(ws)}),
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+    data_app = build_data_plane_app(mcp, runtime)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=data_app),
+        base_url="http://127.0.0.1:18865",
+    ) as client:
+        # Even when cpolar rewrites Host to 127.0.0.1:18865, all ChatGPT discovery URLs emit https public_base_url
+        for path in (
+            "/.well-known/oauth-authorization-server",
+            "/mcp/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+            "/.well-known/openid-configuration/mcp",
+            "/mcp/.well-known/openid-configuration",
+        ):
+            r = await client.get(path, headers={"Host": "127.0.0.1:18865"})
+            assert r.status_code == 200, f"{path} failed: {r.status_code}"
+            body = r.json()
+            assert body["issuer"] == "https://19f1bfd2.r10.cpolar.top"
+            assert body["registration_endpoint"] == "https://19f1bfd2.r10.cpolar.top/oauth/register"
+
+        # Wildcard *.cpolar.top Host also allowed
+        r_wc = await client.get(
+            "/.well-known/oauth-protected-resource",
+            headers={"Host": "other.r10.cpolar.top"},
+        )
+        assert r_wc.status_code == 200
+        assert r_wc.json()["resource"] == "https://19f1bfd2.r10.cpolar.top/mcp"
+
+        # OAuth static branding asset allowlist works & rejects arbitrary filenames
+        r_mark = await client.get("/oauth/assets/mark.png", headers={"Host": "127.0.0.1:18865"})
+        assert r_mark.status_code == 200
+        assert r_mark.headers["content-type"].startswith("image/png")
+
+        r_bad_asset = await client.get("/oauth/assets/config.yaml", headers={"Host": "127.0.0.1:18865"})
+        assert r_bad_asset.status_code == 404
