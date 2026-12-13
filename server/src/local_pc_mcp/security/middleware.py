@@ -20,8 +20,9 @@ from local_pc_mcp.security.auth import (
     verify_bearer_token,
 )
 from local_pc_mcp.security.device_trust import (
-    compute_bearer_device_key,
     extract_client_ip,
+    extract_machine_id_from_headers,
+    resolve_bearer_device_identity,
 )
 
 logger = logging.getLogger("local_pc_mcp.http")
@@ -133,10 +134,18 @@ class McpSecurityMiddleware:
             await resp(scope, receive, send)
             return
 
-        # Passively remember external public base URL from validated incoming requests
+        # Passively remember external public base URL & requester IP from validated incoming requests
         obs_url, obs_host, obs_source = _extract_observed_external_url(headers, host)
         if obs_url:
-            self.runtime.record_observed_public_url(obs_url, host=obs_host, source=obs_source)
+            obs_peer = scope.get("client")
+            obs_peer_host = str(obs_peer[0]) if obs_peer else ""
+            obs_ip = extract_client_ip(headers, obs_peer_host)
+            self.runtime.record_observed_public_url(
+                obs_url,
+                host=obs_host,
+                source=obs_source,
+                client_ip=obs_ip,
+            )
 
         # 2. CORS + Private Network Access (PNA) preflight validation
         cors_headers = self._build_cors_headers(origin, headers, allow_oauth_origin=is_self_authed)
@@ -228,7 +237,13 @@ class McpSecurityMiddleware:
                 peer_host = str(peer[0]) if peer else ""
                 remote_ip = extract_client_ip(headers, peer_host)
                 ua = headers.get("user-agent", "")
-                device_key = compute_bearer_device_key(static_principal.token_id, remote_ip, ua)
+                presented_mid = extract_machine_id_from_headers(headers)
+                device_key, machine_id, machine_id_source = resolve_bearer_device_identity(
+                    token_id=static_principal.token_id,
+                    remote_ip=remote_ip,
+                    user_agent=ua,
+                    machine_id=presented_mid,
+                )
                 if not self.runtime.device_trust.is_trusted(device_key):
                     pending, _ = self.runtime.device_trust.create_or_get_pending(
                         device_key=device_key,
@@ -236,6 +251,8 @@ class McpSecurityMiddleware:
                         client_name=static_principal.token_id,
                         remote_ip=remote_ip,
                         user_agent=ua,
+                        machine_id=machine_id,
+                        machine_id_source=machine_id_source,
                         requested_modules=sorted(static_principal.allowed_modules),
                     )
                     self.runtime.record_decision(False)
@@ -246,6 +263,7 @@ class McpSecurityMiddleware:
                         args={
                             "approval_id": pending.approval_id,
                             "device_key": device_key,
+                            "machine_id": machine_id,
                             "remote_ip": remote_ip,
                             "path": path,
                         },
@@ -253,7 +271,7 @@ class McpSecurityMiddleware:
                         status="DEVICE_PENDING_APPROVAL",
                         duration_ms=0.0,
                         message=(
-                            f"New Bearer device '{pending.label}' blocked pending local desktop 2FA approval."
+                            f"New Bearer device '{pending.label}' ({machine_id}) blocked pending local desktop 2FA approval."
                         ),
                     )
                     resp = JSONResponse(
@@ -261,6 +279,7 @@ class McpSecurityMiddleware:
                             "error": "DEVICE_PENDING_APPROVAL",
                             "approval_id": pending.approval_id,
                             "device_key": device_key,
+                            "machine_id": machine_id,
                             "detail": (
                                 "New device detected. Please approve this device in the local "
                                 "NekoPilot desktop client, then retry."
@@ -271,6 +290,11 @@ class McpSecurityMiddleware:
                     )
                     await resp(scope, receive, send)
                     return
+                self.runtime.device_trust.touch_trusted(
+                    device_key,
+                    remote_ip=remote_ip,
+                    client_name=static_principal.token_id,
+                )
             principal: TokenPrincipal | None = static_principal
         else:
             principal, auth_reason = self._authenticate_oauth_with_reason(auth_header)

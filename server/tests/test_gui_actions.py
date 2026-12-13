@@ -830,3 +830,75 @@ $app.Run($win) | Out-Null
             proc.wait(timeout=4)
         except Exception:
             proc.kill()
+
+
+@pytest.mark.asyncio
+async def test_gui_control_indicator_switch_on_and_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from local_pc_mcp.modules import gui_indicator as ind_mod
+
+    shown: list[str] = []
+    monkeypatch.setattr(ind_mod._INDICATOR, "show", lambda msg, hold_sec=3.2: shown.append(msg))
+    monkeypatch.setattr(gui_mod, "_bg_mouse_action", lambda *a, **kw: {"ok": True, "background": True})
+
+    fake_win = WindowInfo(
+        hwnd=334455,
+        title="Demo Window",
+        process_name="notepad.exe",
+        pid=1234,
+        left=0,
+        top=0,
+        width=800,
+        height=600,
+    )
+    monkeypatch.setattr(GuiGuard, "verify_window_allowed", lambda self, wid: fake_win)
+
+    # 1. Default show_control_indicator=True triggers top-banner notification
+    cfg_on = AppConfig(
+        server=ServerConfig(
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            gui=GuiModuleConfig(
+                enabled=True,
+                default_background_mode=True,
+                show_control_indicator=True,
+                allowed_windows=[WindowRuleConfig(process_name="notepad.exe", title_regex=".*")],
+            )
+        ),
+        base_dir=tmp_path,
+    )
+    mcp_on = build_mcp_server(RuntimeState(cfg_on))
+    await mcp_on.call_tool(
+        "gui_mouse_action",
+        {"window_id": 334455, "action": "click", "rel_x": 100, "rel_y": 100},
+    )
+    assert len(shown) == 1
+    assert "NekoPilot AI" in shown[0]
+    assert "notepad.exe" in shown[0]
+
+    # 2. show_control_indicator=False suppresses top-banner notification
+    shown.clear()
+    cfg_off = AppConfig(
+        server=ServerConfig(
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            gui=GuiModuleConfig(
+                enabled=True,
+                default_background_mode=True,
+                show_control_indicator=False,
+                allowed_windows=[WindowRuleConfig(process_name="notepad.exe", title_regex=".*")],
+            )
+        ),
+        base_dir=tmp_path,
+    )
+    mcp_off = build_mcp_server(RuntimeState(cfg_off))
+    await mcp_off.call_tool(
+        "gui_mouse_action",
+        {"window_id": 334455, "action": "click", "rel_x": 100, "rel_y": 100},
+    )
+    assert shown == []

@@ -59,6 +59,7 @@ export interface GuiModuleConfig {
   allow_fullscreen_capture: boolean
   allow_clipboard: boolean
   default_background_mode?: boolean
+  show_control_indicator?: boolean
   max_clipboard_chars: number
   disabled_tools: string[]
   allowed_windows: WindowRuleConfig[]
@@ -148,6 +149,8 @@ export interface PendingApproval {
   remote_ip: string
   user_agent: string
   redirect_uri: string
+  machine_id?: string
+  machine_id_source?: string
   requested_modules: string[]
   created_at: number
   expires_at: number
@@ -162,6 +165,9 @@ export interface TrustedDevice {
   remote_ip: string
   user_agent: string
   redirect_host: string
+  machine_id?: string
+  machine_id_source?: string
+  clients?: string[]
   approved_at: number
   last_seen_at: number
 }
@@ -202,6 +208,12 @@ export interface EngineState {
   python_exe: string
 }
 
+export interface ObservedIPRecord {
+  ip: string
+  is_local: boolean
+  local_kind?: 'loopback' | 'local_interface' | string
+}
+
 export interface ObservedPublicURL {
   url: string
   host: string
@@ -209,6 +221,11 @@ export interface ObservedPublicURL {
   first_seen_at: number
   last_seen_at: number
   hits: number
+  last_client_ip?: string
+  last_client_ip_is_local?: boolean
+  last_client_ip_local_kind?: 'loopback' | 'local_interface' | string
+  recent_ips?: string[]
+  ip_records?: ObservedIPRecord[]
 }
 
 export interface DiscoveredTunnel {
@@ -221,6 +238,11 @@ export interface DiscoveredTunnel {
   status: 'ready' | 'needs_login' | 'running_no_url' | string
   dashboard_url: string
   detail: string
+  last_client_ip?: string
+  last_client_ip_is_local?: boolean
+  last_client_ip_local_kind?: 'loopback' | 'local_interface' | string
+  recent_ips?: string[]
+  ip_records?: ObservedIPRecord[]
 }
 
 export interface TunnelDiscoveryResult {

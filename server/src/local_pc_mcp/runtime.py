@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ipaddress
 import logging
 import os
 import subprocess
@@ -26,6 +27,60 @@ logger = logging.getLogger("local_pc_mcp.runtime")
 
 # Dedicated exit code recognized by Desktop Supervisor to seamlessly relaunch the engine
 RESTART_EXIT_CODE = 75
+
+_LOCAL_IPS_CACHE_LOCK = threading.Lock()
+_LOCAL_IPS_CACHE: tuple[float, set[str]] = (0.0, set())
+
+
+def _get_local_interface_ips() -> set[str]:
+    """Return normalized IP addresses currently assigned to this host's network interfaces (cached 30s)."""
+    global _LOCAL_IPS_CACHE
+    now = time.monotonic()
+    with _LOCAL_IPS_CACHE_LOCK:
+        ts, cached = _LOCAL_IPS_CACHE
+        if cached and (now - ts) < 30.0:
+            return cached
+    ips: set[str] = {"127.0.0.1", "::1"}
+    try:
+        for addrs in psutil.net_if_addrs().values():
+            for addr in addrs:
+                raw = str(getattr(addr, "address", "") or "").strip()
+                if not raw:
+                    continue
+                # Strip IPv6 zone index (e.g. fe80::1%12)
+                raw = raw.split("%", 1)[0]
+                try:
+                    ips.add(str(ipaddress.ip_address(raw)))
+                except ValueError:
+                    continue
+    except Exception:
+        pass
+    with _LOCAL_IPS_CACHE_LOCK:
+        _LOCAL_IPS_CACHE = (now, ips)
+    return ips
+
+
+def classify_local_ip(ip_str: str) -> tuple[bool, str]:
+    """Classify whether an IP belongs to this local machine.
+
+    Returns (is_local, local_kind) where local_kind is 'loopback' | 'local_interface' | ''.
+    """
+    cleaned = (ip_str or "").strip().split("%", 1)[0]
+    if not cleaned:
+        return False, ""
+    if cleaned.lower() == "localhost":
+        return True, "loopback"
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False, ""
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped  # type: ignore[assignment]
+    if ip_obj.is_loopback:
+        return True, "loopback"
+    if str(ip_obj) in _get_local_interface_ips():
+        return True, "local_interface"
+    return False, ""
 
 
 def is_process_elevated() -> bool:
@@ -141,6 +196,12 @@ class RuntimeState:
             jobs = list(self._active_job_handles)
 
         # Terminate Windows Job Objects first
+        try:
+            from local_pc_mcp.modules.gui_indicator import hide_gui_control_indicator
+
+            hide_gui_control_indicator()
+        except Exception:
+            pass
         if os.name == "nt":
             try:
                 import win32job  # type: ignore
@@ -276,6 +337,7 @@ class RuntimeState:
         *,
         host: str = "",
         source: str = "request_header",
+        client_ip: str = "",
     ) -> None:
         cleaned = base_url.strip().rstrip("/")
         if not cleaned or not (cleaned.startswith("https://") or cleaned.startswith("http://")):
@@ -283,6 +345,15 @@ class RuntimeState:
         host_clean = host.strip().lower()
         if not host_clean or host_clean in ("127.0.0.1", "localhost", "::1"):
             return
+        ip_clean = client_ip.strip()
+        if ip_clean.lower() in ("", "unknown"):
+            ip_clean = ""
+        ip_is_local, ip_local_kind = classify_local_ip(ip_clean) if ip_clean else (False, "")
+        ip_entry = (
+            {"ip": ip_clean, "is_local": ip_is_local, "local_kind": ip_local_kind}
+            if ip_clean
+            else None
+        )
         now = time.time()
         with self._lock:
             existing = self._observed_public_urls.get(cleaned)
@@ -291,6 +362,20 @@ class RuntimeState:
                 existing["hits"] = int(existing.get("hits", 0)) + 1
                 if source == "host_header":
                     existing["source"] = source
+                if ip_clean and ip_entry is not None:
+                    existing["last_client_ip"] = ip_clean
+                    existing["last_client_ip_is_local"] = ip_is_local
+                    existing["last_client_ip_local_kind"] = ip_local_kind
+                    recent_ips = [x for x in list(existing.get("recent_ips") or []) if x != ip_clean]
+                    recent_ips.insert(0, ip_clean)
+                    existing["recent_ips"] = recent_ips[:10]
+                    ip_records = [
+                        r
+                        for r in list(existing.get("ip_records") or [])
+                        if isinstance(r, dict) and r.get("ip") != ip_clean
+                    ]
+                    ip_records.insert(0, ip_entry)
+                    existing["ip_records"] = ip_records[:10]
             else:
                 self._observed_public_urls[cleaned] = {
                     "url": cleaned,
@@ -299,6 +384,11 @@ class RuntimeState:
                     "first_seen_at": now,
                     "last_seen_at": now,
                     "hits": 1,
+                    "last_client_ip": ip_clean,
+                    "last_client_ip_is_local": ip_is_local,
+                    "last_client_ip_local_kind": ip_local_kind,
+                    "recent_ips": [ip_clean] if ip_clean else [],
+                    "ip_records": [ip_entry] if ip_entry is not None else [],
                 }
                 if len(self._observed_public_urls) > 16:
                     oldest_key = min(

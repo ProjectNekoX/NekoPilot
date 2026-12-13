@@ -173,6 +173,8 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
                 "enabled": cfg.modules.gui.enabled,
                 "window_scoped_only": not cfg.modules.gui.allow_fullscreen_capture,
                 "clipboard_enabled": cfg.modules.gui.allow_clipboard,
+                "default_background_mode": cfg.modules.gui.default_background_mode,
+                "show_control_indicator": cfg.modules.gui.show_control_indicator,
                 "allowed_window_rules": [
                     {"process_name": r.process_name, "title_regex": r.title_regex}
                     for r in cfg.modules.gui.allowed_windows

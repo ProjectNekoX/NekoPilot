@@ -455,10 +455,14 @@ async def test_middleware_passively_captures_external_public_url_in_health(
         h1 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
         assert h1["observed_public_urls"] == []
 
-        # 3. Allowlisted external Host IS passively captured and exposed via /admin/health
+        # 3. Allowlisted external Host IS passively captured and exposed via /admin/health (with requester IP)
         r_ok = await client.get(
             "/.well-known/oauth-authorization-server",
-            headers={"Host": "mcp.tunnel.example", "X-Forwarded-Proto": "https"},
+            headers={
+                "Host": "mcp.tunnel.example",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-For": "203.0.113.55",
+            },
         )
         assert r_ok.status_code == 200
         h2 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
@@ -468,6 +472,29 @@ async def test_middleware_passively_captures_external_public_url_in_health(
         assert obs[0]["host"] == "mcp.tunnel.example"
         assert obs[0]["source"] == "host_header"
         assert obs[0]["hits"] == 1
+        assert obs[0]["last_client_ip"] == "203.0.113.55"
+        assert obs[0]["last_client_ip_is_local"] is False
+        assert obs[0]["recent_ips"] == ["203.0.113.55"]
+
+        # 3b. Local/loopback requester IP is flagged with is_local=True & local_kind='loopback'
+        r_local_ip = await client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={
+                "Host": "mcp.tunnel.example",
+                "X-Forwarded-Proto": "https",
+                "X-Real-IP": "127.0.0.1",
+            },
+        )
+        assert r_local_ip.status_code == 200
+        h2b = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
+        obs_b = h2b["observed_public_urls"][0]
+        assert obs_b["hits"] == 2
+        assert obs_b["last_client_ip"] == "127.0.0.1"
+        assert obs_b["last_client_ip_is_local"] is True
+        assert obs_b["last_client_ip_local_kind"] == "loopback"
+        assert obs_b["recent_ips"] == ["127.0.0.1", "203.0.113.55"]
+        assert obs_b["ip_records"][0] == {"ip": "127.0.0.1", "is_local": True, "local_kind": "loopback"}
+        assert obs_b["ip_records"][1] == {"ip": "203.0.113.55", "is_local": False, "local_kind": ""}
 
         # 4. Forwarded header from local reverse proxy is also captured
         r_xf = await client.get(

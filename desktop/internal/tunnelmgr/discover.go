@@ -27,16 +27,27 @@ const (
 	schemeHTTPS = "https" + "://"
 )
 
+type DiscoveredIPRecord struct {
+	IP        string `json:"ip"`
+	IsLocal   bool   `json:"is_local"`
+	LocalKind string `json:"local_kind"`
+}
+
 type DiscoveredTunnel struct {
-	Provider     string `json:"provider"`      // ngrok | cloudflared | frpc | cpolar | observed | builtin
-	Name         string `json:"name"`          // human-readable label
-	PublicURL    string `json:"public_url"`    // public HTTPS root URL (empty when needs_login / unknown)
-	TargetAddr   string `json:"target_addr"`   // local forwarded address e.g. 127.0.0.1:8765
-	MatchesPort  bool   `json:"matches_port"`  // true if forwarding to current MCP data port
-	Source       string `json:"source"`        // ngrok_api | cloudflared_metrics | cloudflared_config | frpc_config | cpolar_process | host_header | forwarded_header | builtin
-	Status       string `json:"status"`        // ready | needs_login | running_no_url
-	DashboardURL string `json:"dashboard_url"` // local management panel URL when available
-	Detail       string `json:"detail"`
+	Provider              string               `json:"provider"`      // ngrok | cloudflared | frpc | cpolar | observed | builtin
+	Name                  string               `json:"name"`          // human-readable label
+	PublicURL             string               `json:"public_url"`    // public HTTPS root URL (empty when needs_login / unknown)
+	TargetAddr            string               `json:"target_addr"`   // local forwarded address e.g. 127.0.0.1:8765
+	MatchesPort           bool                 `json:"matches_port"`  // true if forwarding to current MCP data port
+	Source                string               `json:"source"`        // ngrok_api | cloudflared_metrics | cloudflared_config | frpc_config | cpolar_process | host_header | forwarded_header | builtin
+	Status                string               `json:"status"`        // ready | needs_login | running_no_url
+	DashboardURL          string               `json:"dashboard_url"` // local management panel URL when available
+	Detail                string               `json:"detail"`
+	LastClientIP          string               `json:"last_client_ip,omitempty"`
+	LastClientIPIsLocal   bool                 `json:"last_client_ip_is_local,omitempty"`
+	LastClientIPLocalKind string               `json:"last_client_ip_local_kind,omitempty"`
+	RecentIPs             []string             `json:"recent_ips,omitempty"`
+	IPRecords             []DiscoveredIPRecord `json:"ip_records,omitempty"`
 }
 
 type TunnelDiscoveryResult struct {
@@ -123,7 +134,32 @@ func MergeAndSortDiscovered(items []DiscoveredTunnel) []DiscoveredTunnel {
 			if idx, ok := urlIdx[key]; ok {
 				prev := out[idx]
 				if (prev.Provider == "observed" && it.Provider != "observed") || (!prev.MatchesPort && it.MatchesPort) {
+					// Preserve passively observed requester IP history when upgrading to an active probe
+					if it.LastClientIP == "" && prev.LastClientIP != "" {
+						it.LastClientIP = prev.LastClientIP
+						it.LastClientIPIsLocal = prev.LastClientIPIsLocal
+						it.LastClientIPLocalKind = prev.LastClientIPLocalKind
+					}
+					if len(it.RecentIPs) == 0 && len(prev.RecentIPs) > 0 {
+						it.RecentIPs = prev.RecentIPs
+					}
+					if len(it.IPRecords) == 0 && len(prev.IPRecords) > 0 {
+						it.IPRecords = prev.IPRecords
+					}
 					out[idx] = it
+				} else {
+					if prev.LastClientIP == "" && it.LastClientIP != "" {
+						prev.LastClientIP = it.LastClientIP
+						prev.LastClientIPIsLocal = it.LastClientIPIsLocal
+						prev.LastClientIPLocalKind = it.LastClientIPLocalKind
+					}
+					if len(prev.RecentIPs) == 0 && len(it.RecentIPs) > 0 {
+						prev.RecentIPs = it.RecentIPs
+					}
+					if len(prev.IPRecords) == 0 && len(it.IPRecords) > 0 {
+						prev.IPRecords = it.IPRecords
+					}
+					out[idx] = prev
 				}
 				continue
 			}

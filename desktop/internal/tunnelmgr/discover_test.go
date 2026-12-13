@@ -146,7 +146,20 @@ func TestProbeCpolarNeedsLoginAndLogFallback(t *testing.T) {
 
 func TestMergeAndSortDedupesObservedAgainstActive(t *testing.T) {
 	items := []DiscoveredTunnel{
-		{Provider: "observed", PublicURL: schemeHTTPS + "demo.example.com/", MatchesPort: true, Status: "ready"},
+		{
+			Provider:              "observed",
+			PublicURL:             schemeHTTPS + "demo.example.com/",
+			MatchesPort:           true,
+			Status:                "ready",
+			LastClientIP:          "127.0.0.1",
+			LastClientIPIsLocal:   true,
+			LastClientIPLocalKind: "loopback",
+			RecentIPs:             []string{"127.0.0.1", "203.0.113.9"},
+			IPRecords: []DiscoveredIPRecord{
+				{IP: "127.0.0.1", IsLocal: true, LocalKind: "loopback"},
+				{IP: "203.0.113.9", IsLocal: false},
+			},
+		},
 		{Provider: "ngrok", PublicURL: schemeHTTPS + "demo.example.com", MatchesPort: true, Status: "ready"},
 		{Provider: "cpolar", Status: "needs_login", MatchesPort: true, DashboardURL: schemeHTTP + "127.0.0.1:9200"},
 	}
@@ -156,6 +169,9 @@ func TestMergeAndSortDedupesObservedAgainstActive(t *testing.T) {
 	}
 	if merged[0].Provider != "ngrok" || merged[0].PublicURL != schemeHTTPS+"demo.example.com" {
 		t.Fatalf("expected active ngrok item to win dedup, got %#v", merged[0])
+	}
+	if merged[0].LastClientIP != "127.0.0.1" || !merged[0].LastClientIPIsLocal || len(merged[0].IPRecords) != 2 {
+		t.Fatalf("expected observed requester IP records preserved on merge, got %#v", merged[0])
 	}
 	if merged[1].Provider != "cpolar" {
 		t.Fatalf("expected cpolar hint second, got %#v", merged[1])

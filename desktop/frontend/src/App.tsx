@@ -656,10 +656,19 @@ export default function App() {
 
                   <div className="neko-subbox space-y-2 p-3.5 text-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--muted)' }}>设备标识</span>
+                      <span style={{ color: 'var(--muted)' }}>设备机器码</span>
+                      <code
+                        className="mono rounded-md px-2 py-0.5 font-extrabold select-text"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        {req.machine_id || req.device_key}
+                      </code>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--muted)' }}>设备环境</span>
                       <span className="flex items-center gap-1.5 font-bold">
                         <Laptop className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                        {req.label}
+                        {req.user_agent || req.label}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3">

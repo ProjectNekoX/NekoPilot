@@ -773,7 +773,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               <select
                 value={effectiveAuditDate}
                 onChange={(e) => setSelectedAuditDate(e.target.value)}
-                className="neko-select pl-8"
+                className="neko-select neko-select-with-icon"
                 title={
                   selectedDateMeta
                     ? `日志文件: ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
@@ -877,7 +877,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               <div className="col-span-1 text-right">耗时</div>
             </div>
 
-            <div className="max-h-[58vh] overflow-y-auto">
+            <div className="max-h-[58vh] overflow-y-auto p-1.5 space-y-1">
               {loadingAuditDate && filtered.length === 0 ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: 'var(--muted)' }}>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -894,14 +894,23 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   return (
                     <div
                       key={ev.id}
+                      className="rounded-xl overflow-hidden transition"
                       style={{
-                        borderBottom: '1px solid var(--line)',
-                        background: isDeny ? 'var(--bad-soft)' : 'transparent',
+                        border: expanded
+                          ? '1px solid var(--line-strong)'
+                          : isDeny
+                            ? '1px solid rgba(220, 53, 69, 0.24)'
+                            : '1px solid transparent',
+                        background: isDeny
+                          ? 'var(--bad-soft)'
+                          : expanded
+                            ? 'var(--accent-soft)'
+                            : 'transparent',
                       }}
                     >
                       <button
                         onClick={() => setExpandedId(expanded ? null : ev.id)}
-                        className="grid w-full grid-cols-12 items-center px-4 py-2.5 text-left text-xs transition hover:opacity-90"
+                        className="grid w-full grid-cols-12 items-center px-3 py-2 text-left text-xs transition hover:opacity-90"
                       >
                         <div
                           className="col-span-2 flex items-center gap-1.5 mono text-[11px]"
@@ -1048,7 +1057,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               </div>
             </div>
 
-            <div className="max-h-[56vh] overflow-y-auto divide-y" style={{ borderColor: 'var(--line)' }}>
+            <div className="max-h-[56vh] overflow-y-auto p-2 space-y-1.5">
               {filteredChanges.length === 0 ? (
                 <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
                   {changes.length === 0
@@ -1065,10 +1074,10 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       key={rec.id}
                       type="button"
                       onClick={() => setSelectedChangeId(rec.id)}
-                      className="w-full px-3.5 py-2.5 text-left text-xs transition"
+                      className="w-full rounded-xl px-3 py-2.5 text-left text-xs transition hover:opacity-95"
                       style={{
-                        background: active ? 'var(--accent-soft)' : 'transparent',
-                        borderBottom: '1px solid var(--line)',
+                        background: active ? 'var(--accent-soft)' : 'var(--surface-soft)',
+                        border: active ? '1px solid var(--line-strong)' : '1px solid var(--line)',
                         opacity: isReviewed || rec.rolled_back ? 0.82 : 1,
                       }}
                     >
@@ -1269,7 +1278,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             <span>受控回收站条目（工作区 .mcp_trash 与 .cache/trash）</span>
             <span>{loadingTrash ? '扫描中...' : `共 ${trashItems.length} 项`}</span>
           </div>
-          <div className="max-h-[60vh] overflow-y-auto">
+          <div className="max-h-[60vh] overflow-y-auto p-2 space-y-1.5">
             {trashItems.length === 0 ? (
               <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
                 回收站为空，所有通过 fs_delete_file 软删除的文件都会保存在这里供随时还原
@@ -1278,8 +1287,11 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               trashItems.map((item) => (
                 <div
                   key={item.trash_path}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                  style={{ borderBottom: '1px solid var(--line)' }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+                  style={{
+                    background: 'var(--surface-soft)',
+                    border: '1px solid var(--line)',
+                  }}
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1499,7 +1511,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   <span>本地提交记录 ({gitCommits.length})</span>
                   {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
                 </div>
-                <div className="max-h-[54vh] overflow-y-auto">
+                <div className="max-h-[54vh] overflow-y-auto p-2 space-y-1.5">
                   {gitCommits.length === 0 ? (
                     <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
                       {loadingGit ? '正在加载提交历史...' : '暂无本地提交记录'}
@@ -1512,10 +1524,10 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                           key={c.hash}
                           type="button"
                           onClick={() => setSelectedCommitHash(c.hash)}
-                          className="w-full px-3.5 py-2.5 text-left text-xs transition"
+                          className="w-full rounded-xl px-3 py-2.5 text-left text-xs transition hover:opacity-95"
                           style={{
-                            background: active ? 'var(--accent-soft)' : 'transparent',
-                            borderBottom: '1px solid var(--line)',
+                            background: active ? 'var(--accent-soft)' : 'var(--surface-soft)',
+                            border: active ? '1px solid var(--line-strong)' : '1px solid var(--line)',
                           }}
                         >
                           <div className="flex items-center justify-between gap-2">

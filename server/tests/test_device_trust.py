@@ -358,3 +358,120 @@ async def test_bearer_token_new_device_blocked_until_locally_approved(
         r4 = await client.get("/protected-check", headers=headers)
         assert r4.status_code == 403
         assert r4.json()["error"] == "DEVICE_PENDING_APPROVAL"
+
+
+@pytest.mark.asyncio
+async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
+    runtime, data_app, admin_app, _ = _build_stack(tmp_path)
+    _, challenge = _pkce_pair()
+    local_scheme = "http" + "://"
+    machine_code = "MCH-AA11-BB22-CC33"
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=data_app),
+            base_url=f"{local_scheme}127.0.0.1:18965",
+            follow_redirects=False,
+        ) as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admin_app),
+            base_url=f"{local_scheme}127.0.0.1:18966",
+        ) as admin,
+    ):
+        # Register two distinct OAuth apps (Google & ChatGPT)
+        r_g = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Google",
+                "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        r_c = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "ChatGPT",
+                "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        g_id = r_g.json()["client_id"]
+        c_id = r_c.json()["client_id"]
+
+        # 1. Google connects from IP 1 with machine_code -> requires 2FA once
+        r1 = await client.post(
+            "/oauth/authorize",
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0) Edg/130.0",
+                "X-Forwarded-For": "203.0.113.10",
+            },
+            data={
+                "action": "approve",
+                "client_id": g_id,
+                "redirect_uri": "https://oauth-redirect.googleusercontent.com/r",
+                "state": "s1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "passcode": "888666",
+                "machine_id": machine_code,
+                "modules": ["filesystem"],
+            },
+        )
+        assert r1.status_code == 200
+        assert machine_code in r1.text
+
+        st1 = (await admin.get("/admin/devices/state", headers={"X-Admin-Secret": "dt-admin-sec"})).json()
+        assert st1["pending"][0]["machine_id"] == machine_code
+        apr_id = st1["pending"][0]["approval_id"]
+
+        # Approve machine_code on desktop
+        r_app = await admin.post(
+            "/admin/devices/approve",
+            headers={"X-Admin-Secret": "dt-admin-sec"},
+            json={"approval_id": apr_id},
+        )
+        assert r_app.status_code == 200
+        trusted = r_app.json()["state"]["trusted"]
+        assert len(trusted) == 1
+        assert trusted[0]["machine_id"] == machine_code
+        assert trusted[0]["clients"] == ["Google"]
+
+        # 2. ChatGPT connects from the SAME machine_code on a DIFFERENT IP -> auto-trusted (302 directly!)
+        r2 = await client.post(
+            "/oauth/authorize",
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0) Edg/130.0",
+                "X-Forwarded-For": "198.51.100.99",
+            },
+            data={
+                "action": "approve",
+                "client_id": c_id,
+                "redirect_uri": "https://chatgpt.com/connector_platform_oauth_redirect",
+                "state": "s2",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "passcode": runtime.oauth.approval_passcode,
+                "machine_id": machine_code,
+                "modules": ["filesystem"],
+            },
+        )
+        assert r2.status_code == 302
+        st2 = (await admin.get("/admin/devices/state", headers={"X-Admin-Secret": "dt-admin-sec"})).json()
+        assert len(st2["trusted"]) == 1
+        assert st2["trusted"][0]["machine_id"] == machine_code
+        assert set(st2["trusted"][0]["clients"]) == {"Google", "ChatGPT"}
+        assert st2["trusted"][0]["remote_ip"] == "198.51.100.99"
+
+        # 3. Bearer Token with same X-Machine-Id header on yet another IP is also immediately trusted
+        r_bearer = await client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer lpcmcp_device_trust_tok_999",
+                "X-Machine-Id": machine_code,
+                "X-Forwarded-For": "192.0.2.88",
+            },
+        )
+        assert r_bearer.status_code == 404

@@ -584,6 +584,22 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 }
               />
             </div>
+            <div className="flex items-center gap-2" title="MCP 调用 GUI 操控电脑时，在屏幕正上方显示不抢焦点、鼠标可穿透的提醒条（截屏自动排除），几秒无操作后自动隐藏">
+              <span>操控时屏幕上方提醒</span>
+              <PillSwitch
+                label="操控时屏幕上方提醒"
+                checked={draft.modules.gui.show_control_indicator ?? true}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    modules: {
+                      ...draft.modules,
+                      gui: { ...draft.modules.gui, show_control_indicator: checked },
+                    },
+                  })
+                }
+              />
+            </div>
             <div className="flex items-center gap-2">
               <span>允许纯文本剪贴板</span>
               <PillSwitch

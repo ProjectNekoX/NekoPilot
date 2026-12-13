@@ -107,6 +107,7 @@ type GuiModuleConfig struct {
 	AllowFullscreenCapture bool               `yaml:"allow_fullscreen_capture" json:"allow_fullscreen_capture"`
 	AllowClipboard         bool               `yaml:"allow_clipboard" json:"allow_clipboard"`
 	DefaultBackgroundMode  bool               `yaml:"default_background_mode" json:"default_background_mode"`
+	ShowControlIndicator   *bool              `yaml:"show_control_indicator,omitempty" json:"show_control_indicator"`
 	MaxClipboardChars      int                `yaml:"max_clipboard_chars" json:"max_clipboard_chars"`
 	DisabledTools          []string           `yaml:"disabled_tools" json:"disabled_tools"`
 	AllowedWindows         []WindowRuleConfig `yaml:"allowed_windows" json:"allowed_windows"`
@@ -189,6 +190,10 @@ func GeneratePasscode() string {
 }
 
 func intPtr(v int) *int {
+	return &v
+}
+
+func boolPtr(v bool) *bool {
 	return &v
 }
 
@@ -279,6 +284,7 @@ func DefaultConfig(baseDir string) AppConfig {
 				Enabled:                false,
 				AllowFullscreenCapture: false,
 				AllowClipboard:         false,
+				ShowControlIndicator:   boolPtr(true),
 				MaxClipboardChars:      4096,
 				DisabledTools:          []string{},
 				AllowedWindows: []WindowRuleConfig{
@@ -375,6 +381,9 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	}
 	if cfg.Auth.OAuth.PasscodeRefreshIntervalSec == nil {
 		cfg.Auth.OAuth.PasscodeRefreshIntervalSec = intPtr(60)
+	}
+	if cfg.Modules.Gui.ShowControlIndicator == nil {
+		cfg.Modules.Gui.ShowControlIndicator = boolPtr(true)
 	}
 	// Backfill DeviceTrust defaults for existing config.yaml created before Device Trust 2FA
 	if cfg.Auth.DeviceTrust.StorePath == "" && cfg.Auth.DeviceTrust.ApprovalTimeoutSec == 0 {

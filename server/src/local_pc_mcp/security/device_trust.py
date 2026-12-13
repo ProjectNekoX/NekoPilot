@@ -1,10 +1,11 @@
-"""Device Trust & Local Desktop 2FA Approval Manager for NekoPilot."""
+"""Device Trust & Local Desktop 2FA Approval Manager for NekoPilot (Machine-Code Based)."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -14,6 +15,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from local_pc_mcp.config import AppConfig
+
+_SAFE_MACHINE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{5,63}$")
 
 
 def extract_client_ip(headers: dict[str, str], peer_host: str = "") -> str:
@@ -61,19 +64,106 @@ def summarize_user_agent(ua: str) -> str:
     return f"{browser} ({os_name})" if os_name else browser
 
 
-def compute_oauth_device_key(client_name: str, redirect_uri: str, user_agent: str) -> str:
+def normalize_machine_id(raw: str | None) -> str:
+    """Validate and normalize a presented device machine code (e.g. MCH-XXXX-XXXX-XXXX)."""
+    if not raw:
+        return ""
+    cleaned = str(raw).strip()
+    if not _SAFE_MACHINE_ID_RE.match(cleaned):
+        return ""
+    return cleaned.upper() if cleaned.upper().startswith("MCH-") else cleaned
+
+
+def format_machine_code_from_seed(seed: str) -> str:
+    """Deterministically format a readable 12-hex device machine code: MCH-XXXX-XXXX-XXXX."""
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12].upper()
+    return f"MCH-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
+
+
+def extract_machine_id_from_headers(headers: dict[str, str]) -> str:
+    """Read an explicit device machine code from X-Machine-Id / X-Device-Id / X-Client-Machine-Id headers."""
+    for h in ("x-machine-id", "x-device-id", "x-client-machine-id"):
+        cand = normalize_machine_id(headers.get(h, ""))
+        if cand:
+            return cand
+    return ""
+
+
+def compute_machine_device_key(machine_id: str) -> str:
+    """Compute the canonical Device Trust key derived strictly from the device machine code."""
+    norm = normalize_machine_id(machine_id)
+    if not norm:
+        raise ValueError("machine_id must be a valid non-empty device identifier")
+    digest = hashlib.sha256(f"machine|{norm.lower()}".encode("utf-8")).hexdigest()[:16]
+    return f"dev_mch_{digest}"
+
+
+def resolve_oauth_device_identity(
+    *,
+    client_name: str,
+    redirect_uri: str,
+    user_agent: str,
+    machine_id: str = "",
+) -> tuple[str, str, str]:
+    """Resolve (device_key, machine_id, machine_id_source) for OAuth device trust.
+
+    When a browser/client provides a persistent machine code (via cookie, localStorage fingerprint,
+    or X-Machine-Id header), recognition is bound strictly to that machine code so all apps
+    (Google, ChatGPT, etc.) on the same physical device share a single trusted machine entry,
+    even across IP changes. When absent (e.g. non-browser script), falls back to a deterministic
+    machine code derived from client environment metadata.
+    """
+    norm = normalize_machine_id(machine_id)
+    if norm:
+        return compute_machine_device_key(norm), norm, "machine_code"
+
+    ua_short = summarize_user_agent(user_agent)
     host = urlparse(redirect_uri).netloc.lower()
-    ua_short = summarize_user_agent(user_agent)
-    raw = f"oauth|{client_name.strip().lower()}|{host}|{ua_short.lower()}"
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-    return f"dev_oauth_{digest}"
+    fallback_seed = f"oauth-fallback|{ua_short.lower()}|{host}|{client_name.strip().lower()}"
+    derived_code = format_machine_code_from_seed(fallback_seed)
+    return compute_machine_device_key(derived_code), derived_code, "derived_ua"
 
 
-def compute_bearer_device_key(token_id: str, remote_ip: str, user_agent: str) -> str:
+def resolve_bearer_device_identity(
+    *,
+    token_id: str,
+    remote_ip: str,
+    user_agent: str,
+    machine_id: str = "",
+) -> tuple[str, str, str]:
+    """Resolve (device_key, machine_id, machine_id_source) for Bearer Token device trust."""
+    norm = normalize_machine_id(machine_id)
+    if norm:
+        return compute_machine_device_key(norm), norm, "machine_code"
+
     ua_short = summarize_user_agent(user_agent)
-    raw = f"bearer|{token_id.strip().lower()}|{remote_ip.strip().lower()}|{ua_short.lower()}"
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-    return f"dev_tok_{digest}"
+    fallback_seed = f"bearer-fallback|{token_id.strip().lower()}|{remote_ip.strip().lower()}|{ua_short.lower()}"
+    derived_code = format_machine_code_from_seed(fallback_seed)
+    return compute_machine_device_key(derived_code), derived_code, "derived_ip_ua"
+
+
+def compute_oauth_device_key(
+    client_name: str, redirect_uri: str, user_agent: str, machine_id: str = ""
+) -> str:
+    key, _, _ = resolve_oauth_device_identity(
+        client_name=client_name,
+        redirect_uri=redirect_uri,
+        user_agent=user_agent,
+        machine_id=machine_id,
+    )
+    return key
+
+
+def compute_bearer_device_key(
+    token_id: str, remote_ip: str, user_agent: str, machine_id: str = ""
+) -> str:
+    key, _, _ = resolve_bearer_device_identity(
+        token_id=token_id,
+        remote_ip=remote_ip,
+        user_agent=user_agent,
+        machine_id=machine_id,
+    )
+    return key
 
 
 @dataclass
@@ -85,6 +175,9 @@ class TrustedDevice:
     remote_ip: str
     user_agent: str
     redirect_host: str = ""
+    machine_id: str = ""
+    machine_id_source: str = ""  # "machine_code" | "derived_ua" | "derived_ip_ua" | "legacy"
+    clients: list[str] = field(default_factory=list)
     approved_at: float = field(default_factory=time.time)
     last_seen_at: float = field(default_factory=time.time)
 
@@ -99,6 +192,8 @@ class PendingApproval:
     remote_ip: str
     user_agent: str
     redirect_uri: str = ""
+    machine_id: str = ""
+    machine_id_source: str = ""
     requested_modules: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     expires_at: float = 0.0
@@ -117,6 +212,8 @@ class PendingApproval:
             "remote_ip": self.remote_ip,
             "user_agent": self.user_agent,
             "redirect_uri": self.redirect_uri,
+            "machine_id": self.machine_id,
+            "machine_id_source": self.machine_id_source,
             "requested_modules": list(self.requested_modules),
             "created_at": self.created_at,
             "expires_at": self.expires_at,
@@ -125,7 +222,7 @@ class PendingApproval:
 
 
 class DeviceTrustManager:
-    """Manages trusted devices and pending local 2FA approval requests."""
+    """Manages trusted devices (keyed by device machine code) and pending local 2FA approval requests."""
 
     def __init__(self, config: AppConfig) -> None:
         self._cfg = config.auth.device_trust
@@ -149,8 +246,18 @@ class DeviceTrustManager:
             return
         try:
             raw = json.loads(self._store_path.read_text(encoding="utf-8"))
+            valid_fields = set(TrustedDevice.__dataclass_fields__.keys())
             for item in raw.get("trusted_devices", []):
-                dev = TrustedDevice(**item)
+                if not isinstance(item, dict):
+                    continue
+                filtered = {k: v for k, v in item.items() if k in valid_fields}
+                dev = TrustedDevice(**filtered)
+                if not dev.machine_id:
+                    dev.machine_id = format_machine_code_from_seed(f"legacy|{dev.device_key}")
+                    if not dev.machine_id_source:
+                        dev.machine_id_source = "legacy"
+                if not dev.clients and dev.client_name:
+                    dev.clients = [dev.client_name]
                 self._trusted[dev.device_key] = dev
         except Exception:
             pass
@@ -190,6 +297,38 @@ class DeviceTrustManager:
             dev.last_seen_at = time.time()
             return True
 
+    def touch_trusted(
+        self,
+        device_key: str,
+        *,
+        remote_ip: str = "",
+        client_name: str = "",
+        redirect_host: str = "",
+    ) -> None:
+        """Update last_seen_at, latest IP, and associated client list for an already-trusted machine."""
+        if not device_key:
+            return
+        changed = False
+        with self._lock:
+            dev = self._trusted.get(device_key)
+            if dev is None:
+                return
+            dev.last_seen_at = time.time()
+            ip_clean = remote_ip.strip()
+            if ip_clean and ip_clean.lower() != "unknown" and dev.remote_ip != ip_clean:
+                dev.remote_ip = ip_clean
+                changed = True
+            cname = client_name.strip()
+            if cname and cname not in dev.clients:
+                dev.clients.append(cname)
+                changed = True
+            rhost = redirect_host.strip().lower()
+            if rhost and not dev.redirect_host:
+                dev.redirect_host = rhost
+                changed = True
+            if changed:
+                self._persist_store()
+
     def create_or_get_pending(
         self,
         *,
@@ -199,6 +338,8 @@ class DeviceTrustManager:
         remote_ip: str,
         user_agent: str,
         redirect_uri: str = "",
+        machine_id: str = "",
+        machine_id_source: str = "",
         requested_modules: list[str] | None = None,
         oauth_payload: dict[str, Any] | None = None,
     ) -> tuple[PendingApproval, bool]:
@@ -208,7 +349,10 @@ class DeviceTrustManager:
         """
         now = time.time()
         ua_short = summarize_user_agent(user_agent)
-        label = f"{client_name} · {ua_short}"
+        norm_mid = normalize_machine_id(machine_id) or format_machine_code_from_seed(
+            f"pending|{device_key}"
+        )
+        label = f"{ua_short} · {client_name}" if auth_type == "oauth" else f"{client_name} · {ua_short}"
 
         with self._lock:
             self._prune_expired_locked()
@@ -230,6 +374,8 @@ class DeviceTrustManager:
                 remote_ip=remote_ip,
                 user_agent=ua_short,
                 redirect_uri=redirect_uri,
+                machine_id=norm_mid,
+                machine_id_source=machine_id_source or "machine_code",
                 requested_modules=list(requested_modules or []),
                 created_at=now,
                 expires_at=now + self._cfg.approval_timeout_sec,
@@ -263,15 +409,23 @@ class DeviceTrustManager:
             self._pending_by_device.pop(req.device_key, None)
 
             redirect_host = urlparse(req.redirect_uri).netloc.lower() if req.redirect_uri else ""
+            existing = self._trusted.get(req.device_key)
+            clients = list(existing.clients) if existing else []
+            if req.client_name and req.client_name not in clients:
+                clients.append(req.client_name)
+
             dev = TrustedDevice(
                 device_key=req.device_key,
-                label=req.label,
+                label=req.user_agent or req.label,
                 auth_type=req.auth_type,
                 client_name=req.client_name,
                 remote_ip=req.remote_ip,
                 user_agent=req.user_agent,
                 redirect_host=redirect_host,
-                approved_at=time.time(),
+                machine_id=req.machine_id,
+                machine_id_source=req.machine_id_source,
+                clients=clients,
+                approved_at=existing.approved_at if existing else time.time(),
                 last_seen_at=time.time(),
             )
             self._trusted[dev.device_key] = dev

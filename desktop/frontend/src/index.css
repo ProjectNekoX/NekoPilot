@@ -163,6 +163,10 @@ body,
   padding-left: 34px;
 }
 
+.neko-select-with-icon {
+  padding-left: 32px;
+}
+
 :root[data-theme="dark"] .neko-input,
 :root[data-theme="dark"] .neko-select {
   background: rgba(16, 13, 38, 0.86);

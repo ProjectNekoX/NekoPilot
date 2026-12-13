@@ -957,15 +957,28 @@ func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
 				if obs.Source == "forwarded_header" {
 					srcLabel = "反向代理转发头"
 				}
+				ipRecs := make([]tunnelmgr.DiscoveredIPRecord, 0, len(obs.IPRecords))
+				for _, rec := range obs.IPRecords {
+					ipRecs = append(ipRecs, tunnelmgr.DiscoveredIPRecord{
+						IP:        rec.IP,
+						IsLocal:   rec.IsLocal,
+						LocalKind: rec.LocalKind,
+					})
+				}
 				items = append(items, tunnelmgr.DiscoveredTunnel{
-					Provider:    "observed",
-					Name:        fmt.Sprintf("已捕获外部入口 (%s)", obs.Host),
-					PublicURL:   obs.URL,
-					TargetAddr:  fmt.Sprintf("127.0.0.1:%d", port),
-					MatchesPort: true,
-					Source:      obs.Source,
-					Status:      "ready",
-					Detail:      fmt.Sprintf("通过近期外部访问请求的 %s 自动捕获（累计 %d 次请求），可直接一键回填", srcLabel, obs.Hits),
+					Provider:              "observed",
+					Name:                  fmt.Sprintf("已捕获外部入口 (%s)", obs.Host),
+					PublicURL:             obs.URL,
+					TargetAddr:            fmt.Sprintf("127.0.0.1:%d", port),
+					MatchesPort:           true,
+					Source:                obs.Source,
+					Status:                "ready",
+					Detail:                fmt.Sprintf("通过近期外部访问请求的 %s 自动捕获（累计 %d 次请求），可直接一键回填", srcLabel, obs.Hits),
+					LastClientIP:          obs.LastClientIP,
+					LastClientIPIsLocal:   obs.LastClientIPIsLocal,
+					LastClientIPLocalKind: obs.LastClientIPLocalKind,
+					RecentIPs:             append([]string(nil), obs.RecentIPs...),
+					IPRecords:             ipRecs,
 				})
 			}
 		}

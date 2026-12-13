@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Image
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
+from local_pc_mcp.modules.gui_indicator import notify_gui_control_activity
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo, ensure_dpi_aware
 from local_pc_mcp.security.path_guard import SandboxViolationError
@@ -1618,6 +1619,15 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     def _enabled(name: str) -> bool:
         return name not in disabled
 
+    panic_hk = runtime.config.server.panic_hotkey or "Ctrl+Alt+Shift+K"
+
+    def _notify_gui(action_label: str) -> None:
+        notify_gui_control_activity(
+            enabled=bool(cfg.show_control_indicator),
+            action_label=action_label,
+            panic_hotkey=panic_hk,
+        )
+
     if _enabled("gui_list_windows"):
 
         @mcp.tool(
@@ -1644,6 +1654,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         @guarded_tool(runtime, "gui", "gui_focus_window")
         def gui_focus_window(window_id: int) -> dict[str, Any]:
             win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"切换焦点 · {win.process_name}")
             _focus_hwnd(win.hwnd)
             return {"focused": win.to_dict()}
 
@@ -1676,11 +1687,13 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         "FULLSCREEN_CAPTURE_BLOCKED",
                         "Fullscreen screenshot is blocked in strict sandbox mode; pass an allowlisted window_id.",
                     )
+                _notify_gui("全屏截图")
                 return _capture_fullscreen_image(
                     runtime, format, quality, max_width, include_ocr=include_ocr
                 )
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"{'后台' if use_bg else '前台'}截屏 · {win.process_name}")
             if not use_bg:
                 _focus_hwnd(win.hwnd)
                 # Refresh geometry after restoring/focusing
@@ -1720,6 +1733,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         "FULLSCREEN_CAPTURE_BLOCKED",
                         "Fullscreen OCR is blocked in strict sandbox mode; pass an allowlisted window_id.",
                     )
+                _notify_gui("全屏 OCR 识别")
                 pil_img, capture_method = _grab_fullscreen_pil()
                 buf = io.BytesIO()
                 pil_img.save(buf, format="PNG")
@@ -1737,6 +1751,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"{'后台' if use_bg else '前台'} OCR · {win.process_name}")
             if not use_bg:
                 _focus_hwnd(win.hwnd)
                 win = guard.verify_window_allowed(window_id)
@@ -1805,6 +1820,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             ensure_dpi_aware()
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"{'后台' if use_bg else '前台'}鼠标 {action} · {win.process_name}")
             if use_bg:
                 abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
                 return _bg_mouse_action(
@@ -1863,6 +1879,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 raise ValueError("Provide either 'text' or 'keys'.")
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}")
 
             if use_bg:
                 if keys:
@@ -1921,6 +1938,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         ) -> dict[str, Any]:
             import pyperclip  # type: ignore
 
+            _notify_gui(f"剪贴板 {'读取' if action == 'read' else '写入'}")
             if action == "read":
                 content = pyperclip.paste() or ""
                 truncated = len(content) > cfg.max_clipboard_chars

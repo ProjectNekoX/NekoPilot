@@ -16,10 +16,54 @@ import type {
   AppConfig,
   DiscoveredTunnel,
   HealthSnapshot,
+  ObservedIPRecord,
   TunnelDiscoveryResult,
   TunnelStatus,
 } from '../types'
 import { backend } from '../wailsBridge'
+
+function isLikelyLocalIP(ip: string): boolean {
+  const c = ip.trim().toLowerCase()
+  return c === '127.0.0.1' || c === '::1' || c === 'localhost' || c.startsWith('127.')
+}
+
+function buildIpRecords(
+  lastIp?: string,
+  lastIsLocal?: boolean,
+  lastLocalKind?: string,
+  recentIps?: string[],
+  ipRecords?: ObservedIPRecord[],
+): ObservedIPRecord[] {
+  if (ipRecords && ipRecords.length > 0) {
+    return ipRecords
+  }
+  const list: ObservedIPRecord[] = []
+  const seen = new Set<string>()
+  const pushIp = (ip: string, isLocal?: boolean, kind?: string) => {
+    const cleaned = ip.trim()
+    if (!cleaned || seen.has(cleaned)) return
+    seen.add(cleaned)
+    const local = typeof isLocal === 'boolean' ? isLocal : isLikelyLocalIP(cleaned)
+    list.push({
+      ip: cleaned,
+      is_local: local,
+      local_kind: kind || (isLikelyLocalIP(cleaned) ? 'loopback' : ''),
+    })
+  }
+  if (lastIp) {
+    pushIp(lastIp, lastIsLocal, lastLocalKind)
+  }
+  for (const ip of recentIps ?? []) {
+    pushIp(ip)
+  }
+  return list
+}
+
+function localIpKindText(kind?: string): string {
+  if (kind === 'loopback') return '本机回环 IP'
+  if (kind === 'local_interface') return '本机网卡 IP'
+  return '本机 IP'
+}
 
 interface Props {
   config: AppConfig
@@ -340,12 +384,20 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
             <div className="space-y-1.5">
               {observedUrls.slice(0, 3).map((obs) => {
                 const isCurrent = normalizeBaseUrl(obs.url) === currentPublicUrl
+                const ipRecords = buildIpRecords(
+                  obs.last_client_ip,
+                  obs.last_client_ip_is_local,
+                  obs.last_client_ip_local_kind,
+                  obs.recent_ips,
+                  obs.ip_records,
+                )
+                const hasLocalIp = ipRecords.some((r) => r.is_local)
                 return (
                   <div
                     key={obs.url}
                     className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3 py-2"
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <code className="mono font-bold text-xs select-text" style={{ color: 'var(--accent)' }}>
                           {obs.url}
@@ -365,6 +417,55 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                           </span>
                         )}
                       </div>
+                      {ipRecords.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span style={{ color: 'var(--muted)' }}>请求 IP：</span>
+                          {ipRecords.slice(0, 5).map((rec, i) => (
+                            <span
+                              key={`${rec.ip}-${i}`}
+                              className="mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold select-text"
+                              style={{
+                                background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
+                                color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
+                                border: rec.is_local
+                                  ? '1px solid rgba(217, 119, 6, 0.35)'
+                                  : '1px solid var(--line)',
+                              }}
+                              title={
+                                rec.is_local
+                                  ? `检测到${localIpKindText(rec.local_kind)}：可能是本机访问，或反代/隧道未透传 X-Forwarded-For / X-Real-IP`
+                                  : '外部客户端来源 IP'
+                              }
+                            >
+                              <span>{rec.ip}</span>
+                              {rec.is_local && (
+                                <span className="font-sans text-[9.5px] font-bold">
+                                  ({localIpKindText(rec.local_kind)})
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                          {ipRecords.length > 5 && (
+                            <span style={{ color: 'var(--muted)' }}>
+                              等 {ipRecords.length} 个 IP
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {hasLocalIp && (
+                        <div
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
+                          style={{
+                            background: 'var(--warn-soft)',
+                            color: 'var(--warn)',
+                          }}
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>
+                            提示：记录中包含本机 IP，通常表示请求来自本机测试，或隧道/反代未透传真实来源 IP（X-Forwarded-For / X-Real-IP）。
+                          </span>
+                        </div>
+                      )}
                     </div>
                     {!isCurrent && (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -420,6 +521,14 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                 {discovery.items.map((item: DiscoveredTunnel, idx: number) => {
                   const isReady = item.status === 'ready' && Boolean(item.public_url)
                   const isCurrent = isReady && normalizeBaseUrl(item.public_url) === currentPublicUrl
+                  const ipRecords = buildIpRecords(
+                    item.last_client_ip,
+                    item.last_client_ip_is_local,
+                    item.last_client_ip_local_kind,
+                    item.recent_ips,
+                    item.ip_records,
+                  )
+                  const hasLocalIp = ipRecords.some((r) => r.is_local)
                   return (
                     <div
                       key={`${item.provider}-${item.public_url || item.status}-${idx}`}
@@ -475,6 +584,50 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                           >
                             {item.public_url}
                           </code>
+                        )}
+                        {ipRecords.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-0.5">
+                            <span style={{ color: 'var(--muted)' }}>请求 IP：</span>
+                            {ipRecords.slice(0, 5).map((rec, i) => (
+                              <span
+                                key={`${rec.ip}-${i}`}
+                                className="mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold select-text"
+                                style={{
+                                  background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
+                                  color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
+                                  border: rec.is_local
+                                    ? '1px solid rgba(217, 119, 6, 0.35)'
+                                    : '1px solid var(--line)',
+                                }}
+                                title={
+                                  rec.is_local
+                                    ? `检测到${localIpKindText(rec.local_kind)}：可能是本机访问，或反代/隧道未透传 X-Forwarded-For / X-Real-IP`
+                                    : '外部客户端来源 IP'
+                                }
+                              >
+                                <span>{rec.ip}</span>
+                                {rec.is_local && (
+                                  <span className="font-sans text-[9.5px] font-bold">
+                                    ({localIpKindText(rec.local_kind)})
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {hasLocalIp && (
+                          <div
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
+                            style={{
+                              background: 'var(--warn-soft)',
+                              color: 'var(--warn)',
+                            }}
+                          >
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>
+                              提示：记录中包含本机 IP，通常表示请求来自本机测试，或隧道/反代未透传真实来源 IP（X-Forwarded-For / X-Real-IP）。
+                            </span>
+                          </div>
                         )}
                         <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
                           {item.detail}

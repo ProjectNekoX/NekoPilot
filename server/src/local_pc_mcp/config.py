@@ -172,6 +172,7 @@ class GuiModuleConfig(BaseModel):
     allow_fullscreen_capture: bool = False
     allow_clipboard: bool = False
     default_background_mode: bool = False
+    show_control_indicator: bool = True
     max_clipboard_chars: int = Field(default=4096, ge=64, le=65536)
     disabled_tools: list[str] = Field(default_factory=list)
     allowed_windows: list[WindowRuleConfig] = Field(default_factory=list)

@@ -799,27 +799,70 @@ export default function Dashboard({
               const lastSeen = dev.last_seen_at
                 ? new Date(dev.last_seen_at * 1000).toLocaleString('zh-CN', { hour12: false })
                 : '-'
+              const machineCode = dev.machine_id || dev.device_key
+              const clientList =
+                dev.clients && dev.clients.length > 0
+                  ? dev.clients
+                  : dev.client_name
+                    ? [dev.client_name]
+                    : []
+              const sourceLabel =
+                dev.machine_id_source === 'machine_code'
+                  ? '机器码识别'
+                  : dev.machine_id_source === 'legacy'
+                    ? '旧版迁移'
+                    : '派生设备码'
               return (
                 <div
                   key={dev.device_key}
                   className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                 >
-                  <div className="min-w-0 space-y-0.5">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold">{dev.label}</span>
+                      <code
+                        className="mono rounded-md px-2 py-0.5 text-[11.5px] font-extrabold select-text"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        title={`设备机器码 (${sourceLabel})`}
+                      >
+                        {machineCode}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText(`mch_${dev.device_key}`, machineCode, '已复制设备机器码')}
+                        className="p-0.5 opacity-60 hover:opacity-100"
+                        title="复制设备机器码"
+                      >
+                        {copiedKey === `mch_${dev.device_key}` ? (
+                          <Check className="h-3 w-3" style={{ color: 'var(--good)' }} />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                      <span className="font-bold">{dev.user_agent || dev.label}</span>
                       <span
                         className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
                       >
                         {dev.auth_type === 'oauth' ? 'OAuth 2.1' : 'Bearer Token'}
                       </span>
-                      <code className="mono text-[11px]" style={{ color: 'var(--muted)' }}>
-                        {dev.remote_ip}
-                      </code>
+                      {clientList.map((cli) => (
+                        <span
+                          key={cli}
+                          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                          style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                        >
+                          {cli}
+                        </span>
+                      ))}
                     </div>
-                    <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                      最近活跃：{lastSeen}
-                      {dev.redirect_host ? ` · 回调域：${dev.redirect_host}` : ''}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+                      <span>最近活跃：{lastSeen}</span>
+                      {dev.remote_ip && (
+                        <span>
+                          · 最近 IP：<code className="mono">{dev.remote_ip}</code>
+                        </span>
+                      )}
+                      {dev.redirect_host && <span>· 回调域：{dev.redirect_host}</span>}
                     </div>
                   </div>
                   <button
@@ -838,7 +881,7 @@ export default function Dashboard({
           </div>
         ) : (
           <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-            暂无已信任设备。当新设备首次通过网页 OAuth 授权或使用 Bearer Token 连接时，本桌面端将自动弹出二次确认框；你点击允许后，该设备会记录在此名单中，后续可直接连接。
+            暂无已信任设备。信任名单现按设备机器码（MCH-XXXX-XXXX-XXXX）识别：同一设备上的不同应用或网络 IP 变更无需重复确认；移除信任后将同步撤销该机器码关联会话。
           </div>
         )}
       </div>

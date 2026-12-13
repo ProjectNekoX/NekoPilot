@@ -23,8 +23,10 @@ from local_pc_mcp.config import AppConfig
 from local_pc_mcp.security.auth import TokenPrincipal
 from local_pc_mcp.security.device_trust import (
     DeviceTrustManager,
-    compute_oauth_device_key,
     extract_client_ip,
+    extract_machine_id_from_headers,
+    normalize_machine_id,
+    resolve_oauth_device_identity,
 )
 
 ALL_MODULES = ("filesystem", "terminal", "gui", "system")
@@ -737,6 +739,7 @@ def build_oauth_routes(
             return HTMLResponse("<h1>Missing redirect_uri</h1>", status_code=400)
 
         enabled_mods = config.modules.enabled_module_names()
+        cookie_mid = normalize_machine_id(request.cookies.get("nekopilot_machine_id", ""))
         return HTMLResponse(
             _render_consent_html(
                 client_name=client.client_name,
@@ -749,6 +752,7 @@ def build_oauth_routes(
                 enabled_modules=enabled_mods,
                 turbo_mode=config.server.turbo_mode,
                 error_msg="",
+                machine_id=cookie_mid,
             )
         )
 
@@ -765,6 +769,11 @@ def build_oauth_routes(
         code_challenge = str(form.get("code_challenge") or "").strip()
         code_challenge_method = str(form.get("code_challenge_method") or "S256").strip()
         passcode = str(form.get("passcode") or "").strip()
+        form_mid = normalize_machine_id(str(form.get("machine_id") or ""))
+        cookie_mid = normalize_machine_id(request.cookies.get("nekopilot_machine_id", ""))
+        req_headers = {k.lower(): v for k, v in request.headers.items()}
+        header_mid = extract_machine_id_from_headers(req_headers)
+        presented_mid = form_mid or cookie_mid or header_mid
 
         client = oauth.get_client(client_id)
         if client is None or (client.redirect_uris and redirect_uri not in client.redirect_uris):
@@ -799,6 +808,7 @@ def build_oauth_routes(
                     enabled_modules=enabled_mods,
                     turbo_mode=config.server.turbo_mode,
                     error_msg=err_text,
+                    machine_id=presented_mid,
                 ),
                 status_code=429 if code_reason.startswith("locked:") else 403,
             )
@@ -807,11 +817,27 @@ def build_oauth_routes(
         if not selected:
             selected = list(enabled_mods)
 
-        req_headers = {k.lower(): v for k, v in request.headers.items()}
         peer_host = request.client.host if request.client else ""
         remote_ip = extract_client_ip(req_headers, peer_host)
         user_agent = request.headers.get("user-agent", "")
-        device_key = compute_oauth_device_key(client.client_name, redirect_uri, user_agent)
+        device_key, machine_id, machine_id_source = resolve_oauth_device_identity(
+            client_name=client.client_name,
+            redirect_uri=redirect_uri,
+            user_agent=user_agent,
+            machine_id=presented_mid,
+        )
+
+        def _attach_machine_cookie(resp: Any) -> Any:
+            if machine_id and machine_id_source == "machine_code":
+                resp.set_cookie(
+                    key="nekopilot_machine_id",
+                    value=machine_id,
+                    max_age=31536000,
+                    path="/oauth",
+                    samesite="lax",
+                    httponly=False,
+                )
+            return resp
 
         if device_trust is not None and device_trust.enabled and not device_trust.is_trusted(device_key):
             pending, _ = device_trust.create_or_get_pending(
@@ -821,6 +847,8 @@ def build_oauth_routes(
                 remote_ip=remote_ip,
                 user_agent=user_agent,
                 redirect_uri=redirect_uri,
+                machine_id=machine_id,
+                machine_id_source=machine_id_source,
                 requested_modules=selected,
                 oauth_payload={
                     "client_id": client_id,
@@ -840,24 +868,38 @@ def build_oauth_routes(
                     args={
                         "approval_id": pending.approval_id,
                         "device_key": device_key,
+                        "machine_id": machine_id,
                         "remote_ip": remote_ip,
                     },
                     decision="DENY",
                     status="DEVICE_PENDING_APPROVAL",
                     duration_ms=0.0,
-                    message=f"New OAuth device '{pending.label}' passed web consent; awaiting local desktop 2FA confirmation.",
+                    message=f"New OAuth device '{pending.label}' ({machine_id}) passed web consent; awaiting local desktop 2FA confirmation.",
                 )
-            return HTMLResponse(
-                _render_pending_approval_html(
-                    approval_id=pending.approval_id,
-                    client_name=client.client_name,
-                    device_label=pending.label,
-                    remote_ip=remote_ip,
-                    expires_in=max(1, int(pending.expires_at - time.time())),
-                    turbo_mode=config.server.turbo_mode,
-                ),
-                status_code=200,
-                headers={"Cache-Control": "no-store"},
+            return _attach_machine_cookie(
+                HTMLResponse(
+                    _render_pending_approval_html(
+                        approval_id=pending.approval_id,
+                        client_name=client.client_name,
+                        device_label=pending.label,
+                        machine_id=machine_id,
+                        remote_ip=remote_ip,
+                        expires_in=max(1, int(pending.expires_at - time.time())),
+                        turbo_mode=config.server.turbo_mode,
+                    ),
+                    status_code=200,
+                    headers={"Cache-Control": "no-store"},
+                )
+            )
+
+        if device_trust is not None and device_trust.enabled:
+            from urllib.parse import urlparse as _urlparse
+
+            device_trust.touch_trusted(
+                device_key,
+                remote_ip=remote_ip,
+                client_name=client.client_name,
+                redirect_host=_urlparse(redirect_uri).netloc.lower(),
             )
 
         auth_code = oauth.create_auth_code(
@@ -872,7 +914,7 @@ def build_oauth_routes(
         if state:
             q["state"] = state
         sep = "&" if "?" in redirect_uri else "?"
-        return RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302)
+        return _attach_machine_cookie(RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302))
 
     async def pending_approval_status(request: Request) -> JSONResponse:
         approval_id = str(request.path_params.get("approval_id", "")).strip()
@@ -1034,6 +1076,7 @@ def _render_consent_html(
     enabled_modules: list[str],
     turbo_mode: bool = False,
     error_msg: str = "",
+    machine_id: str = "",
 ) -> str:
     esc = html.escape
     mod_meta = {
@@ -1514,6 +1557,10 @@ def _render_consent_html(
           <span class="client-k">回调地址</span>
           <span class="client-uri">{esc(redirect_uri)}</span>
         </div>
+        <div class="client-row">
+          <span class="client-k">设备机器码</span>
+          <span class="client-uri" id="machineCodeText">{esc(machine_id or "生成中…")}</span>
+        </div>
       </div>
 
       {turbo_banner}
@@ -1544,6 +1591,7 @@ def _render_consent_html(
       <input type="hidden" name="scope" value="{esc(scope)}">
       <input type="hidden" name="code_challenge" value="{esc(code_challenge)}">
       <input type="hidden" name="code_challenge_method" value="{esc(code_challenge_method)}">
+      <input type="hidden" id="machineIdInput" name="machine_id" value="{esc(machine_id)}">
 
       <div class="actions">
         <button class="btn" type="submit" name="action" value="deny">拒绝</button>
@@ -1570,6 +1618,53 @@ def _render_consent_html(
   eyeBtn.onclick = () => {{
     passInput.type = passInput.type === 'password' ? 'text' : 'password';
   }};
+
+  // Persistent per-device machine code (synced across localStorage + cookie + hardware fingerprint seed)
+  (async function ensureMachineCode() {{
+    const inputEl = document.getElementById('machineIdInput');
+    const textEl = document.getElementById('machineCodeText');
+    const storageKey = 'nekopilot_machine_id';
+    let mid = (inputEl && inputEl.value ? inputEl.value.trim() : '') || (localStorage.getItem(storageKey) || '').trim();
+    if (!mid) {{
+      let gpu = '';
+      try {{
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+        if (gl) {{
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          if (dbg) gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+        }}
+      }} catch (e) {{}}
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      const raw = [
+        navigator.platform || '',
+        navigator.hardwareConcurrency || '',
+        navigator.deviceMemory || '',
+        screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || ''),
+        tz,
+        gpu
+      ].join('|');
+      let hex = '';
+      try {{
+        if (window.crypto && crypto.subtle) {{
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+          hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12).toUpperCase();
+        }}
+      }} catch (e) {{}}
+      if (!hex) {{
+        let h = 2166136261;
+        for (let i = 0; i < raw.length; i++) {{
+          h ^= raw.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }}
+        hex = ((h >>> 0).toString(16).padStart(8, '0') + (Date.now() & 0xffff).toString(16).padStart(4, '0')).toUpperCase();
+      }}
+      mid = 'MCH-' + hex.slice(0, 4) + '-' + hex.slice(4, 8) + '-' + hex.slice(8, 12);
+    }}
+    try {{ localStorage.setItem(storageKey, mid); }} catch (e) {{}}
+    if (inputEl) inputEl.value = mid;
+    if (textEl) textEl.textContent = mid;
+  }})();
 </script>
 </body>
 </html>"""
@@ -1583,6 +1678,7 @@ def _render_pending_approval_html(
     remote_ip: str,
     expires_in: int,
     turbo_mode: bool = False,
+    machine_id: str = "",
 ) -> str:
     esc = html.escape
     mode_badge = (
@@ -1771,7 +1867,8 @@ def _render_pending_approval_html(
 
     <div class="meta">
       <div class="meta-row"><span class="meta-k">请求应用</span><span class="meta-v">{esc(client_name)}</span></div>
-      <div class="meta-row"><span class="meta-k">设备标识</span><span class="meta-v">{esc(device_label)}</span></div>
+      <div class="meta-row"><span class="meta-k">设备机器码</span><span class="meta-v mono">{esc(machine_id or "-")}</span></div>
+      <div class="meta-row"><span class="meta-k">设备环境</span><span class="meta-v">{esc(device_label)}</span></div>
       <div class="meta-row"><span class="meta-k">来源 IP</span><span class="meta-v mono">{esc(remote_ip)}</span></div>
       <div class="meta-row"><span class="meta-k">确认单号</span><span class="meta-v mono">{esc(approval_id)}</span></div>
     </div>

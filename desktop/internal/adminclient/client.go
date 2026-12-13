@@ -13,13 +13,24 @@ import (
 	"time"
 )
 
+type ObservedIPRecord struct {
+	IP        string `json:"ip"`
+	IsLocal   bool   `json:"is_local"`
+	LocalKind string `json:"local_kind"`
+}
+
 type ObservedPublicURL struct {
-	URL         string  `json:"url"`
-	Host        string  `json:"host"`
-	Source      string  `json:"source"`
-	FirstSeenAt float64 `json:"first_seen_at"`
-	LastSeenAt  float64 `json:"last_seen_at"`
-	Hits        int     `json:"hits"`
+	URL                   string             `json:"url"`
+	Host                  string             `json:"host"`
+	Source                string             `json:"source"`
+	FirstSeenAt           float64            `json:"first_seen_at"`
+	LastSeenAt            float64            `json:"last_seen_at"`
+	Hits                  int                `json:"hits"`
+	LastClientIP          string             `json:"last_client_ip"`
+	LastClientIPIsLocal   bool               `json:"last_client_ip_is_local"`
+	LastClientIPLocalKind string             `json:"last_client_ip_local_kind"`
+	RecentIPs             []string           `json:"recent_ips"`
+	IPRecords             []ObservedIPRecord `json:"ip_records"`
 }
 
 type HealthSnapshot struct {
@@ -182,6 +193,8 @@ type PendingApproval struct {
 	RemoteIP         string   `json:"remote_ip"`
 	UserAgent        string   `json:"user_agent"`
 	RedirectURI      string   `json:"redirect_uri"`
+	MachineID        string   `json:"machine_id"`
+	MachineIDSource  string   `json:"machine_id_source"`
 	RequestedModules []string `json:"requested_modules"`
 	CreatedAt        float64  `json:"created_at"`
 	ExpiresAt        float64  `json:"expires_at"`
@@ -189,15 +202,18 @@ type PendingApproval struct {
 }
 
 type TrustedDevice struct {
-	DeviceKey    string  `json:"device_key"`
-	Label        string  `json:"label"`
-	AuthType     string  `json:"auth_type"`
-	ClientName   string  `json:"client_name"`
-	RemoteIP     string  `json:"remote_ip"`
-	UserAgent    string  `json:"user_agent"`
-	RedirectHost string  `json:"redirect_host"`
-	ApprovedAt   float64 `json:"approved_at"`
-	LastSeenAt   float64 `json:"last_seen_at"`
+	DeviceKey       string   `json:"device_key"`
+	Label           string   `json:"label"`
+	AuthType        string   `json:"auth_type"`
+	ClientName      string   `json:"client_name"`
+	RemoteIP        string   `json:"remote_ip"`
+	UserAgent       string   `json:"user_agent"`
+	RedirectHost    string   `json:"redirect_host"`
+	MachineID       string   `json:"machine_id"`
+	MachineIDSource string   `json:"machine_id_source"`
+	Clients         []string `json:"clients"`
+	ApprovedAt      float64  `json:"approved_at"`
+	LastSeenAt      float64  `json:"last_seen_at"`
 }
 
 type DeviceTrustState struct {
