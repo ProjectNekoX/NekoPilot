@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -265,7 +267,8 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
     data_app = build_data_plane_app(mcp, runtime)
     admin_app = create_admin_app(runtime)
 
-    # Pass log_config=None & log_level=None so dual uvicorn instances never overwrite each other's loggers
+    # Pass log_config=None & log_level=None so dual uvicorn instances never overwrite each other's loggers;
+    # bound graceful shutdown so keep-alive / StreamableHTTP connections never stall controlled restarts.
     data_uv = uvicorn.Server(
         uvicorn.Config(
             app=data_app,
@@ -275,6 +278,7 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
             log_level=None,
             access_log=False,
             use_colors=False,
+            timeout_graceful_shutdown=2,
         )
     )
     admin_uv = uvicorn.Server(
@@ -286,19 +290,43 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
             log_level=None,
             access_log=False,
             use_colors=False,
+            timeout_graceful_shutdown=2,
         )
     )
 
     loop = asyncio.get_running_loop()
+    restart_watchdog: list[threading.Timer] = []
 
     def _schedule_graceful_restart() -> None:
+        def _force_restart_exit() -> None:
+            logger.warning(
+                "Graceful shutdown exceeded timeout during controlled restart; forcing process exit (exit=%d).",
+                RESTART_EXIT_CODE,
+            )
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+            os._exit(RESTART_EXIT_CODE)
+
         def _trigger_exit() -> None:
             logger.info(
                 "Controlled engine restart requested; shutting down servers cleanly (exit=%d)...",
                 RESTART_EXIT_CODE,
             )
+            try:
+                from local_pc_mcp.modules.gui_indicator import hide_gui_control_indicator
+
+                hide_gui_control_indicator()
+            except Exception:
+                pass
             data_uv.should_exit = True
             admin_uv.should_exit = True
+            watchdog = threading.Timer(4.0, _force_restart_exit)
+            watchdog.daemon = True
+            watchdog.start()
+            restart_watchdog.append(watchdog)
 
         # Wait ~350ms so the current MCP HTTP response flushes cleanly to the client before exit
         loop.call_soon_threadsafe(loop.call_later, 0.35, _trigger_exit)
@@ -330,5 +358,9 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
         config.server.admin_port,
     )
 
-    await asyncio.gather(data_uv.serve(), admin_uv.serve())
+    try:
+        await asyncio.gather(data_uv.serve(), admin_uv.serve())
+    finally:
+        for t in restart_watchdog:
+            t.cancel()
     return RESTART_EXIT_CODE if runtime.restart_requested else 0
