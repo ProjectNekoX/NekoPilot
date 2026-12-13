@@ -866,6 +866,18 @@ func (a *App) RemoveTrustedDevice(deviceKey string) (adminclient.DeviceTrustStat
 	return a.admin.RemoveTrustedDevice(ctx, deviceKey)
 }
 
+func (a *App) RenameTrustedDevice(deviceKey, alias string) (adminclient.DeviceTrustState, error) {
+	if a.admin == nil {
+		return adminclient.DeviceTrustState{
+			Pending: []adminclient.PendingApproval{},
+			Trusted: []adminclient.TrustedDevice{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RenameTrustedDevice(ctx, deviceKey, alias)
+}
+
 func (a *App) RotateOAuthPasscode() (string, error) {
 	if a.admin != nil && a.sup != nil && a.sup.State().Running {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -960,9 +972,26 @@ func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
 				ipRecs := make([]tunnelmgr.DiscoveredIPRecord, 0, len(obs.IPRecords))
 				for _, rec := range obs.IPRecords {
 					ipRecs = append(ipRecs, tunnelmgr.DiscoveredIPRecord{
-						IP:        rec.IP,
-						IsLocal:   rec.IsLocal,
-						LocalKind: rec.LocalKind,
+						IP:            rec.IP,
+						IsLocal:       rec.IsLocal,
+						LocalKind:     rec.LocalKind,
+						Subnet:        rec.Subnet,
+						Hits:          rec.Hits,
+						LastSeenAt:    rec.LastSeenAt,
+						Clients:       append([]string(nil), rec.Clients...),
+						Authenticated: rec.Authenticated,
+					})
+				}
+				cliSums := make([]tunnelmgr.DiscoveredClientSummary, 0, len(obs.ClientSummaries))
+				for _, cs := range obs.ClientSummaries {
+					cliSums = append(cliSums, tunnelmgr.DiscoveredClientSummary{
+						ClientID:      cs.ClientID,
+						Label:         cs.Label,
+						Hits:          cs.Hits,
+						UniqueIPs:     cs.UniqueIPs,
+						LastSeenAt:    cs.LastSeenAt,
+						Authenticated: cs.Authenticated,
+						HasLocalIP:    cs.HasLocalIP,
 					})
 				}
 				items = append(items, tunnelmgr.DiscoveredTunnel{
@@ -979,6 +1008,9 @@ func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
 					LastClientIPLocalKind: obs.LastClientIPLocalKind,
 					RecentIPs:             append([]string(nil), obs.RecentIPs...),
 					IPRecords:             ipRecs,
+					ClientSummaries:       cliSums,
+					HasLocalIP:            obs.HasLocalIP,
+					UnauthenticatedHits:   obs.UnauthenticatedHits,
 				})
 			}
 		}

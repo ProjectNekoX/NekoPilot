@@ -73,6 +73,8 @@ modules:
     enabled: false
     default_timeout_sec: 30
     max_output_bytes: 65536
+    block_dangerous_commands: true
+    custom_blocked_patterns: []
     allowed_env_vars:
       - "PATH"
       - "SYSTEMROOT"

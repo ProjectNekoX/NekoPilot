@@ -366,9 +366,11 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
 ) -> None:
     monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
     runtime, data_app, admin_app, _ = _build_stack(tmp_path)
-    _, challenge = _pkce_pair()
+    verifier, challenge = _pkce_pair()
     local_scheme = "http" + "://"
-    machine_code = "MCH-AA11-BB22-CC33"
+    # Legacy MCH- format normalizes cleanly to dev_<12hex>
+    legacy_input = "MCH-AA11-BB22-CC33"
+    canonical_device_id = "dev_aa11bb22cc33"
 
     async with (
         httpx.AsyncClient(
@@ -401,7 +403,7 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
         g_id = r_g.json()["client_id"]
         c_id = r_c.json()["client_id"]
 
-        # 1. Google connects from IP 1 with machine_code -> requires 2FA once
+        # 1. Google connects from IP 1 with legacy_input -> normalized to canonical_device_id
         r1 = await client.post(
             "/oauth/authorize",
             headers={
@@ -416,18 +418,18 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
                 "passcode": "888666",
-                "machine_id": machine_code,
+                "machine_id": legacy_input,
                 "modules": ["filesystem"],
             },
         )
         assert r1.status_code == 200
-        assert machine_code in r1.text
+        assert canonical_device_id in r1.text
 
         st1 = (await admin.get("/admin/devices/state", headers={"X-Admin-Secret": "dt-admin-sec"})).json()
-        assert st1["pending"][0]["machine_id"] == machine_code
+        assert st1["pending"][0]["machine_id"] == canonical_device_id
         apr_id = st1["pending"][0]["approval_id"]
 
-        # Approve machine_code on desktop
+        # Approve on desktop
         r_app = await admin.post(
             "/admin/devices/approve",
             headers={"X-Admin-Secret": "dt-admin-sec"},
@@ -436,10 +438,21 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
         assert r_app.status_code == 200
         trusted = r_app.json()["state"]["trusted"]
         assert len(trusted) == 1
-        assert trusted[0]["machine_id"] == machine_code
+        assert trusted[0]["machine_id"] == canonical_device_id
         assert trusted[0]["clients"] == ["Google"]
+        device_key = trusted[0]["device_key"]
 
-        # 2. ChatGPT connects from the SAME machine_code on a DIFFERENT IP -> auto-trusted (302 directly!)
+        # Rename trusted device alias
+        r_ren = await admin.post(
+            "/admin/devices/rename",
+            headers={"X-Admin-Secret": "dt-admin-sec"},
+            json={"device_key": device_key, "alias": "主力机-Edge"},
+        )
+        assert r_ren.status_code == 200
+        assert r_ren.json()["alias"] == "主力机-Edge"
+        assert r_ren.json()["state"]["trusted"][0]["alias"] == "主力机-Edge"
+
+        # 2. ChatGPT connects from the SAME device_id on a DIFFERENT IP -> auto-trusted (302 directly!)
         r2 = await client.post(
             "/oauth/authorize",
             headers={
@@ -454,23 +467,45 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
                 "passcode": runtime.oauth.approval_passcode,
-                "machine_id": machine_code,
+                "machine_id": canonical_device_id,
                 "modules": ["filesystem"],
             },
         )
         assert r2.status_code == 302
+        qs = parse_qs(urlparse(r2.headers["location"]).query)
+        r_tok = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": qs["code"][0],
+                "client_id": c_id,
+                "redirect_uri": "https://chatgpt.com/connector_platform_oauth_redirect",
+                "code_verifier": verifier,
+            },
+        )
+        assert r_tok.status_code == 200
+
+        # OAuth admin state exposes device identity & alias on active sessions
+        oauth_st = (await admin.get("/admin/oauth/state", headers={"X-Admin-Secret": "dt-admin-sec"})).json()
+        assert len(oauth_st["sessions"]) == 1
+        sess = oauth_st["sessions"][0]
+        assert sess["device_key"] == device_key
+        assert sess["device_id"] == canonical_device_id
+        assert sess["device_alias"] == "主力机-Edge"
+        assert sess["device_label"] == "主力机-Edge"
+
         st2 = (await admin.get("/admin/devices/state", headers={"X-Admin-Secret": "dt-admin-sec"})).json()
         assert len(st2["trusted"]) == 1
-        assert st2["trusted"][0]["machine_id"] == machine_code
+        assert st2["trusted"][0]["machine_id"] == canonical_device_id
         assert set(st2["trusted"][0]["clients"]) == {"Google", "ChatGPT"}
         assert st2["trusted"][0]["remote_ip"] == "198.51.100.99"
 
-        # 3. Bearer Token with same X-Machine-Id header on yet another IP is also immediately trusted
+        # 3. Bearer Token with same X-Device-Id header on yet another IP is also immediately trusted
         r_bearer = await client.get(
             "/protected-check",
             headers={
                 "Authorization": "Bearer lpcmcp_device_trust_tok_999",
-                "X-Machine-Id": machine_code,
+                "X-Device-Id": canonical_device_id,
                 "X-Forwarded-For": "192.0.2.88",
             },
         )

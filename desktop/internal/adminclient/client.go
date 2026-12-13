@@ -14,23 +14,41 @@ import (
 )
 
 type ObservedIPRecord struct {
-	IP        string `json:"ip"`
-	IsLocal   bool   `json:"is_local"`
-	LocalKind string `json:"local_kind"`
+	IP            string   `json:"ip"`
+	IsLocal       bool     `json:"is_local"`
+	LocalKind     string   `json:"local_kind"`
+	Subnet        string   `json:"subnet"`
+	Hits          int      `json:"hits"`
+	LastSeenAt    float64  `json:"last_seen_at"`
+	Clients       []string `json:"clients"`
+	Authenticated bool     `json:"authenticated"`
+}
+
+type ObservedClientSummary struct {
+	ClientID      string  `json:"client_id"`
+	Label         string  `json:"label"`
+	Hits          int     `json:"hits"`
+	UniqueIPs     int     `json:"unique_ips"`
+	LastSeenAt    float64 `json:"last_seen_at"`
+	Authenticated bool    `json:"authenticated"`
+	HasLocalIP    bool    `json:"has_local_ip"`
 }
 
 type ObservedPublicURL struct {
-	URL                   string             `json:"url"`
-	Host                  string             `json:"host"`
-	Source                string             `json:"source"`
-	FirstSeenAt           float64            `json:"first_seen_at"`
-	LastSeenAt            float64            `json:"last_seen_at"`
-	Hits                  int                `json:"hits"`
-	LastClientIP          string             `json:"last_client_ip"`
-	LastClientIPIsLocal   bool               `json:"last_client_ip_is_local"`
-	LastClientIPLocalKind string             `json:"last_client_ip_local_kind"`
-	RecentIPs             []string           `json:"recent_ips"`
-	IPRecords             []ObservedIPRecord `json:"ip_records"`
+	URL                   string                  `json:"url"`
+	Host                  string                  `json:"host"`
+	Source                string                  `json:"source"`
+	FirstSeenAt           float64                 `json:"first_seen_at"`
+	LastSeenAt            float64                 `json:"last_seen_at"`
+	Hits                  int                     `json:"hits"`
+	LastClientIP          string                  `json:"last_client_ip"`
+	LastClientIPIsLocal   bool                    `json:"last_client_ip_is_local"`
+	LastClientIPLocalKind string                  `json:"last_client_ip_local_kind"`
+	RecentIPs             []string                `json:"recent_ips"`
+	IPRecords             []ObservedIPRecord      `json:"ip_records"`
+	ClientSummaries       []ObservedClientSummary `json:"client_summaries"`
+	HasLocalIP            bool                    `json:"has_local_ip"`
+	UnauthenticatedHits   int                     `json:"unauthenticated_hits"`
 }
 
 type HealthSnapshot struct {
@@ -169,6 +187,11 @@ type OAuthSession struct {
 	IssuedAt       float64  `json:"issued_at"`
 	ExpiresAt      float64  `json:"expires_at"`
 	Active         bool     `json:"active"`
+	DeviceKey      string   `json:"device_key"`
+	DeviceID       string   `json:"device_id"`
+	DeviceLabel    string   `json:"device_label"`
+	DeviceAlias    string   `json:"device_alias"`
+	DeviceRemoteIP string   `json:"device_remote_ip"`
 }
 
 type OAuthState struct {
@@ -211,6 +234,7 @@ type TrustedDevice struct {
 	RedirectHost    string   `json:"redirect_host"`
 	MachineID       string   `json:"machine_id"`
 	MachineIDSource string   `json:"machine_id_source"`
+	Alias           string   `json:"alias"`
 	Clients         []string `json:"clients"`
 	ApprovedAt      float64  `json:"approved_at"`
 	LastSeenAt      float64  `json:"last_seen_at"`
@@ -373,6 +397,23 @@ func (c *Client) RemoveTrustedDevice(ctx context.Context, deviceKey string) (Dev
 		State DeviceTrustState `json:"state"`
 	}
 	err := c.doJSON(ctx, http.MethodPost, "/admin/devices/remove", map[string]string{"device_key": deviceKey}, &resp)
+	if resp.State.Pending == nil {
+		resp.State.Pending = []PendingApproval{}
+	}
+	if resp.State.Trusted == nil {
+		resp.State.Trusted = []TrustedDevice{}
+	}
+	return resp.State, err
+}
+
+func (c *Client) RenameTrustedDevice(ctx context.Context, deviceKey, alias string) (DeviceTrustState, error) {
+	var resp struct {
+		State DeviceTrustState `json:"state"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/devices/rename", map[string]string{
+		"device_key": deviceKey,
+		"alias":      alias,
+	}, &resp)
 	if resp.State.Pending == nil {
 		resp.State.Pending = []PendingApproval{}
 	}

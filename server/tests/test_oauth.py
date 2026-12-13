@@ -493,8 +493,18 @@ async def test_middleware_passively_captures_external_public_url_in_health(
         assert obs_b["last_client_ip_is_local"] is True
         assert obs_b["last_client_ip_local_kind"] == "loopback"
         assert obs_b["recent_ips"] == ["127.0.0.1", "203.0.113.55"]
-        assert obs_b["ip_records"][0] == {"ip": "127.0.0.1", "is_local": True, "local_kind": "loopback"}
-        assert obs_b["ip_records"][1] == {"ip": "203.0.113.55", "is_local": False, "local_kind": ""}
+        assert obs_b["has_local_ip"] is True
+        assert obs_b["ip_records"][0]["ip"] == "127.0.0.1"
+        assert obs_b["ip_records"][0]["is_local"] is True
+        assert obs_b["ip_records"][0]["local_kind"] == "loopback"
+        assert obs_b["ip_records"][0]["subnet"] == "127.0.0.1"
+        assert obs_b["ip_records"][1]["ip"] == "203.0.113.55"
+        assert obs_b["ip_records"][1]["is_local"] is False
+        assert obs_b["ip_records"][1]["subnet"] == "203.0.113.*"
+        assert len(obs_b["client_summaries"]) == 1
+        assert obs_b["client_summaries"][0]["label"] == "OAuth 授权页"
+        assert obs_b["client_summaries"][0]["unique_ips"] == 2
+        assert obs_b["client_summaries"][0]["hits"] == 2
 
         # 4. Forwarded header from local reverse proxy is also captured
         r_xf = await client.get(

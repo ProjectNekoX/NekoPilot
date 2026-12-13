@@ -28,26 +28,44 @@ const (
 )
 
 type DiscoveredIPRecord struct {
-	IP        string `json:"ip"`
-	IsLocal   bool   `json:"is_local"`
-	LocalKind string `json:"local_kind"`
+	IP            string   `json:"ip"`
+	IsLocal       bool     `json:"is_local"`
+	LocalKind     string   `json:"local_kind"`
+	Subnet        string   `json:"subnet"`
+	Hits          int      `json:"hits"`
+	LastSeenAt    float64  `json:"last_seen_at"`
+	Clients       []string `json:"clients"`
+	Authenticated bool     `json:"authenticated"`
+}
+
+type DiscoveredClientSummary struct {
+	ClientID      string  `json:"client_id"`
+	Label         string  `json:"label"`
+	Hits          int     `json:"hits"`
+	UniqueIPs     int     `json:"unique_ips"`
+	LastSeenAt    float64 `json:"last_seen_at"`
+	Authenticated bool    `json:"authenticated"`
+	HasLocalIP    bool    `json:"has_local_ip"`
 }
 
 type DiscoveredTunnel struct {
-	Provider              string               `json:"provider"`      // ngrok | cloudflared | frpc | cpolar | observed | builtin
-	Name                  string               `json:"name"`          // human-readable label
-	PublicURL             string               `json:"public_url"`    // public HTTPS root URL (empty when needs_login / unknown)
-	TargetAddr            string               `json:"target_addr"`   // local forwarded address e.g. 127.0.0.1:8765
-	MatchesPort           bool                 `json:"matches_port"`  // true if forwarding to current MCP data port
-	Source                string               `json:"source"`        // ngrok_api | cloudflared_metrics | cloudflared_config | frpc_config | cpolar_process | host_header | forwarded_header | builtin
-	Status                string               `json:"status"`        // ready | needs_login | running_no_url
-	DashboardURL          string               `json:"dashboard_url"` // local management panel URL when available
-	Detail                string               `json:"detail"`
-	LastClientIP          string               `json:"last_client_ip,omitempty"`
-	LastClientIPIsLocal   bool                 `json:"last_client_ip_is_local,omitempty"`
-	LastClientIPLocalKind string               `json:"last_client_ip_local_kind,omitempty"`
-	RecentIPs             []string             `json:"recent_ips,omitempty"`
-	IPRecords             []DiscoveredIPRecord `json:"ip_records,omitempty"`
+	Provider              string                    `json:"provider"`      // ngrok | cloudflared | frpc | cpolar | observed | builtin
+	Name                  string                    `json:"name"`          // human-readable label
+	PublicURL             string                    `json:"public_url"`    // public HTTPS root URL (empty when needs_login / unknown)
+	TargetAddr            string                    `json:"target_addr"`   // local forwarded address e.g. 127.0.0.1:8765
+	MatchesPort           bool                      `json:"matches_port"`  // true if forwarding to current MCP data port
+	Source                string                    `json:"source"`        // ngrok_api | cloudflared_metrics | cloudflared_config | frpc_config | cpolar_process | host_header | forwarded_header | builtin
+	Status                string                    `json:"status"`        // ready | needs_login | running_no_url
+	DashboardURL          string                    `json:"dashboard_url"` // local management panel URL when available
+	Detail                string                    `json:"detail"`
+	LastClientIP          string                    `json:"last_client_ip,omitempty"`
+	LastClientIPIsLocal   bool                      `json:"last_client_ip_is_local,omitempty"`
+	LastClientIPLocalKind string                    `json:"last_client_ip_local_kind,omitempty"`
+	RecentIPs             []string                  `json:"recent_ips,omitempty"`
+	IPRecords             []DiscoveredIPRecord      `json:"ip_records,omitempty"`
+	ClientSummaries       []DiscoveredClientSummary `json:"client_summaries,omitempty"`
+	HasLocalIP            bool                      `json:"has_local_ip,omitempty"`
+	UnauthenticatedHits   int                       `json:"unauthenticated_hits,omitempty"`
 }
 
 type TunnelDiscoveryResult struct {
@@ -146,6 +164,15 @@ func MergeAndSortDiscovered(items []DiscoveredTunnel) []DiscoveredTunnel {
 					if len(it.IPRecords) == 0 && len(prev.IPRecords) > 0 {
 						it.IPRecords = prev.IPRecords
 					}
+					if len(it.ClientSummaries) == 0 && len(prev.ClientSummaries) > 0 {
+						it.ClientSummaries = prev.ClientSummaries
+					}
+					if !it.HasLocalIP && prev.HasLocalIP {
+						it.HasLocalIP = true
+					}
+					if it.UnauthenticatedHits == 0 && prev.UnauthenticatedHits > 0 {
+						it.UnauthenticatedHits = prev.UnauthenticatedHits
+					}
 					out[idx] = it
 				} else {
 					if prev.LastClientIP == "" && it.LastClientIP != "" {
@@ -158,6 +185,15 @@ func MergeAndSortDiscovered(items []DiscoveredTunnel) []DiscoveredTunnel {
 					}
 					if len(prev.IPRecords) == 0 && len(it.IPRecords) > 0 {
 						prev.IPRecords = it.IPRecords
+					}
+					if len(prev.ClientSummaries) == 0 && len(it.ClientSummaries) > 0 {
+						prev.ClientSummaries = it.ClientSummaries
+					}
+					if !prev.HasLocalIP && it.HasLocalIP {
+						prev.HasLocalIP = true
+					}
+					if prev.UnauthenticatedHits == 0 && it.UnauthenticatedHits > 0 {
+						prev.UnauthenticatedHits = it.UnauthenticatedHits
 					}
 					out[idx] = prev
 				}

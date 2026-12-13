@@ -134,18 +134,25 @@ class McpSecurityMiddleware:
             await resp(scope, receive, send)
             return
 
-        # Passively remember external public base URL & requester IP from validated incoming requests
+        # Passively remember external public base URL & requester IP (attributed to caller after auth)
         obs_url, obs_host, obs_source = _extract_observed_external_url(headers, host)
-        if obs_url:
-            obs_peer = scope.get("client")
-            obs_peer_host = str(obs_peer[0]) if obs_peer else ""
-            obs_ip = extract_client_ip(headers, obs_peer_host)
-            self.runtime.record_observed_public_url(
-                obs_url,
-                host=obs_host,
-                source=obs_source,
-                client_ip=obs_ip,
-            )
+        obs_peer = scope.get("client")
+        obs_peer_host = str(obs_peer[0]) if obs_peer else ""
+        obs_ip = extract_client_ip(headers, obs_peer_host)
+        obs_recorded = False
+
+        def _record_obs(caller_id: str, authenticated: bool) -> None:
+            nonlocal obs_recorded
+            if obs_url and not obs_recorded:
+                obs_recorded = True
+                self.runtime.record_observed_public_url(
+                    obs_url,
+                    host=obs_host,
+                    source=obs_source,
+                    client_ip=obs_ip,
+                    client_id=caller_id,
+                    authenticated=authenticated,
+                )
 
         # 2. CORS + Private Network Access (PNA) preflight validation
         cors_headers = self._build_cors_headers(origin, headers, allow_oauth_origin=is_self_authed)
@@ -212,6 +219,7 @@ class McpSecurityMiddleware:
 
         # 4. OAuth 2.1 public endpoints (including /oauth/pending status polling)
         if is_self_authed:
+            _record_obs("oauth-web", True)
             if not path.startswith("/oauth/pending/") and not self.limiter.allow(f"public:{path}"):
                 logger.warning("%s %s -> 429 RATE_LIMITED (public)", method, path)
                 resp = JSONResponse(
@@ -244,7 +252,9 @@ class McpSecurityMiddleware:
                     user_agent=ua,
                     machine_id=presented_mid,
                 )
+                device_key = self.runtime.device_trust.resolve_trusted_key(device_key, machine_id)
                 if not self.runtime.device_trust.is_trusted(device_key):
+                    _record_obs("anonymous", False)
                     pending, _ = self.runtime.device_trust.create_or_get_pending(
                         device_key=device_key,
                         auth_type="bearer",
@@ -300,6 +310,7 @@ class McpSecurityMiddleware:
             principal, auth_reason = self._authenticate_oauth_with_reason(auth_header)
 
         if principal is None:
+            _record_obs("anonymous", False)
             has_auth = bool(auth_header and auth_header.strip())
             auth_scheme = (
                 auth_header.strip().split(" ", 1)[0].lower()[:24] if has_auth and auth_header else ""
@@ -347,6 +358,7 @@ class McpSecurityMiddleware:
             return
 
         # 6. Per-token sliding window rate limit
+        _record_obs(principal.token_id, True)
         if not self.limiter.allow(principal.token_id):
             self.runtime.record_decision(False)
             logger.warning("%s %s -> 429 RATE_LIMITED (client=%s)", method, path, principal.token_id)

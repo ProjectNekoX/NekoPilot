@@ -6,6 +6,7 @@ import {
   EyeOff,
   KeyRound,
   Laptop,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
@@ -13,6 +14,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react'
 import type {
@@ -36,6 +38,7 @@ interface Props {
   onRefresh: () => void
   onReloadDeviceTrust: () => void
   onRemoveTrustedDevice: (deviceKey: string) => Promise<void>
+  onRenameTrustedDevice: (deviceKey: string, alias: string) => Promise<void>
   onNotify: (type: 'ok' | 'err', text: string) => void
   onPanicToggle: () => Promise<void>
 }
@@ -51,6 +54,7 @@ export default function Dashboard({
   onRefresh,
   onReloadDeviceTrust,
   onRemoveTrustedDevice,
+  onRenameTrustedDevice,
   onNotify,
   onPanicToggle,
 }: Props) {
@@ -64,6 +68,9 @@ export default function Dashboard({
   const [snippetTab, setSnippetTab] = useState<'http' | 'sse'>('http')
   const [copiedKey, setCopiedKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [editingDeviceKey, setEditingDeviceKey] = useState('')
+  const [editingAlias, setEditingAlias] = useState('')
+  const [savingAlias, setSavingAlias] = useState(false)
 
   const loadOAuthState = () => {
     if (!backend.isAvailable()) return
@@ -711,37 +718,69 @@ export default function Dashboard({
             <div className="text-[11.5px] font-semibold" style={{ color: 'var(--muted)' }}>
               已授权的 OAuth 会话 ({oauthState!.sessions.length})
             </div>
-            {oauthState!.sessions.map((s) => (
-              <div
-                key={s.token_id}
-                className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="font-bold">{s.client_name}</span>
-                  <span className="mono text-[11px]" style={{ color: 'var(--muted)' }}>
-                    {s.token_id}
-                  </span>
-                  <div className="flex flex-wrap gap-1">
-                    {s.allowed_modules.map((m) => (
-                      <span
-                        key={m}
-                        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        {m}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <button
-                  onClick={() => handleRevokeSession(s.token_id)}
-                  className="neko-btn py-1 px-2 text-[11px]"
-                  style={{ color: 'var(--bad)' }}
+            {oauthState!.sessions.map((s) => {
+              const matchedDev = s.device_key
+                ? deviceTrust.trusted.find((d) => d.device_key === s.device_key)
+                : undefined
+              const devId = s.device_id || matchedDev?.machine_id || ''
+              const devAlias = s.device_alias || matchedDev?.alias || ''
+              const devEnv = s.device_label || matchedDev?.user_agent || matchedDev?.label || ''
+              const devDisplay = devAlias || devEnv
+              return (
+                <div
+                  key={s.token_id}
+                  className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                 >
-                  <Trash2 className="h-3 w-3" /> 撤销授权
-                </button>
-              </div>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-bold">{s.client_name}</span>
+                    <span className="mono text-[11px]" style={{ color: 'var(--muted)' }}>
+                      {s.token_id}
+                    </span>
+                    {(devDisplay || devId) && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                        style={{
+                          background: 'var(--surface-soft)',
+                          color: 'var(--ink)',
+                          border: '1px solid var(--line)',
+                        }}
+                        title={
+                          devId
+                            ? `所属设备：${devDisplay ? `${devDisplay} (${devId})` : devId}`
+                            : `所属设备：${devDisplay}`
+                        }
+                      >
+                        <Laptop className="h-3 w-3 shrink-0" style={{ color: 'var(--accent)' }} />
+                        {devDisplay && <span className="truncate max-w-[140px]">{devDisplay}</span>}
+                        {devId && (
+                          <code className="mono text-[10px]" style={{ color: 'var(--accent)' }}>
+                            {devId}
+                          </code>
+                        )}
+                      </span>
+                    )}
+                    <div className="flex flex-wrap gap-1">
+                      {s.allowed_modules.map((m) => (
+                        <span
+                          key={m}
+                          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleRevokeSession(s.token_id)}
+                    className="neko-btn py-1 px-2 text-[11px]"
+                    style={{ color: 'var(--bad)' }}
+                  >
+                    <Trash2 className="h-3 w-3" /> 撤销授权
+                  </button>
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
@@ -799,7 +838,7 @@ export default function Dashboard({
               const lastSeen = dev.last_seen_at
                 ? new Date(dev.last_seen_at * 1000).toLocaleString('zh-CN', { hour12: false })
                 : '-'
-              const machineCode = dev.machine_id || dev.device_key
+              const deviceId = dev.machine_id || dev.device_key
               const clientList =
                 dev.clients && dev.clients.length > 0
                   ? dev.clients
@@ -807,38 +846,101 @@ export default function Dashboard({
                     ? [dev.client_name]
                     : []
               const sourceLabel =
-                dev.machine_id_source === 'machine_code'
-                  ? '机器码识别'
+                dev.machine_id_source === 'device_id' || dev.machine_id_source === 'machine_code'
+                  ? '设备 ID 识别'
                   : dev.machine_id_source === 'legacy'
                     ? '旧版迁移'
-                    : '派生设备码'
+                    : '派生设备 ID'
+              const isEditing = editingDeviceKey === dev.device_key
+              const submitAlias = async () => {
+                setSavingAlias(true)
+                try {
+                  await onRenameTrustedDevice(dev.device_key, editingAlias)
+                  setEditingDeviceKey('')
+                  loadOAuthState()
+                } finally {
+                  setSavingAlias(false)
+                }
+              }
               return (
                 <div
                   key={dev.device_key}
                   className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <code
-                        className="mono rounded-md px-2 py-0.5 text-[11.5px] font-extrabold select-text"
-                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                        title={`设备机器码 (${sourceLabel})`}
-                      >
-                        {machineCode}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => copyText(`mch_${dev.device_key}`, machineCode, '已复制设备机器码')}
-                        className="p-0.5 opacity-60 hover:opacity-100"
-                        title="复制设备机器码"
-                      >
-                        {copiedKey === `mch_${dev.device_key}` ? (
-                          <Check className="h-3 w-3" style={{ color: 'var(--good)' }} />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                      </button>
-                      <span className="font-bold">{dev.user_agent || dev.label}</span>
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            value={editingAlias}
+                            onChange={(e) => setEditingAlias(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') submitAlias()
+                              if (e.key === 'Escape') setEditingDeviceKey('')
+                            }}
+                            placeholder="输入备注名（如 主力机-Edge）"
+                            maxLength={48}
+                            autoFocus
+                            className="neko-input py-0.5 px-2 text-xs w-44"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingAlias}
+                            onClick={submitAlias}
+                            className="neko-btn neko-btn-primary py-0.5 px-2 text-[11px]"
+                          >
+                            <Check className="h-3 w-3" /> 保存
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingAlias}
+                            onClick={() => setEditingDeviceKey('')}
+                            className="neko-btn neko-btn-soft py-0.5 px-1.5 text-[11px]"
+                            title="取消"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {dev.alias ? (
+                            <span className="font-extrabold">{dev.alias}</span>
+                          ) : null}
+                          <code
+                            className="mono rounded-md px-2 py-0.5 text-[11.5px] font-bold select-text"
+                            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                            title={`设备 ID (${sourceLabel})`}
+                          >
+                            {deviceId}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => copyText(`dev_${dev.device_key}`, deviceId, '已复制设备 ID')}
+                            className="p-0.5 opacity-60 hover:opacity-100"
+                            title="复制设备 ID"
+                          >
+                            {copiedKey === `dev_${dev.device_key}` ? (
+                              <Check className="h-3 w-3" style={{ color: 'var(--good)' }} />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDeviceKey(dev.device_key)
+                              setEditingAlias(dev.alias || '')
+                            }}
+                            className="p-0.5 opacity-60 hover:opacity-100"
+                            title="编辑设备备注名"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                      <span className="font-semibold" style={{ color: dev.alias ? 'var(--muted)' : 'var(--ink)' }}>
+                        {dev.user_agent || dev.label}
+                      </span>
                       <span
                         className="rounded-full px-2 py-0.5 text-[10px] font-bold"
                         style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
@@ -870,7 +972,7 @@ export default function Dashboard({
                       await onRemoveTrustedDevice(dev.device_key)
                       loadOAuthState()
                     }}
-                    className="neko-btn py-1 px-2.5 text-[11px]"
+                    className="neko-btn py-1 px-2.5 text-[11px] shrink-0"
                     style={{ color: 'var(--bad)' }}
                   >
                     <Trash2 className="h-3 w-3" /> 移除信任
@@ -881,7 +983,7 @@ export default function Dashboard({
           </div>
         ) : (
           <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-            暂无已信任设备。信任名单现按设备机器码（MCH-XXXX-XXXX-XXXX）识别：同一设备上的不同应用或网络 IP 变更无需重复确认；移除信任后将同步撤销该机器码关联会话。
+            暂无已信任设备。信任名单现按设备 ID（dev_xxxxxxxxxxxx）识别：同一设备上的不同应用或网络 IP 变更无需重复确认，可点击铅笔图标自定义备注名，上方 OAuth 会话将同步关联显示。
           </div>
         )}
       </div>

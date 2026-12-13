@@ -26,6 +26,123 @@ _SHELL_META_RE = re.compile(r"[;&|`$<>]")
 _ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 
 
+@dataclass(frozen=True)
+class DangerousCommandRule:
+    rule_id: str
+    category: str
+    description: str
+    pattern: re.Pattern[str]
+
+
+_BUILTIN_DANGEROUS_RULES: tuple[DangerousCommandRule, ...] = (
+    DangerousCommandRule(
+        rule_id="disk_format_wipe",
+        category="磁盘格式化与分区破坏",
+        description="禁止格式化磁盘、清空分区或破坏原始块设备",
+        pattern=re.compile(
+            r"(?i)(?:^|[\s;|&(])(?:format(?:\.com)?\s+[a-z]:|format-volume\b|diskpart(?:\.exe)?\b|clear-disk\b|initialize-disk\b|remove-partition\b|cipher(?:\.exe)?\s+/w\b|mkfs(?:\.[a-z0-9]+)?\b|dd\s+[^;&|\n]*\bof=/dev/)",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="recursive_root_delete",
+        category="系统根目录递归强删",
+        description="禁止对磁盘根目录或 Windows/Users 核心系统目录执行递归强删",
+        pattern=re.compile(
+            r"(?i)(?:"
+            r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/(?:\*|\s|$)|['\"]?[a-z]:[/\\](?:windows|program\s+files(?:\s*\(x86\))?|users|system32)?['\"]?(?:\s|$|[/\\]\*?))"
+            r"|\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:/(?:\*|\s|$)|['\"]?[a-z]:[/\\](?:windows|program\s+files(?:\s*\(x86\))?|users|system32)?['\"]?(?:\s|$|[/\\]\*?))"
+            r"|\b(?:rd|rmdir)(?:\.exe)?\s+[^\n;|&]*/s[^\n;|&]*['\"]?(?:[a-z]:[/\\](?:windows|program\s+files(?:\s*\(x86\))?|users)?|%(?:systemroot|windir|systemdrive)%)(?:[/\\]?\s|['\"]|$)"
+            r"|\bdel(?:\.exe)?\s+[^\n;|&]*/[sqf][^\n;|&]*['\"]?(?:[a-z]:[/\\](?:windows|system32)?|%(?:systemroot|windir|systemdrive)%)[/\\]?(?:\*|\s|['\"]|$)"
+            r"|\b(?:remove-item|ri)\b[^\n;|&]*-r(?:ecurse)?[^\n;|&]*['\"]?(?:[a-z]:[/\\](?:windows|program\s+files(?:\s*\(x86\))?|users)?|\$env:(?:systemroot|windir|systemdrive))(?:[/\\]\*?|['\"]?(?:\s|$))"
+            r")",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="system_integrity_tamper",
+        category="系统引导/卷影/核心注册表与凭据保护",
+        description="禁止篡改引导配置、删除卷影副本、删除核心注册表项或导出 SAM/SYSTEM/SECURITY 凭据库",
+        pattern=re.compile(
+            r"(?i)(?:"
+            r"\bbcdedit(?:\.exe)?\b[^\n;|&]*\b(?:delete|set|bootsequence)\b"
+            r"|\bbootrec(?:\.exe)?\b"
+            r"|\bvssadmin(?:\.exe)?\s+delete\s+shadows\b"
+            r"|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b"
+            r"|\bwbadmin(?:\.exe)?\s+delete\b"
+            r"|\breg(?:\.exe)?\s+delete\s+['\"]?(?:hklm|hkey_local_machine|hkcr|hkey_classes_root)\\(?:system|sam|security|software\\microsoft\\windows(?:\\currentversion)?)\b"
+            r"|\breg(?:\.exe)?\s+save\s+['\"]?(?:hklm|hkey_local_machine)\\(?:sam|system|security)\b"
+            r"|\b(?:takeown|icacls)(?:\.exe)?\b[^\n;|&]*[a-z]:\\windows\\system32\b"
+            r")",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="system_power_control",
+        category="系统关机/重启/注销",
+        description="禁止远程执行关机、强制重启或注销主机",
+        pattern=re.compile(
+            r"(?i)(?:^|[\s;|&(])(?:"
+            r"shutdown(?:\.exe)?\s+[^\n;|&]*(?:[/\-][srphl]\b|\bnow\b)"
+            r"|stop-computer\b"
+            r"|restart-computer\b"
+            r"|logoff(?:\.exe)?(?:\s|$)"
+            r")",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="security_tamper",
+        category="账户提权/防火墙与杀毒篡改",
+        description="禁止远程创建管理员账户、关闭 Windows 防火墙或关闭 Defender 实时防护",
+        pattern=re.compile(
+            r"(?i)(?:"
+            r"\bnet(?:\.exe)?\s+user\b[^\n;|&]*/add\b"
+            r"|\bnet(?:\.exe)?\s+localgroup\s+administrators\b[^\n;|&]*/add\b"
+            r"|\bnew-localuser\b"
+            r"|\badd-localgroupmember\b[^\n;|&]*administrators\b"
+            r"|\bset-mppreference\b[^\n;|&]*-disablerealtimemonitoring\s+\$?true\b"
+            r"|\badd-mppreference\b[^\n;|&]*-exclusionpath\b"
+            r"|\bnetsh(?:\.exe)?\s+advfirewall\b[^\n;|&]*\bstate\s+off\b"
+            r"|\bset-netfirewallprofile\b[^\n;|&]*-enabled\s+(?:false|\$false)\b"
+            r")",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="remote_script_exec",
+        category="远程无落地脚本执行与混淆载荷",
+        description="禁止直接管道执行远程脚本 (irm/curl | iex/sh) 或运行 Base64 混淆 PowerShell 命令",
+        pattern=re.compile(
+            r"(?i)(?:"
+            r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl(?:\.exe)?|wget(?:\.exe)?)\b[^\n|]*\|\s*(?:iex|invoke-expression|sh|bash|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b"
+            r"|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*\s-(?:e|en|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,}"
+            r"|\bcertutil(?:\.exe)?\b[^\n;|&]*-urlcache\b"
+            r"|\bbitsadmin(?:\.exe)?\b[^\n;|&]*/transfer\b"
+            r")",
+        ),
+    ),
+    DangerousCommandRule(
+        rule_id="protected_process_kill",
+        category="受保护进程强杀防护",
+        description="禁止通过终端指令终止 NekoPilot 自身或 Windows 核心系统进程",
+        pattern=re.compile(
+            r"(?i)(?:"
+            r"\b(?:taskkill|tskill)(?:\.exe)?\b[^\n;|&]*\b(?:nekopilot(?:\.exe)?|lsass(?:\.exe)?|csrss(?:\.exe)?|wininit(?:\.exe)?|smss(?:\.exe)?|winlogon(?:\.exe)?|services(?:\.exe)?)\b"
+            r"|\b(?:stop-process|spps|kill)\b[^\n;|&]*\b(?:nekopilot|lsass|csrss|wininit|smss|winlogon|services)\b"
+            r")",
+        ),
+    ),
+)
+
+
+def list_builtin_dangerous_rules() -> list[dict[str, str]]:
+    """Return metadata for built-in high-risk command interception rules."""
+    return [
+        {
+            "rule_id": r.rule_id,
+            "category": r.category,
+            "description": r.description,
+        }
+        for r in _BUILTIN_DANGEROUS_RULES
+    ]
+
+
 @dataclass
 class CommandResult:
     command_id: str
@@ -300,6 +417,92 @@ class CmdGuard:
             duration_ms=duration_ms,
         )
 
+    def check_dangerous_command(self, command_text: str) -> None:
+        """Block high-risk / destructive commands (enabled by default even in Turbo Mode).
+
+        Applies anti-obfuscation preprocessing (PowerShell backticks, CMD carets, Base64
+        payload decoding) and dynamic NekoPilot PID-tree kill protection.
+        """
+        if not self._term_cfg.block_dangerous_commands:
+            return
+        text = (command_text or "").strip()
+        if not text:
+            return
+
+        # Build candidate texts: original + de-obfuscated (strip PS ` and CMD ^ escapes + redundant quotes)
+        deobf = re.sub(r"[`^]", "", text)
+        deobf = re.sub(r'(["\'])(?=[A-Za-z0-9_./\\-])|(?<=[A-Za-z0-9_./\\-])(["\'])', "", deobf)
+        candidates: list[str] = [text]
+        if deobf != text:
+            candidates.append(deobf)
+
+        # Try decoding PowerShell -EncodedCommand / FromBase64String payloads so obfuscated commands are inspected
+        import base64
+
+        for b64_match in re.finditer(
+            r"(?i)(?:-(?:e|en|enc|encodedcommand)\s+|frombase64string\(\s*['\"])([A-Za-z0-9+/=]{16,})",
+            deobf,
+        ):
+            raw_b64 = b64_match.group(1)
+            padded = raw_b64 + "=" * ((4 - len(raw_b64) % 4) % 4)
+            try:
+                decoded_bytes = base64.b64decode(padded, validate=False)
+                for enc in ("utf-16-le", "utf-8"):
+                    try:
+                        decoded_str = decoded_bytes.decode(enc)
+                        if decoded_str and any(ch.isalpha() for ch in decoded_str):
+                            candidates.append(decoded_str)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        for cand in candidates:
+            for rule in _BUILTIN_DANGEROUS_RULES:
+                if rule.pattern.search(cand):
+                    raise SandboxViolationError(
+                        "DANGEROUS_COMMAND_BLOCKED",
+                        f"已拦截高危指令 [{rule.category} / {rule.rule_id}]：{rule.description}。"
+                        "如需放行，请先在桌面端「沙箱策略 → 终端命令」确认风险后关闭高危指令拦截。",
+                    )
+
+        # Dynamic protection: block taskkill / Stop-Process targeting NekoPilot's own PID tree
+        if re.search(r"(?i)\b(?:taskkill|tskill|stop-process|spps|kill)\b", deobf):
+            try:
+                from local_pc_mcp.modules.system import _collect_protected_nekopilot_pids
+
+                protected_pids = _collect_protected_nekopilot_pids()
+            except Exception:
+                protected_pids = {os.getpid()}
+            for pid_match in re.finditer(r"(?i)(?:/pid|-id|-pid)\s+(\d+)", deobf):
+                target_pid = int(pid_match.group(1))
+                if target_pid in protected_pids:
+                    raise SandboxViolationError(
+                        "DANGEROUS_COMMAND_BLOCKED",
+                        f"已拦截高危指令 [受保护进程强杀防护 / protected_process_kill]："
+                        f"禁止通过终端终止 NekoPilot 自身进程树 (PID={target_pid})。",
+                    )
+
+        for idx, raw_pat in enumerate(self._term_cfg.custom_blocked_patterns or []):
+            pat_str = str(raw_pat or "").strip()
+            if not pat_str:
+                continue
+            matched = False
+            for cand in candidates:
+                try:
+                    if re.search(pat_str, cand, flags=re.IGNORECASE):
+                        matched = True
+                        break
+                except re.error:
+                    if pat_str.lower() in cand.lower():
+                        matched = True
+                        break
+            if matched:
+                raise SandboxViolationError(
+                    "DANGEROUS_COMMAND_BLOCKED",
+                    f"已拦截自定义高危规则 (#{idx + 1}: {pat_str}) 匹配的终端指令。",
+                )
+
     def execute_turbo_shell(
         self,
         command: str,
@@ -319,6 +522,8 @@ class CmdGuard:
             raise SandboxViolationError("SERVER_LOCKED", "Server is in panic lockdown mode.")
         if not command or not command.strip():
             raise ValueError("command must be non-empty.")
+
+        self.check_dangerous_command(command)
 
         resolved_cwd: Path
         if cwd.strip():
@@ -379,6 +584,7 @@ class CmdGuard:
 
         env = self.build_scrubbed_env()
         display_cmd = " ".join([rule.executable, *(shlex.quote(a) for a in clean_args)])
+        self.check_dangerous_command(display_cmd)
         return self._run_streaming_process(
             argv=[exe_path, *clean_args],
             cwd=resolved_cwd,

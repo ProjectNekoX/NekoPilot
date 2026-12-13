@@ -86,6 +86,7 @@ interface WailsAppBinding {
   ApproveDevice(approvalID: string): Promise<DeviceTrustState>
   DenyDevice(approvalID: string): Promise<DeviceTrustState>
   RemoveTrustedDevice(deviceKey: string): Promise<DeviceTrustState>
+  RenameTrustedDevice(deviceKey: string, alias: string): Promise<DeviceTrustState>
   StartTunnel(): Promise<void>
   StopTunnel(): Promise<void>
   GetTunnelStatus(): Promise<TunnelStatus>
@@ -181,6 +182,8 @@ export const backend = {
   approveDevice: (approvalID: string) => getApp().ApproveDevice(approvalID),
   denyDevice: (approvalID: string) => getApp().DenyDevice(approvalID),
   removeTrustedDevice: (deviceKey: string) => getApp().RemoveTrustedDevice(deviceKey),
+  renameTrustedDevice: (deviceKey: string, alias: string) =>
+    getApp().RenameTrustedDevice(deviceKey, alias),
   startTunnel: () => getApp().StartTunnel(),
   stopTunnel: () => getApp().StopTunnel(),
   getTunnelStatus: () => getApp().GetTunnelStatus(),

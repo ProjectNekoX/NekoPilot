@@ -286,6 +286,16 @@ export default function App() {
     }
   }
 
+  const handleRenameTrustedDevice = async (deviceKey: string, alias: string) => {
+    try {
+      const next = await backend.renameTrustedDevice(deviceKey, alias)
+      setDeviceTrust(next)
+      notify('ok', alias.trim() ? `已将设备备注更新为「${alias.trim()}」` : '已清除设备备注名')
+    } catch (e) {
+      notify('err', String(e))
+    }
+  }
+
   const isLocked = Boolean(health?.locked_down)
   const isTurbo = Boolean(health?.turbo_mode ?? config?.server?.turbo_mode)
   const isAdmin = Boolean(desktopIsAdmin || health?.is_admin)
@@ -527,6 +537,7 @@ export default function App() {
               onRefresh={refreshAll}
               onReloadDeviceTrust={loadDeviceTrust}
               onRemoveTrustedDevice={handleRemoveTrustedDevice}
+              onRenameTrustedDevice={handleRenameTrustedDevice}
               onNotify={notify}
               onPanicToggle={handlePanicToggle}
             />
@@ -656,7 +667,7 @@ export default function App() {
 
                   <div className="neko-subbox space-y-2 p-3.5 text-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--muted)' }}>设备机器码</span>
+                      <span style={{ color: 'var(--muted)' }}>设备 ID</span>
                       <code
                         className="mono rounded-md px-2 py-0.5 font-extrabold select-text"
                         style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}

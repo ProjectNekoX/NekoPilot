@@ -83,6 +83,37 @@ def classify_local_ip(ip_str: str) -> tuple[bool, str]:
     return False, ""
 
 
+def classify_ip_subnet(ip_str: str) -> str:
+    """Group an IP address into a compact /24 (IPv4) or /48 (IPv6) subnet label."""
+    cleaned = (ip_str or "").strip().split("%", 1)[0]
+    if not cleaned:
+        return ""
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return cleaned
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped  # type: ignore[assignment]
+    if ip_obj.is_loopback:
+        return str(ip_obj)
+    if ip_obj.version == 4:
+        parts = str(ip_obj).split(".")
+        return f"{parts[0]}.{parts[1]}.{parts[2]}.*"
+    net = ipaddress.ip_network(f"{ip_obj}/48", strict=False)
+    return str(net)
+
+
+def _format_caller_label(client_id: str) -> str:
+    cid = (client_id or "").strip()
+    if not cid or cid == "anonymous":
+        return "未认证"
+    if cid == "oauth-web":
+        return "OAuth 授权页"
+    if cid.startswith("oauth:"):
+        return cid[6:] or "OAuth"
+    return cid
+
+
 def is_process_elevated() -> bool:
     """Return True if the current process holds administrator/root privileges."""
     if os.name == "nt":
@@ -338,6 +369,8 @@ class RuntimeState:
         host: str = "",
         source: str = "request_header",
         client_ip: str = "",
+        client_id: str = "",
+        authenticated: bool = False,
     ) -> None:
         cleaned = base_url.strip().rstrip("/")
         if not cleaned or not (cleaned.startswith("https://") or cleaned.startswith("http://")):
@@ -349,47 +382,29 @@ class RuntimeState:
         if ip_clean.lower() in ("", "unknown"):
             ip_clean = ""
         ip_is_local, ip_local_kind = classify_local_ip(ip_clean) if ip_clean else (False, "")
-        ip_entry = (
-            {"ip": ip_clean, "is_local": ip_is_local, "local_kind": ip_local_kind}
-            if ip_clean
-            else None
-        )
+        subnet = classify_ip_subnet(ip_clean) if ip_clean else ""
+        caller_key = (client_id or "").strip() or "anonymous"
+        caller_label = _format_caller_label(caller_key)
+        is_unauth = (not authenticated) and caller_key == "anonymous"
         now = time.time()
+
         with self._lock:
             existing = self._observed_public_urls.get(cleaned)
-            if existing is not None:
-                existing["last_seen_at"] = now
-                existing["hits"] = int(existing.get("hits", 0)) + 1
-                if source == "host_header":
-                    existing["source"] = source
-                if ip_clean and ip_entry is not None:
-                    existing["last_client_ip"] = ip_clean
-                    existing["last_client_ip_is_local"] = ip_is_local
-                    existing["last_client_ip_local_kind"] = ip_local_kind
-                    recent_ips = [x for x in list(existing.get("recent_ips") or []) if x != ip_clean]
-                    recent_ips.insert(0, ip_clean)
-                    existing["recent_ips"] = recent_ips[:10]
-                    ip_records = [
-                        r
-                        for r in list(existing.get("ip_records") or [])
-                        if isinstance(r, dict) and r.get("ip") != ip_clean
-                    ]
-                    ip_records.insert(0, ip_entry)
-                    existing["ip_records"] = ip_records[:10]
-            else:
-                self._observed_public_urls[cleaned] = {
+            if existing is None:
+                existing = {
                     "url": cleaned,
                     "host": host_clean,
                     "source": source,
                     "first_seen_at": now,
                     "last_seen_at": now,
-                    "hits": 1,
-                    "last_client_ip": ip_clean,
-                    "last_client_ip_is_local": ip_is_local,
-                    "last_client_ip_local_kind": ip_local_kind,
-                    "recent_ips": [ip_clean] if ip_clean else [],
-                    "ip_records": [ip_entry] if ip_entry is not None else [],
+                    "hits": 0,
+                    "last_client_ip": "",
+                    "last_client_ip_is_local": False,
+                    "last_client_ip_local_kind": "",
+                    "_ip_map": {},
+                    "_client_map": {},
                 }
+                self._observed_public_urls[cleaned] = existing
                 if len(self._observed_public_urls) > 16:
                     oldest_key = min(
                         self._observed_public_urls,
@@ -397,11 +412,125 @@ class RuntimeState:
                     )
                     self._observed_public_urls.pop(oldest_key, None)
 
+            existing["last_seen_at"] = now
+            existing["hits"] = int(existing.get("hits", 0)) + 1
+            if source == "host_header":
+                existing["source"] = source
+
+            ip_map: dict[str, dict[str, Any]] = existing.setdefault("_ip_map", {})
+            if ip_clean:
+                existing["last_client_ip"] = ip_clean
+                existing["last_client_ip_is_local"] = ip_is_local
+                existing["last_client_ip_local_kind"] = ip_local_kind
+                rec = ip_map.get(ip_clean)
+                if rec is None:
+                    rec = {
+                        "ip": ip_clean,
+                        "is_local": ip_is_local,
+                        "local_kind": ip_local_kind,
+                        "subnet": subnet,
+                        "hits": 0,
+                        "last_seen_at": now,
+                        "clients": [],
+                        "authenticated": False,
+                    }
+                    ip_map[ip_clean] = rec
+                rec["hits"] = int(rec.get("hits", 0)) + 1
+                rec["last_seen_at"] = now
+                if authenticated:
+                    rec["authenticated"] = True
+                if caller_label not in rec["clients"]:
+                    rec["clients"].append(caller_label)
+                if len(ip_map) > 40:
+                    oldest_ip = min(
+                        ip_map,
+                        key=lambda k: float(ip_map[k].get("last_seen_at", 0.0)),
+                    )
+                    ip_map.pop(oldest_ip, None)
+
+            client_map: dict[str, dict[str, Any]] = existing.setdefault("_client_map", {})
+            c_rec = client_map.get(caller_key)
+            if c_rec is None:
+                c_rec = {
+                    "client_id": caller_key,
+                    "label": caller_label,
+                    "hits": 0,
+                    "ips": set(),
+                    "last_seen_at": now,
+                    "authenticated": not is_unauth,
+                    "has_local_ip": False,
+                }
+                client_map[caller_key] = c_rec
+            c_rec["hits"] = int(c_rec.get("hits", 0)) + 1
+            c_rec["last_seen_at"] = now
+            if not is_unauth:
+                c_rec["authenticated"] = True
+            if ip_clean:
+                c_rec["ips"].add(ip_clean)
+                if ip_is_local:
+                    c_rec["has_local_ip"] = True
+
     def list_observed_public_urls(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         with self._lock:
-            items = [dict(v) for v in self._observed_public_urls.values()]
-        items.sort(key=lambda x: float(x.get("last_seen_at", 0.0)), reverse=True)
-        return items
+            for v in self._observed_public_urls.values():
+                ip_map: dict[str, dict[str, Any]] = v.get("_ip_map") or {}
+                ip_records = sorted(
+                    (
+                        {
+                            "ip": r["ip"],
+                            "is_local": bool(r["is_local"]),
+                            "local_kind": str(r.get("local_kind") or ""),
+                            "subnet": str(r.get("subnet") or ""),
+                            "hits": int(r.get("hits", 1)),
+                            "last_seen_at": float(r.get("last_seen_at", 0.0)),
+                            "clients": list(r.get("clients") or []),
+                            "authenticated": bool(r.get("authenticated", False)),
+                        }
+                        for r in ip_map.values()
+                    ),
+                    key=lambda x: x["last_seen_at"],
+                    reverse=True,
+                )
+                client_map: dict[str, dict[str, Any]] = v.get("_client_map") or {}
+                client_summaries = sorted(
+                    (
+                        {
+                            "client_id": c["client_id"],
+                            "label": c["label"],
+                            "hits": int(c.get("hits", 0)),
+                            "unique_ips": len(c.get("ips") or ()),
+                            "last_seen_at": float(c.get("last_seen_at", 0.0)),
+                            "authenticated": bool(c.get("authenticated", False)),
+                            "has_local_ip": bool(c.get("has_local_ip", False)),
+                        }
+                        for c in client_map.values()
+                    ),
+                    key=lambda x: (not x["authenticated"], -x["hits"], -x["last_seen_at"]),
+                )
+                unauth_hits = sum(
+                    int(c["hits"]) for c in client_summaries if not c["authenticated"]
+                )
+                out.append(
+                    {
+                        "url": v["url"],
+                        "host": v["host"],
+                        "source": v["source"],
+                        "first_seen_at": v["first_seen_at"],
+                        "last_seen_at": v["last_seen_at"],
+                        "hits": int(v["hits"]),
+                        "last_client_ip": v.get("last_client_ip", ""),
+                        "last_client_ip_is_local": bool(v.get("last_client_ip_is_local", False)),
+                        "last_client_ip_local_kind": v.get("last_client_ip_local_kind", ""),
+                        "recent_ips": [r["ip"] for r in ip_records[:10]],
+                        "ip_records": ip_records,
+                        "client_summaries": client_summaries,
+                        "has_local_ip": any(r["is_local"] for r in ip_records),
+                        "unauthenticated_hits": unauth_hits,
+                    }
+                )
+        out.sort(key=lambda x: float(x.get("last_seen_at", 0.0)), reverse=True)
+        return out
 
     def effective_allowed_hosts(self) -> set[str]:
         hosts = self.config.effective_allowed_hosts()

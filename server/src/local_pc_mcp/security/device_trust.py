@@ -1,4 +1,4 @@
-"""Device Trust & Local Desktop 2FA Approval Manager for NekoPilot (Machine-Code Based)."""
+"""Device Trust & Local Desktop 2FA Approval Manager for NekoPilot (Device-ID Based)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,9 @@ from urllib.parse import urlparse
 
 from local_pc_mcp.config import AppConfig
 
-_SAFE_MACHINE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{5,63}$")
+_SAFE_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{5,63}$")
+_LEGACY_MCH_RE = re.compile(r"^MCH-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})$")
+_DEV_HEX_RE = re.compile(r"^dev_([0-9A-Fa-f]{8,24})$")
 
 
 def extract_client_ip(headers: dict[str, str], peer_host: str = "") -> str:
@@ -65,24 +67,33 @@ def summarize_user_agent(ua: str) -> str:
 
 
 def normalize_machine_id(raw: str | None) -> str:
-    """Validate and normalize a presented device machine code (e.g. MCH-XXXX-XXXX-XXXX)."""
+    """Validate and normalize a presented device ID into canonical `dev_<12hex>` style when applicable.
+
+    Backward-compatibly maps legacy `MCH-XXXX-XXXX-XXXX` codes to `dev_xxxxxxxxxxxx`.
+    """
     if not raw:
         return ""
     cleaned = str(raw).strip()
-    if not _SAFE_MACHINE_ID_RE.match(cleaned):
+    if not _SAFE_DEVICE_ID_RE.match(cleaned):
         return ""
-    return cleaned.upper() if cleaned.upper().startswith("MCH-") else cleaned
+    m_legacy = _LEGACY_MCH_RE.match(cleaned)
+    if m_legacy:
+        return f"dev_{(m_legacy.group(1) + m_legacy.group(2) + m_legacy.group(3)).lower()}"
+    m_dev = _DEV_HEX_RE.match(cleaned)
+    if m_dev:
+        return f"dev_{m_dev.group(1).lower()}"
+    return cleaned
 
 
 def format_machine_code_from_seed(seed: str) -> str:
-    """Deterministically format a readable 12-hex device machine code: MCH-XXXX-XXXX-XXXX."""
-    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12].upper()
-    return f"MCH-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
+    """Deterministically format a readable 12-hex device ID matching `tok_xxxxxxxxxxxx`: `dev_xxxxxxxxxxxx`."""
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12].lower()
+    return f"dev_{digest}"
 
 
 def extract_machine_id_from_headers(headers: dict[str, str]) -> str:
-    """Read an explicit device machine code from X-Machine-Id / X-Device-Id / X-Client-Machine-Id headers."""
-    for h in ("x-machine-id", "x-device-id", "x-client-machine-id"):
+    """Read an explicit device ID from X-Device-Id / X-Machine-Id / X-Client-Machine-Id headers."""
+    for h in ("x-device-id", "x-machine-id", "x-client-machine-id"):
         cand = normalize_machine_id(headers.get(h, ""))
         if cand:
             return cand
@@ -90,7 +101,7 @@ def extract_machine_id_from_headers(headers: dict[str, str]) -> str:
 
 
 def compute_machine_device_key(machine_id: str) -> str:
-    """Compute the canonical Device Trust key derived strictly from the device machine code."""
+    """Compute the canonical Device Trust key derived strictly from the normalized device ID."""
     norm = normalize_machine_id(machine_id)
     if not norm:
         raise ValueError("machine_id must be a valid non-empty device identifier")
@@ -105,17 +116,15 @@ def resolve_oauth_device_identity(
     user_agent: str,
     machine_id: str = "",
 ) -> tuple[str, str, str]:
-    """Resolve (device_key, machine_id, machine_id_source) for OAuth device trust.
+    """Resolve (device_key, device_id, source) for OAuth device trust.
 
-    When a browser/client provides a persistent machine code (via cookie, localStorage fingerprint,
-    or X-Machine-Id header), recognition is bound strictly to that machine code so all apps
-    (Google, ChatGPT, etc.) on the same physical device share a single trusted machine entry,
-    even across IP changes. When absent (e.g. non-browser script), falls back to a deterministic
-    machine code derived from client environment metadata.
+    When a browser/client provides a persistent device ID (via cookie, localStorage fingerprint,
+    or X-Device-Id/X-Machine-Id header), recognition is bound strictly to that device ID so all apps
+    (Google, ChatGPT, etc.) on the same device share a single trusted entry even across IP changes.
     """
     norm = normalize_machine_id(machine_id)
     if norm:
-        return compute_machine_device_key(norm), norm, "machine_code"
+        return compute_machine_device_key(norm), norm, "device_id"
 
     ua_short = summarize_user_agent(user_agent)
     host = urlparse(redirect_uri).netloc.lower()
@@ -131,10 +140,10 @@ def resolve_bearer_device_identity(
     user_agent: str,
     machine_id: str = "",
 ) -> tuple[str, str, str]:
-    """Resolve (device_key, machine_id, machine_id_source) for Bearer Token device trust."""
+    """Resolve (device_key, device_id, source) for Bearer Token device trust."""
     norm = normalize_machine_id(machine_id)
     if norm:
-        return compute_machine_device_key(norm), norm, "machine_code"
+        return compute_machine_device_key(norm), norm, "device_id"
 
     ua_short = summarize_user_agent(user_agent)
     fallback_seed = f"bearer-fallback|{token_id.strip().lower()}|{remote_ip.strip().lower()}|{ua_short.lower()}"
@@ -175,8 +184,9 @@ class TrustedDevice:
     remote_ip: str
     user_agent: str
     redirect_host: str = ""
-    machine_id: str = ""
-    machine_id_source: str = ""  # "machine_code" | "derived_ua" | "derived_ip_ua" | "legacy"
+    machine_id: str = ""  # Canonical device ID e.g. dev_d12440880370
+    machine_id_source: str = ""  # "device_id" | "derived_ua" | "derived_ip_ua" | "legacy"
+    alias: str = ""  # Optional user-defined nickname (e.g. "主力机-Edge")
     clients: list[str] = field(default_factory=list)
     approved_at: float = field(default_factory=time.time)
     last_seen_at: float = field(default_factory=time.time)
@@ -222,7 +232,7 @@ class PendingApproval:
 
 
 class DeviceTrustManager:
-    """Manages trusted devices (keyed by device machine code) and pending local 2FA approval requests."""
+    """Manages trusted devices (keyed by device ID) and pending local 2FA approval requests."""
 
     def __init__(self, config: AppConfig) -> None:
         self._cfg = config.auth.device_trust
@@ -247,6 +257,7 @@ class DeviceTrustManager:
         try:
             raw = json.loads(self._store_path.read_text(encoding="utf-8"))
             valid_fields = set(TrustedDevice.__dataclass_fields__.keys())
+            migrated = False
             for item in raw.get("trusted_devices", []):
                 if not isinstance(item, dict):
                     continue
@@ -256,9 +267,20 @@ class DeviceTrustManager:
                     dev.machine_id = format_machine_code_from_seed(f"legacy|{dev.device_key}")
                     if not dev.machine_id_source:
                         dev.machine_id_source = "legacy"
+                    migrated = True
+                else:
+                    norm_mid = normalize_machine_id(dev.machine_id)
+                    if norm_mid and norm_mid != dev.machine_id:
+                        dev.machine_id = norm_mid
+                        migrated = True
+                if dev.machine_id_source == "machine_code":
+                    dev.machine_id_source = "device_id"
+                    migrated = True
                 if not dev.clients and dev.client_name:
                     dev.clients = [dev.client_name]
                 self._trusted[dev.device_key] = dev
+            if migrated:
+                self._persist_store()
         except Exception:
             pass
 
@@ -285,6 +307,28 @@ class DeviceTrustManager:
             elif req.status != "pending" and (now - req.created_at) > 900:
                 self._pending_by_id.pop(req.approval_id, None)
 
+    def resolve_trusted_key(self, device_key: str, machine_id: str = "") -> str:
+        """Resolve an incoming (device_key, machine_id) to an existing stored trusted device_key if matched.
+
+        Ensures seamless migration when legacy `MCH-XXXX-XXXX-XXXX` records are normalized to `dev_xxxxxxxxxxxx`
+        without invalidating previously approved devices or existing OAuth tokens.
+        """
+        norm_mid = normalize_machine_id(machine_id)
+        with self._lock:
+            if device_key and device_key in self._trusted:
+                return device_key
+            if norm_mid:
+                for k, dev in self._trusted.items():
+                    if dev.machine_id and dev.machine_id.lower() == norm_mid.lower():
+                        return k
+        return device_key
+
+    def get_device(self, device_key: str) -> TrustedDevice | None:
+        if not device_key:
+            return None
+        with self._lock:
+            return self._trusted.get(device_key)
+
     def is_trusted(self, device_key: str) -> bool:
         if not self.enabled:
             return True
@@ -305,7 +349,7 @@ class DeviceTrustManager:
         client_name: str = "",
         redirect_host: str = "",
     ) -> None:
-        """Update last_seen_at, latest IP, and associated client list for an already-trusted machine."""
+        """Update last_seen_at, latest IP, and associated client list for an already-trusted device."""
         if not device_key:
             return
         changed = False
@@ -328,6 +372,18 @@ class DeviceTrustManager:
                 changed = True
             if changed:
                 self._persist_store()
+
+    def rename_trusted_device(self, device_key: str, alias: str) -> TrustedDevice | None:
+        """Set or clear a user-defined display nickname for a trusted device."""
+        cleaned = re.sub(r"[\r\n\t]+", " ", str(alias or "")).strip()[:48]
+        with self._lock:
+            dev = self._trusted.get(device_key)
+            if dev is None:
+                return None
+            dev.alias = cleaned
+            self._persist_store()
+        self._broadcast({"action": "renamed_trusted", "device_key": device_key, "alias": cleaned})
+        return dev
 
     def create_or_get_pending(
         self,
@@ -375,7 +431,7 @@ class DeviceTrustManager:
                 user_agent=ua_short,
                 redirect_uri=redirect_uri,
                 machine_id=norm_mid,
-                machine_id_source=machine_id_source or "machine_code",
+                machine_id_source=machine_id_source or "device_id",
                 requested_modules=list(requested_modules or []),
                 created_at=now,
                 expires_at=now + self._cfg.approval_timeout_sec,
@@ -424,6 +480,7 @@ class DeviceTrustManager:
                 redirect_host=redirect_host,
                 machine_id=req.machine_id,
                 machine_id_source=req.machine_id_source,
+                alias=existing.alias if existing else "",
                 clients=clients,
                 approved_at=existing.approved_at if existing else time.time(),
                 last_seen_at=time.time(),

@@ -167,6 +167,8 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
             },
             "terminal": {
                 "enabled": cfg.modules.terminal.enabled,
+                "block_dangerous_commands": cfg.modules.terminal.block_dangerous_commands,
+                "custom_blocked_patterns_count": len(cfg.modules.terminal.custom_blocked_patterns),
                 "allowed_command_ids": list(cfg.modules.terminal.commands.keys()),
             },
             "gui": {

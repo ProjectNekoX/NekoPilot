@@ -81,7 +81,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
     async def oauth_state(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
-        return JSONResponse(runtime.oauth.snapshot_admin_state())
+        return JSONResponse(runtime.oauth.snapshot_admin_state(device_trust=runtime.device_trust))
 
     async def oauth_rotate_passcode(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
@@ -97,7 +97,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             duration_ms=0.0,
             message="Rotated OAuth 6-digit approval passcode from desktop console.",
         )
-        return JSONResponse(runtime.oauth.snapshot_admin_state())
+        return JSONResponse(runtime.oauth.snapshot_admin_state(device_trust=runtime.device_trust))
 
     async def oauth_revoke(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
@@ -273,6 +273,42 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                 "removed": removed,
                 "device_key": device_key,
                 "revoked_tokens": revoked_tokens,
+                "state": runtime.device_trust.snapshot_admin_state(),
+            }
+        )
+
+    async def devices_rename(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        device_key = str(body.get("device_key", "")).strip()
+        if not device_key:
+            return JSONResponse({"error": "MISSING_DEVICE_KEY"}, status_code=400)
+        alias = str(body.get("alias", ""))
+        dev = runtime.device_trust.rename_trusted_device(device_key, alias)
+        if dev is None:
+            return JSONResponse(
+                {"error": "DEVICE_NOT_FOUND", "device_key": device_key},
+                status_code=404,
+            )
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="device_trust",
+            args={"device_key": device_key, "device_id": dev.machine_id, "alias": dev.alias},
+            decision="ALLOW",
+            status="DEVICE_RENAMED",
+            duration_ms=0.0,
+            message=f"Updated alias for device '{dev.machine_id}' to '{dev.alias or '(cleared)'}'.",
+        )
+        return JSONResponse(
+            {
+                "renamed": True,
+                "device_key": device_key,
+                "alias": dev.alias,
                 "state": runtime.device_trust.snapshot_admin_state(),
             }
         )
@@ -518,6 +554,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/devices/approve", devices_approve, methods=["POST"]),
         Route("/admin/devices/deny", devices_deny, methods=["POST"]),
         Route("/admin/devices/remove", devices_remove, methods=["POST"]),
+        Route("/admin/devices/rename", devices_rename, methods=["POST"]),
         Route("/admin/audit/dates", audit_dates, methods=["GET"]),
         Route("/admin/audit/recent", audit_recent, methods=["GET"]),
         Route("/admin/audit/stream", audit_stream, methods=["GET"]),

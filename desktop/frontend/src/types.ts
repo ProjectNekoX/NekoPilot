@@ -44,6 +44,8 @@ export interface TerminalModuleConfig {
   enabled: boolean
   default_timeout_sec: number
   max_output_bytes: number
+  block_dangerous_commands?: boolean
+  custom_blocked_patterns?: string[]
   allowed_env_vars: string[]
   disabled_tools: string[]
   commands: Record<string, CommandRuleConfig>
@@ -119,6 +121,11 @@ export interface OAuthSession {
   issued_at: number
   expires_at: number
   active: boolean
+  device_key?: string
+  device_id?: string
+  device_label?: string
+  device_alias?: string
+  device_remote_ip?: string
 }
 
 export interface OAuthState {
@@ -167,6 +174,7 @@ export interface TrustedDevice {
   redirect_host: string
   machine_id?: string
   machine_id_source?: string
+  alias?: string
   clients?: string[]
   approved_at: number
   last_seen_at: number
@@ -212,6 +220,21 @@ export interface ObservedIPRecord {
   ip: string
   is_local: boolean
   local_kind?: 'loopback' | 'local_interface' | string
+  subnet?: string
+  hits?: number
+  last_seen_at?: number
+  clients?: string[]
+  authenticated?: boolean
+}
+
+export interface ObservedClientSummary {
+  client_id: string
+  label: string
+  hits: number
+  unique_ips: number
+  last_seen_at: number
+  authenticated: boolean
+  has_local_ip: boolean
 }
 
 export interface ObservedPublicURL {
@@ -226,6 +249,9 @@ export interface ObservedPublicURL {
   last_client_ip_local_kind?: 'loopback' | 'local_interface' | string
   recent_ips?: string[]
   ip_records?: ObservedIPRecord[]
+  client_summaries?: ObservedClientSummary[]
+  has_local_ip?: boolean
+  unauthenticated_hits?: number
 }
 
 export interface DiscoveredTunnel {
@@ -243,6 +269,9 @@ export interface DiscoveredTunnel {
   last_client_ip_local_kind?: 'loopback' | 'local_interface' | string
   recent_ips?: string[]
   ip_records?: ObservedIPRecord[]
+  client_summaries?: ObservedClientSummary[]
+  has_local_ip?: boolean
+  unauthenticated_hits?: number
 }
 
 export interface TunnelDiscoveryResult {

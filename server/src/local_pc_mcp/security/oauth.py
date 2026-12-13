@@ -526,7 +526,9 @@ class OAuthManager:
                 self._persist_store()
         return count
 
-    def snapshot_admin_state(self) -> dict[str, Any]:
+    def snapshot_admin_state(
+        self, device_trust: DeviceTrustManager | None = None
+    ) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             self._maybe_auto_rotate_locked(now)
@@ -545,6 +547,18 @@ class OAuthManager:
             for rec in self._tokens_by_id.values():
                 if rec.revoked or rec.refresh_expires_at <= now:
                     continue
+                dev = (
+                    device_trust.get_device(rec.device_key)
+                    if device_trust is not None and rec.device_key
+                    else None
+                )
+                dev_id = dev.machine_id if dev is not None else ""
+                dev_alias = dev.alias if dev is not None else ""
+                dev_label = (
+                    (dev.alias or dev.user_agent or dev.label)
+                    if dev is not None
+                    else ""
+                )
                 sessions.append(
                     {
                         "token_id": rec.token_id,
@@ -554,6 +568,11 @@ class OAuthManager:
                         "issued_at": rec.issued_at,
                         "expires_at": rec.expires_at,
                         "active": rec.expires_at > now,
+                        "device_key": rec.device_key,
+                        "device_id": dev_id,
+                        "device_label": dev_label,
+                        "device_alias": dev_alias,
+                        "device_remote_ip": dev.remote_ip if dev is not None else "",
                     }
                 )
             return {
@@ -826,9 +845,11 @@ def build_oauth_routes(
             user_agent=user_agent,
             machine_id=presented_mid,
         )
+        if device_trust is not None:
+            device_key = device_trust.resolve_trusted_key(device_key, machine_id)
 
         def _attach_machine_cookie(resp: Any) -> Any:
-            if machine_id and machine_id_source == "machine_code":
+            if machine_id and machine_id_source in ("device_id", "machine_code"):
                 resp.set_cookie(
                     key="nekopilot_machine_id",
                     value=machine_id,
@@ -1558,7 +1579,7 @@ def _render_consent_html(
           <span class="client-uri">{esc(redirect_uri)}</span>
         </div>
         <div class="client-row">
-          <span class="client-k">设备机器码</span>
+          <span class="client-k">设备 ID</span>
           <span class="client-uri" id="machineCodeText">{esc(machine_id or "生成中…")}</span>
         </div>
       </div>
@@ -1619,12 +1640,19 @@ def _render_consent_html(
     passInput.type = passInput.type === 'password' ? 'text' : 'password';
   }};
 
-  // Persistent per-device machine code (synced across localStorage + cookie + hardware fingerprint seed)
+  // Persistent per-device ID (dev_<12hex>, synced across localStorage + cookie; migrates legacy MCH-XXXX-XXXX-XXXX)
   (async function ensureMachineCode() {{
     const inputEl = document.getElementById('machineIdInput');
     const textEl = document.getElementById('machineCodeText');
     const storageKey = 'nekopilot_machine_id';
-    let mid = (inputEl && inputEl.value ? inputEl.value.trim() : '') || (localStorage.getItem(storageKey) || '').trim();
+    const normalizeId = (val) => {{
+      const s = (val || '').trim();
+      const m = /^MCH-([0-9a-fA-F]{{4}})-([0-9a-fA-F]{{4}})-([0-9a-fA-F]{{4}})$/.exec(s);
+      if (m) return 'dev_' + (m[1] + m[2] + m[3]).toLowerCase();
+      if (/^dev_[0-9a-fA-F]{{8,24}}$/.test(s)) return s.toLowerCase();
+      return s;
+    }};
+    let mid = normalizeId((inputEl && inputEl.value) || localStorage.getItem(storageKey) || '');
     if (!mid) {{
       let gpu = '';
       try {{
@@ -1648,7 +1676,7 @@ def _render_consent_html(
       try {{
         if (window.crypto && crypto.subtle) {{
           const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
-          hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12).toUpperCase();
+          hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12).toLowerCase();
         }}
       }} catch (e) {{}}
       if (!hex) {{
@@ -1657,9 +1685,9 @@ def _render_consent_html(
           h ^= raw.charCodeAt(i);
           h = Math.imul(h, 16777619);
         }}
-        hex = ((h >>> 0).toString(16).padStart(8, '0') + (Date.now() & 0xffff).toString(16).padStart(4, '0')).toUpperCase();
+        hex = ((h >>> 0).toString(16).padStart(8, '0') + (Date.now() & 0xffff).toString(16).padStart(4, '0')).toLowerCase();
       }}
-      mid = 'MCH-' + hex.slice(0, 4) + '-' + hex.slice(4, 8) + '-' + hex.slice(8, 12);
+      mid = 'dev_' + hex.slice(0, 12);
     }}
     try {{ localStorage.setItem(storageKey, mid); }} catch (e) {{}}
     if (inputEl) inputEl.value = mid;
@@ -1867,7 +1895,7 @@ def _render_pending_approval_html(
 
     <div class="meta">
       <div class="meta-row"><span class="meta-k">请求应用</span><span class="meta-v">{esc(client_name)}</span></div>
-      <div class="meta-row"><span class="meta-k">设备机器码</span><span class="meta-v mono">{esc(machine_id or "-")}</span></div>
+      <div class="meta-row"><span class="meta-k">设备 ID</span><span class="meta-v mono">{esc(machine_id or "-")}</span></div>
       <div class="meta-row"><span class="meta-k">设备环境</span><span class="meta-v">{esc(device_label)}</span></div>
       <div class="meta-row"><span class="meta-k">来源 IP</span><span class="meta-v mono">{esc(remote_ip)}</span></div>
       <div class="meta-row"><span class="meta-k">确认单号</span><span class="meta-v mono">{esc(approval_id)}</span></div>

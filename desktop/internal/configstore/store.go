@@ -89,12 +89,14 @@ type CommandRuleConfig struct {
 }
 
 type TerminalModuleConfig struct {
-	Enabled           bool                         `yaml:"enabled" json:"enabled"`
-	DefaultTimeoutSec int                          `yaml:"default_timeout_sec" json:"default_timeout_sec"`
-	MaxOutputBytes    int                          `yaml:"max_output_bytes" json:"max_output_bytes"`
-	AllowedEnvVars    []string                     `yaml:"allowed_env_vars" json:"allowed_env_vars"`
-	DisabledTools     []string                     `yaml:"disabled_tools" json:"disabled_tools"`
-	Commands          map[string]CommandRuleConfig `yaml:"commands" json:"commands"`
+	Enabled                bool                         `yaml:"enabled" json:"enabled"`
+	DefaultTimeoutSec      int                          `yaml:"default_timeout_sec" json:"default_timeout_sec"`
+	MaxOutputBytes         int                          `yaml:"max_output_bytes" json:"max_output_bytes"`
+	BlockDangerousCommands *bool                        `yaml:"block_dangerous_commands,omitempty" json:"block_dangerous_commands"`
+	CustomBlockedPatterns  []string                     `yaml:"custom_blocked_patterns,omitempty" json:"custom_blocked_patterns"`
+	AllowedEnvVars         []string                     `yaml:"allowed_env_vars" json:"allowed_env_vars"`
+	DisabledTools          []string                     `yaml:"disabled_tools" json:"disabled_tools"`
+	Commands               map[string]CommandRuleConfig `yaml:"commands" json:"commands"`
 }
 
 type WindowRuleConfig struct {
@@ -265,11 +267,13 @@ func DefaultConfig(baseDir string) AppConfig {
 				DisabledTools:    []string{},
 			},
 			Terminal: TerminalModuleConfig{
-				Enabled:           false,
-				DefaultTimeoutSec: 30,
-				MaxOutputBytes:    65536,
-				AllowedEnvVars:    []string{"PATH", "SYSTEMROOT", "TEMP", "TMP", "PYTHONUTF8", "PATHEXT", "COMSPEC"},
-				DisabledTools:     []string{},
+				Enabled:                false,
+				DefaultTimeoutSec:      30,
+				MaxOutputBytes:         65536,
+				BlockDangerousCommands: boolPtr(true),
+				CustomBlockedPatterns:  []string{},
+				AllowedEnvVars:         []string{"PATH", "SYSTEMROOT", "TEMP", "TMP", "PYTHONUTF8", "PATHEXT", "COMSPEC"},
+				DisabledTools:          []string{},
 				Commands: map[string]CommandRuleConfig{
 					"git_readonly": {
 						Executable:         "git",
@@ -384,6 +388,12 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	}
 	if cfg.Modules.Gui.ShowControlIndicator == nil {
 		cfg.Modules.Gui.ShowControlIndicator = boolPtr(true)
+	}
+	if cfg.Modules.Terminal.BlockDangerousCommands == nil {
+		cfg.Modules.Terminal.BlockDangerousCommands = boolPtr(true)
+	}
+	if cfg.Modules.Terminal.CustomBlockedPatterns == nil {
+		cfg.Modules.Terminal.CustomBlockedPatterns = []string{}
 	}
 	// Backfill DeviceTrust defaults for existing config.yaml created before Device Trust 2FA
 	if cfg.Auth.DeviceTrust.StorePath == "" && cfg.Auth.DeviceTrust.ApprovalTimeoutSec == 0 {

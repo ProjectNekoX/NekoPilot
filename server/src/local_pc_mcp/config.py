@@ -147,6 +147,8 @@ class TerminalModuleConfig(BaseModel):
     enabled: bool = False
     default_timeout_sec: int = Field(default=30, ge=1, le=300)
     max_output_bytes: int = Field(default=65536, ge=1024, le=1_048_576)
+    block_dangerous_commands: bool = True
+    custom_blocked_patterns: list[str] = Field(default_factory=list)
     allowed_env_vars: list[str] = Field(
         default_factory=lambda: [
             "PATH",

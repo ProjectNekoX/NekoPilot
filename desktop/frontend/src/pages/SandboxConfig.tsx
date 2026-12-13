@@ -10,8 +10,10 @@ import {
   Plus,
   Save,
   Search,
+  ShieldAlert,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react'
 import type { AppConfig, DiscoveredWindow } from '../types'
@@ -56,6 +58,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   const [newCmdId, setNewCmdId] = useState('')
   const [newCmdExe, setNewCmdExe] = useState('')
   const [newCmdSubs, setNewCmdSubs] = useState('')
+  const [newBlockedPattern, setNewBlockedPattern] = useState('')
   const [newAppAlias, setNewAppAlias] = useState('')
   const [newOrigin, setNewOrigin] = useState('')
   const [discoveredWins, setDiscoveredWins] = useState<DiscoveredWindow[]>([])
@@ -501,6 +504,152 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           <button onClick={addCommandRule} className="neko-btn neko-btn-soft">
             <Plus className="h-3.5 w-3.5" /> 添加
           </button>
+        </div>
+
+        {/* High-risk Command Interception (Applies even in Turbo Mode) */}
+        <div
+          className="neko-subbox space-y-2.5 p-3 text-xs"
+          style={{
+            borderColor:
+              (draft.modules.terminal.block_dangerous_commands ?? true)
+                ? 'var(--line-strong)'
+                : 'rgba(220, 53, 69, 0.35)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert
+                className="h-4 w-4 shrink-0"
+                style={{
+                  color:
+                    (draft.modules.terminal.block_dangerous_commands ?? true)
+                      ? 'var(--warn)'
+                      : 'var(--bad)',
+                }}
+              />
+              <div>
+                <div className="font-bold">高危指令拦截（含 Turbo 模式）</div>
+                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  默认拦截破坏性磁盘/根目录强删、引导/卷影/注册表凭据篡改、关机重启、防火墙/Defender 关闭、远程管道脚本、混淆载荷及 NekoPilot/核心进程强杀
+                </div>
+              </div>
+            </div>
+            <PillSwitch
+              label="启用高危指令拦截"
+              checked={draft.modules.terminal.block_dangerous_commands ?? true}
+              onChange={(checked) =>
+                setDraft({
+                  ...draft,
+                  modules: {
+                    ...draft.modules,
+                    terminal: { ...draft.modules.terminal, block_dangerous_commands: checked },
+                  },
+                })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+              自定义额外拦截规则（关键词或正则表达式，不区分大小写）
+            </div>
+            {(draft.modules.terminal.custom_blocked_patterns ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {(draft.modules.terminal.custom_blocked_patterns ?? []).map((pat, idx) => (
+                  <span
+                    key={`${pat}-${idx}`}
+                    className="mono inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      background: 'var(--bad-soft)',
+                      color: 'var(--bad)',
+                      border: '1px solid rgba(220, 53, 69, 0.25)',
+                    }}
+                  >
+                    <span>{pat}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = (draft.modules.terminal.custom_blocked_patterns ?? []).filter(
+                          (_, i) => i !== idx,
+                        )
+                        setDraft({
+                          ...draft,
+                          modules: {
+                            ...draft.modules,
+                            terminal: {
+                              ...draft.modules.terminal,
+                              custom_blocked_patterns: next,
+                            },
+                          },
+                        })
+                      }}
+                      className="opacity-70 hover:opacity-100"
+                      title="移除规则"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={newBlockedPattern}
+                onChange={(e) => setNewBlockedPattern(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    const pat = newBlockedPattern.trim()
+                    if (!pat) return
+                    const current = draft.modules.terminal.custom_blocked_patterns ?? []
+                    if (current.includes(pat)) {
+                      setNewBlockedPattern('')
+                      return
+                    }
+                    setDraft({
+                      ...draft,
+                      modules: {
+                        ...draft.modules,
+                        terminal: {
+                          ...draft.modules.terminal,
+                          custom_blocked_patterns: [...current, pat],
+                        },
+                      },
+                    })
+                    setNewBlockedPattern('')
+                  }
+                }}
+                placeholder="例如: drop\s+database 或 git\s+push\s+--force"
+                className="neko-input mono flex-1 min-w-[200px]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const pat = newBlockedPattern.trim()
+                  if (!pat) return
+                  const current = draft.modules.terminal.custom_blocked_patterns ?? []
+                  if (current.includes(pat)) {
+                    setNewBlockedPattern('')
+                    return
+                  }
+                  setDraft({
+                    ...draft,
+                    modules: {
+                      ...draft.modules,
+                      terminal: {
+                        ...draft.modules.terminal,
+                        custom_blocked_patterns: [...current, pat],
+                      },
+                    },
+                  })
+                  setNewBlockedPattern('')
+                }}
+                className="neko-btn neko-btn-soft"
+              >
+                <Plus className="h-3.5 w-3.5" /> 添加拦截词
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

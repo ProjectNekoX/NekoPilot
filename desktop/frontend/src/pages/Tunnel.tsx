@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Globe,
@@ -9,6 +11,7 @@ import {
   Play,
   Radar,
   Save,
+  ShieldAlert,
   Sparkles,
   Square,
 } from 'lucide-react'
@@ -16,6 +19,7 @@ import type {
   AppConfig,
   DiscoveredTunnel,
   HealthSnapshot,
+  ObservedClientSummary,
   ObservedIPRecord,
   TunnelDiscoveryResult,
   TunnelStatus,
@@ -25,6 +29,14 @@ import { backend } from '../wailsBridge'
 function isLikelyLocalIP(ip: string): boolean {
   const c = ip.trim().toLowerCase()
   return c === '127.0.0.1' || c === '::1' || c === 'localhost' || c.startsWith('127.')
+}
+
+function deriveSubnet(ip: string): string {
+  const cleaned = ip.trim()
+  if (isLikelyLocalIP(cleaned)) return cleaned
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/.exec(cleaned)
+  if (ipv4) return `${ipv4[1]}.${ipv4[2]}.${ipv4[3]}.*`
+  return cleaned
 }
 
 function buildIpRecords(
@@ -48,6 +60,8 @@ function buildIpRecords(
       ip: cleaned,
       is_local: local,
       local_kind: kind || (isLikelyLocalIP(cleaned) ? 'loopback' : ''),
+      subnet: deriveSubnet(cleaned),
+      hits: 1,
     })
   }
   if (lastIp) {
@@ -63,6 +77,297 @@ function localIpKindText(kind?: string): string {
   if (kind === 'loopback') return '本机回环 IP'
   if (kind === 'local_interface') return '本机网卡 IP'
   return '本机 IP'
+}
+
+interface SubnetGroup {
+  subnet: string
+  records: ObservedIPRecord[]
+  totalHits: number
+  clients: string[]
+  isLocal: boolean
+  hasUnauth: boolean
+  lastSeenAt: number
+}
+
+function groupIpRecordsBySubnet(records: ObservedIPRecord[]): SubnetGroup[] {
+  const map = new Map<string, SubnetGroup>()
+  for (const rec of records) {
+    const key = rec.subnet || deriveSubnet(rec.ip)
+    let grp = map.get(key)
+    if (!grp) {
+      grp = {
+        subnet: key,
+        records: [],
+        totalHits: 0,
+        clients: [],
+        isLocal: false,
+        hasUnauth: false,
+        lastSeenAt: 0,
+      }
+      map.set(key, grp)
+    }
+    grp.records.push(rec)
+    grp.totalHits += rec.hits ?? 1
+    if (rec.is_local) grp.isLocal = true
+    if (rec.authenticated === false && (rec.clients?.includes('未认证') || !rec.clients?.length)) {
+      grp.hasUnauth = true
+    }
+    if ((rec.last_seen_at ?? 0) > grp.lastSeenAt) {
+      grp.lastSeenAt = rec.last_seen_at ?? 0
+    }
+    for (const c of rec.clients ?? []) {
+      if (c && !grp.clients.includes(c)) grp.clients.push(c)
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1
+    if (a.hasUnauth !== b.hasUnauth) return a.hasUnauth ? -1 : 1
+    return b.lastSeenAt - a.lastSeenAt || b.totalHits - a.totalHits
+  })
+}
+
+function formatShortTime(ts?: number): string {
+  if (!ts) return ''
+  try {
+    return new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })
+  } catch {
+    return ''
+  }
+}
+
+function ObservedTrafficPanel({
+  itemKey,
+  ipRecords,
+  clientSummaries,
+  hasLocalFlag,
+  unauthHits,
+  expanded,
+  onToggle,
+}: {
+  itemKey: string
+  ipRecords: ObservedIPRecord[]
+  clientSummaries?: ObservedClientSummary[]
+  hasLocalFlag?: boolean
+  unauthHits?: number
+  expanded: boolean
+  onToggle: (key: string) => void
+}) {
+  const hasLocalIp = Boolean(hasLocalFlag) || ipRecords.some((r) => r.is_local)
+  const localIps = ipRecords.filter((r) => r.is_local)
+  const unauthenticatedHits =
+    typeof unauthHits === 'number'
+      ? unauthHits
+      : (clientSummaries ?? [])
+          .filter((c) => !c.authenticated)
+          .reduce((acc, c) => acc + c.hits, 0)
+  const summaries = clientSummaries ?? []
+  const subnetGroups = useMemo(() => groupIpRecordsBySubnet(ipRecords), [ipRecords])
+
+  if (ipRecords.length === 0 && summaries.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="space-y-1.5 pt-0.5">
+      {/* Row 1: Compact Caller-Aggregated Summary Pills + Expand Toggle */}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span style={{ color: 'var(--muted)' }}>来源摘要：</span>
+        {summaries.length > 0 ? (
+          summaries.map((cs) => {
+            const isUnauth = !cs.authenticated
+            return (
+              <span
+                key={cs.client_id}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                style={{
+                  background: isUnauth
+                    ? 'var(--bad-soft)'
+                    : cs.has_local_ip
+                      ? 'var(--warn-soft)'
+                      : 'var(--surface-soft)',
+                  color: isUnauth
+                    ? 'var(--bad)'
+                    : cs.has_local_ip
+                      ? 'var(--warn)'
+                      : 'var(--ink)',
+                  border: isUnauth
+                    ? '1px solid rgba(220, 53, 69, 0.3)'
+                    : cs.has_local_ip
+                      ? '1px solid rgba(217, 119, 6, 0.35)'
+                      : '1px solid var(--line)',
+                }}
+                title={
+                  isUnauth
+                    ? '存在未认证的外部请求（可能为扫描器或首次探测），可展开明细查看来源 IP'
+                    : `${cs.label} 已通过认证，共使用 ${cs.unique_ips} 个出口 IP 访问 ${cs.hits} 次`
+                }
+              >
+                <span>{cs.label}</span>
+                <span className="mono opacity-80">
+                  {cs.unique_ips} IP · {cs.hits} 次
+                </span>
+              </span>
+            )
+          })
+        ) : (
+          <span
+            className="mono rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+            style={{
+              background: 'var(--surface-soft)',
+              color: 'var(--ink)',
+              border: '1px solid var(--line)',
+            }}
+          >
+            共 {ipRecords.length} 个来源 IP（{subnetGroups.length} 个网段）
+          </span>
+        )}
+
+        {ipRecords.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onToggle(itemKey)}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold transition hover:opacity-90"
+            style={{
+              background: 'var(--accent-soft)',
+              color: 'var(--accent)',
+            }}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="h-3 w-3" /> 收起 IP 明细
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3 w-3" /> 展开 IP 明细 ({ipRecords.length})
+              </>
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* High-priority Alert: Local IP */}
+      {hasLocalIp && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10.5px]"
+          style={{
+            background: 'var(--warn-soft)',
+            color: 'var(--warn)',
+          }}
+        >
+          <AlertTriangle className="h-3 w-3 shrink-0" />
+          <span>
+            检测到本机 IP（
+            {localIps.map((r) => `${r.ip} ${localIpKindText(r.local_kind)}`).join('、') || '本机地址'}
+            ）：通常表示请求来自本机测试，或隧道/反代未透传真实来源 IP（X-Forwarded-For / X-Real-IP）。
+          </span>
+        </div>
+      )}
+
+      {/* High-priority Alert: Unauthenticated external hits */}
+      {unauthenticatedHits > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10.5px]"
+          style={{
+            background: 'var(--bad-soft)',
+            color: 'var(--bad)',
+          }}
+        >
+          <ShieldAlert className="h-3 w-3 shrink-0" />
+          <span>
+            注意：近期拦截到 {unauthenticatedHits} 次未认证访问（可能是客户端首次 OAuth 握手探测或外部扫描），请保持设备信任 2FA 开启。
+          </span>
+        </div>
+      )}
+
+      {/* Expandable /24 Subnet-Grouped IP Breakdown */}
+      {expanded && subnetGroups.length > 0 && (
+        <div
+          className="rounded-xl p-2 space-y-1.5"
+          style={{
+            background: 'var(--surface-soft)',
+            border: '1px solid var(--line)',
+          }}
+        >
+          <div className="flex items-center justify-between px-1 text-[10.5px]" style={{ color: 'var(--muted)' }}>
+            <span>按 /24 网段归并（云端智能体代理节点自动聚合）</span>
+            <span className="mono">
+              {subnetGroups.length} 网段 / {ipRecords.length} IP
+            </span>
+          </div>
+          {subnetGroups.map((grp) => (
+            <div
+              key={grp.subnet}
+              className="rounded-lg px-2.5 py-1.5 space-y-1"
+              style={{
+                background: 'var(--surface-strong)',
+                border: grp.isLocal
+                  ? '1px solid rgba(217, 119, 6, 0.35)'
+                  : grp.hasUnauth
+                    ? '1px solid rgba(220, 53, 69, 0.3)'
+                    : '1px solid var(--line)',
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <code className="mono font-bold" style={{ color: 'var(--accent)' }}>
+                    {grp.subnet}
+                  </code>
+                  <span className="mono text-[10px]" style={{ color: 'var(--muted)' }}>
+                    {grp.records.length} IP · {grp.totalHits} 次
+                  </span>
+                  {grp.clients.map((cli) => (
+                    <span
+                      key={cli}
+                      className="rounded-full px-1.5 py-0.5 text-[9.5px] font-bold"
+                      style={{
+                        background: cli === '未认证' ? 'var(--bad-soft)' : 'var(--good-soft)',
+                        color: cli === '未认证' ? 'var(--bad)' : 'var(--good)',
+                      }}
+                    >
+                      {cli}
+                    </span>
+                  ))}
+                  {grp.isLocal && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[9.5px] font-bold"
+                      style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+                    >
+                      本机 IP
+                    </span>
+                  )}
+                </div>
+                {grp.lastSeenAt > 0 && (
+                  <span className="mono text-[10px]" style={{ color: 'var(--muted)' }}>
+                    最近 {formatShortTime(grp.lastSeenAt)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {grp.records.map((rec) => (
+                  <span
+                    key={rec.ip}
+                    className="mono inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] select-text"
+                    style={{
+                      background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
+                      color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
+                    }}
+                    title={
+                      rec.is_local
+                        ? `${localIpKindText(rec.local_kind)} · 命中 ${rec.hits ?? 1} 次`
+                        : `命中 ${rec.hits ?? 1} 次 · 调用方: ${(rec.clients ?? []).join(', ') || '未知'}`
+                    }
+                  >
+                    <span>{rec.ip}</span>
+                    {(rec.hits ?? 1) > 1 && <span className="opacity-70">×{rec.hits}</span>}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 interface Props {
@@ -118,6 +423,11 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [discovery, setDiscovery] = useState<TunnelDiscoveryResult | null>(null)
+  const [expandedIpKeys, setExpandedIpKeys] = useState<Record<string, boolean>>({})
+
+  const toggleIpExpand = (key: string) => {
+    setExpandedIpKeys((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
 
   const currentPublicUrl = normalizeBaseUrl(draft.server.public_base_url || '')
   const observedUrls = useMemo(() => health?.observed_public_urls ?? [], [health?.observed_public_urls])
@@ -391,11 +701,11 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                   obs.recent_ips,
                   obs.ip_records,
                 )
-                const hasLocalIp = ipRecords.some((r) => r.is_local)
+                const itemKey = `obs:${obs.url}`
                 return (
                   <div
                     key={obs.url}
-                    className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    className="neko-subbox flex flex-wrap items-start justify-between gap-2 px-3 py-2"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -417,55 +727,15 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                           </span>
                         )}
                       </div>
-                      {ipRecords.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span style={{ color: 'var(--muted)' }}>请求 IP：</span>
-                          {ipRecords.slice(0, 5).map((rec, i) => (
-                            <span
-                              key={`${rec.ip}-${i}`}
-                              className="mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold select-text"
-                              style={{
-                                background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
-                                color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
-                                border: rec.is_local
-                                  ? '1px solid rgba(217, 119, 6, 0.35)'
-                                  : '1px solid var(--line)',
-                              }}
-                              title={
-                                rec.is_local
-                                  ? `检测到${localIpKindText(rec.local_kind)}：可能是本机访问，或反代/隧道未透传 X-Forwarded-For / X-Real-IP`
-                                  : '外部客户端来源 IP'
-                              }
-                            >
-                              <span>{rec.ip}</span>
-                              {rec.is_local && (
-                                <span className="font-sans text-[9.5px] font-bold">
-                                  ({localIpKindText(rec.local_kind)})
-                                </span>
-                              )}
-                            </span>
-                          ))}
-                          {ipRecords.length > 5 && (
-                            <span style={{ color: 'var(--muted)' }}>
-                              等 {ipRecords.length} 个 IP
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {hasLocalIp && (
-                        <div
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
-                          style={{
-                            background: 'var(--warn-soft)',
-                            color: 'var(--warn)',
-                          }}
-                        >
-                          <AlertTriangle className="h-3 w-3 shrink-0" />
-                          <span>
-                            提示：记录中包含本机 IP，通常表示请求来自本机测试，或隧道/反代未透传真实来源 IP（X-Forwarded-For / X-Real-IP）。
-                          </span>
-                        </div>
-                      )}
+                      <ObservedTrafficPanel
+                        itemKey={itemKey}
+                        ipRecords={ipRecords}
+                        clientSummaries={obs.client_summaries}
+                        hasLocalFlag={obs.has_local_ip}
+                        unauthHits={obs.unauthenticated_hits}
+                        expanded={Boolean(expandedIpKeys[itemKey])}
+                        onToggle={toggleIpExpand}
+                      />
                     </div>
                     {!isCurrent && (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -528,7 +798,7 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                     item.recent_ips,
                     item.ip_records,
                   )
-                  const hasLocalIp = ipRecords.some((r) => r.is_local)
+                  const itemKey = `disc:${item.provider}:${item.public_url || idx}`
                   return (
                     <div
                       key={`${item.provider}-${item.public_url || item.status}-${idx}`}
@@ -585,50 +855,15 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                             {item.public_url}
                           </code>
                         )}
-                        {ipRecords.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-0.5">
-                            <span style={{ color: 'var(--muted)' }}>请求 IP：</span>
-                            {ipRecords.slice(0, 5).map((rec, i) => (
-                              <span
-                                key={`${rec.ip}-${i}`}
-                                className="mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold select-text"
-                                style={{
-                                  background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
-                                  color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
-                                  border: rec.is_local
-                                    ? '1px solid rgba(217, 119, 6, 0.35)'
-                                    : '1px solid var(--line)',
-                                }}
-                                title={
-                                  rec.is_local
-                                    ? `检测到${localIpKindText(rec.local_kind)}：可能是本机访问，或反代/隧道未透传 X-Forwarded-For / X-Real-IP`
-                                    : '外部客户端来源 IP'
-                                }
-                              >
-                                <span>{rec.ip}</span>
-                                {rec.is_local && (
-                                  <span className="font-sans text-[9.5px] font-bold">
-                                    ({localIpKindText(rec.local_kind)})
-                                  </span>
-                                )}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {hasLocalIp && (
-                          <div
-                            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
-                            style={{
-                              background: 'var(--warn-soft)',
-                              color: 'var(--warn)',
-                            }}
-                          >
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
-                            <span>
-                              提示：记录中包含本机 IP，通常表示请求来自本机测试，或隧道/反代未透传真实来源 IP（X-Forwarded-For / X-Real-IP）。
-                            </span>
-                          </div>
-                        )}
+                        <ObservedTrafficPanel
+                          itemKey={itemKey}
+                          ipRecords={ipRecords}
+                          clientSummaries={item.client_summaries}
+                          hasLocalFlag={item.has_local_ip}
+                          unauthHits={item.unauthenticated_hits}
+                          expanded={Boolean(expandedIpKeys[itemKey])}
+                          onToggle={toggleIpExpand}
+                        />
                         <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
                           {item.detail}
                         </div>
