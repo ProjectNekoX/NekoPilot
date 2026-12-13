@@ -532,3 +532,280 @@ def test_bg_keyboard_input_real_win32_edit_controls() -> None:
     with pytest.raises(gui_mod.SandboxViolationError) as exc_dead:
         gui_mod._bg_keyboard_input(win, text="DEAD")
     assert exc_dead.value.code == "GUI_BG_POST_FAILED"
+
+
+def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    win = WindowInfo(
+        hwnd=889900,
+        title="WPF App",
+        process_name="wpfapp.exe",
+        pid=4321,
+        left=100,
+        top=100,
+        width=800,
+        height=600,
+    )
+    posted: list[tuple[int, int]] = []
+    monkeypatch.setattr(gui_mod, "_resolve_child_window_at", lambda h, x, y: (h, x - 100, y - 100))
+    monkeypatch.setattr(gui_mod, "_get_hwnd_class_name", lambda h: "HwndWrapper[WPFApp;;demo]")
+    monkeypatch.setattr(
+        gui_mod, "_post_win_msg", lambda h, m, wp, lp: posted.append((h, m)) or True
+    )
+
+    # 1. Background click uses UIA invoke when available and skips PostMessageW
+    uia_click_result = {
+        "window_id": win.hwnd,
+        "target_hwnd": win.hwnd,
+        "target_class": "HwndWrapper[WPFApp;;demo]",
+        "action": "click",
+        "method": "uia_invoke",
+        "uia_control_type": "Button",
+        "uia_name": "启动",
+        "uia_automation_id": "StartBtn",
+        "rel_x": 200,
+        "rel_y": 150,
+        "client_x": 200,
+        "client_y": 150,
+        "background": True,
+        "cursor_moved": False,
+        "focus_changed": False,
+    }
+    monkeypatch.setattr(gui_mod, "_try_bg_uia_click_at", lambda *a, **kw: uia_click_result)
+    res_uia = gui_mod._bg_mouse_action(win, "click", 300, 250, 200, 150)
+    assert res_uia["method"] == "uia_invoke"
+    assert res_uia["uia_name"] == "启动"
+    assert posted == []
+    assert gui_mod._get_remembered_bg_uia_point(win.hwnd) == (300, 250)
+
+    # 2. When UIA click returns None, falls back cleanly to Win32 PostMessageW
+    monkeypatch.setattr(gui_mod, "_try_bg_uia_click_at", lambda *a, **kw: None)
+    res_fb = gui_mod._bg_mouse_action(win, "click", 310, 260, 210, 160)
+    assert res_fb["method"] == "win32_post_message"
+    assert len(posted) == 3
+
+    # 3. Windowless WPF class uses UIA ValuePattern for text input
+    posted.clear()
+    monkeypatch.setattr(
+        gui_mod,
+        "_resolve_bg_keyboard_target",
+        lambda h: (win.hwnd, "HwndWrapper[WPFApp;;demo]", "top_window"),
+    )
+    uia_text_calls: list[str] = []
+    monkeypatch.setattr(
+        gui_mod,
+        "_try_bg_uia_text_input",
+        lambda w, txt, **kw: uia_text_calls.append(txt)
+        or {
+            "window_id": w.hwnd,
+            "target_hwnd": w.hwnd,
+            "target_class": kw["target_class"],
+            "target_resolution": "uia_last_clicked",
+            "method": "uia_value_pattern",
+            "chars_typed": len(txt),
+            "background": True,
+            "focus_changed": False,
+        },
+    )
+    res_txt = gui_mod._bg_keyboard_input(win, text="HelloWPF")
+    assert res_txt["method"] == "uia_value_pattern"
+    assert uia_text_calls == ["HelloWPF"]
+    assert posted == []
+
+    # 4. Native Edit class skips UIA text input and uses Win32 WM_CHAR directly
+    uia_text_calls.clear()
+    monkeypatch.setattr(
+        gui_mod,
+        "_resolve_bg_keyboard_target",
+        lambda h: (556677, "Edit", "gui_thread_focus"),
+    )
+    res_native = gui_mod._bg_keyboard_input(win, text="Hi")
+    assert res_native["method"] == "win32_post_message"
+    assert uia_text_calls == []
+    assert len(posted) == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Real WPF UIA test requires Windows")
+def test_bg_uia_real_wpf_window_button_checkbox_and_textbox(tmp_path: Path) -> None:
+    import subprocess
+    import time
+    import win32gui
+
+    state_file = tmp_path / "wpf_state.json"
+    ready_file = tmp_path / "wpf_ready.json"
+    ps_script = tmp_path / "wpf_host.ps1"
+    ps_script.write_text(
+        f"""
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$statePath = {json.dumps(str(state_file))}
+$readyPath = {json.dumps(str(ready_file))}
+
+$win = New-Object System.Windows.Window
+$win.Title = "NekoPilot WPF BG Test"
+$win.Width = 360
+$win.Height = 280
+$win.Left = 60
+$win.Top = 60
+$win.ShowActivated = $false
+$win.WindowStyle = [System.Windows.WindowStyle]::ToolWindow
+
+$panel = New-Object System.Windows.Controls.StackPanel
+$panel.Margin = New-Object System.Windows.Thickness(16)
+
+$btn = New-Object System.Windows.Controls.Button
+$btn.Name = "LaunchBtn"
+$btn.Content = "启动测试"
+$btn.Height = 36
+$btn.Margin = New-Object System.Windows.Thickness(0, 0, 0, 10)
+
+$chk = New-Object System.Windows.Controls.CheckBox
+$chk.Name = "SilentOpt"
+$chk.Content = "静默开关"
+$chk.Height = 26
+$chk.Margin = New-Object System.Windows.Thickness(0, 0, 0, 10)
+
+$box1 = New-Object System.Windows.Controls.TextBox
+$box1.Name = "Box1"
+$box1.Height = 32
+$box1.Margin = New-Object System.Windows.Thickness(0, 0, 0, 10)
+
+$box2 = New-Object System.Windows.Controls.TextBox
+$box2.Name = "Box2"
+$box2.Height = 32
+
+$panel.Children.Add($btn) | Out-Null
+$panel.Children.Add($chk) | Out-Null
+$panel.Children.Add($box1) | Out-Null
+$panel.Children.Add($box2) | Out-Null
+$win.Content = $panel
+
+$script:clicks = 0
+$saveState = {{
+    $payload = @{{
+        clicks = $script:clicks
+        checked = [bool]$chk.IsChecked
+        box1 = [string]$box1.Text
+        box2 = [string]$box2.Text
+    }} | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($statePath, $payload, [System.Text.Encoding]::UTF8)
+}}
+
+$btn.Add_Click({{ $script:clicks++; & $saveState }})
+$chk.Add_Checked({{ & $saveState }})
+$chk.Add_Unchecked({{ & $saveState }})
+$box1.Add_TextChanged({{ & $saveState }})
+$box2.Add_TextChanged({{ & $saveState }})
+
+$win.Add_ContentRendered({{
+    & $saveState
+    $helper = New-Object System.Windows.Interop.WindowInteropHelper($win)
+    $hwnd = [int64]$helper.Handle
+    $info = @{{ hwnd = $hwnd }} | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($readyPath, $info, [System.Text.Encoding]::UTF8)
+}})
+
+$app = New-Object System.Windows.Application
+$app.Run($win) | Out-Null
+""",
+        encoding="utf-8-sig",
+    )
+
+    proc = subprocess.Popen(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ps_script),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    try:
+        deadline = time.monotonic() + 12.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"WPF host exited early: {proc.stderr.read().decode(errors='ignore')}")
+            time.sleep(0.05)
+        assert ready_file.exists(), "WPF test window did not become ready in time"
+
+        hwnd = int(json.loads(ready_file.read_text(encoding="utf-8-sig"))["hwnd"])
+        gui_mod.ensure_dpi_aware()
+        rect = win32gui.GetWindowRect(hwnd)
+        win = WindowInfo(
+            hwnd=hwnd,
+            title="NekoPilot WPF BG Test",
+            process_name="powershell.exe",
+            pid=proc.pid,
+            left=rect[0],
+            top=rect[1],
+            width=rect[2] - rect[0],
+            height=rect[3] - rect[1],
+        )
+
+        # Locate real WPF control coordinates via UIA tree
+        tree = gui_mod._dump_uia_tree(win, max_depth=5)
+        coords: dict[str, tuple[int, int]] = {}
+
+        def _walk(node: dict[str, object]) -> None:
+            aid = str(node.get("automation_id") or "")
+            rr = node.get("rel_rect")
+            if aid and isinstance(rr, dict):
+                coords[aid] = (int(rr["center_x"]), int(rr["center_y"]))
+            for ch in node.get("children") or []:
+                if isinstance(ch, dict):
+                    _walk(ch)
+
+        _walk(tree["tree"])
+        assert {"LaunchBtn", "SilentOpt", "Box2"}.issubset(coords.keys()), f"Missing controls: {coords}"
+
+        fg_before = win32gui.GetForegroundWindow()
+
+        # 1. Background click on WPF Button -> invokes via UIA InvokePattern without focusing
+        bx, by = coords["LaunchBtn"]
+        res_btn = gui_mod._bg_mouse_action(win, "click", win.left + bx, win.top + by, bx, by)
+        assert res_btn["method"] == "uia_invoke"
+        assert res_btn["uia_control_type"] == "Button"
+        assert res_btn["focus_changed"] is False
+        assert res_btn["cursor_moved"] is False
+
+        # 2. Background click on WPF CheckBox -> toggles via UIA TogglePattern without focusing
+        cx, cy = coords["SilentOpt"]
+        res_chk = gui_mod._bg_mouse_action(win, "click", win.left + cx, win.top + cy, cx, cy)
+        assert res_chk["method"] == "uia_toggle"
+        assert res_chk["uia_control_type"] == "CheckBox"
+
+        # 3. Background click on Box2 (locks UIA focus target without WM_LBUTTONDOWN) + text input via ValuePattern
+        tx, ty = coords["Box2"]
+        res_box_click = gui_mod._bg_mouse_action(win, "click", win.left + tx, win.top + ty, tx, ty)
+        assert res_box_click["method"] == "uia_focus_target"
+        assert res_box_click["uia_automation_id"] == "Box2"
+        assert res_box_click["focus_changed"] is False
+        res_txt = gui_mod._bg_keyboard_input(win, text="WPF-BG-OK")
+        assert res_txt["method"] == "uia_value_pattern"
+        assert res_txt["target_resolution"] == "uia_last_clicked"
+        assert res_txt["uia_automation_id"] == "Box2"
+
+        time.sleep(0.15)
+        st = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        assert st["clicks"] == 1
+        assert st["checked"] is True
+        assert st["box1"] == ""
+        assert st["box2"] == "WPF-BG-OK"
+        # Target WPF window must not remain foreground (focus is either untouched or immediately restored)
+        assert win32gui.GetForegroundWindow() != hwnd
+        if fg_before and win32gui.IsWindow(fg_before) and not win32gui.IsIconic(fg_before):
+            assert win32gui.GetForegroundWindow() == fg_before
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except Exception:
+            proc.kill()

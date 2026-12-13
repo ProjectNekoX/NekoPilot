@@ -756,10 +756,40 @@ _FRAMEWORK_INPUT_CLASSES = frozenset(
         "directuihwnd",
     }
 )
+_WINDOWLESS_UIA_CLASS_PREFIXES = (
+    "hwndwrapper",
+    "applicationframewindow",
+    "windows.ui.core.corewindow",
+    "desktopwindowxamlsource",
+    "qt5",
+    "qt6",
+)
+_UIA_EDITABLE_CONTROL_TYPE_IDS = frozenset({50003, 50004, 50030})  # ComboBox, Edit, Document
+_UIA_CONTROL_TYPE_NAMES: dict[int, str] = {
+    50000: "Button",
+    50002: "CheckBox",
+    50003: "ComboBox",
+    50004: "Edit",
+    50005: "Hyperlink",
+    50007: "ListItem",
+    50008: "List",
+    50011: "MenuItem",
+    50013: "RadioButton",
+    50019: "TabItem",
+    50020: "Text",
+    50024: "TreeItem",
+    50026: "Group",
+    50030: "Document",
+    50031: "SplitButton",
+    50032: "Window",
+    50033: "Pane",
+}
 
 _BG_TARGET_LOCK = threading.Lock()
 _LAST_BG_TARGET_BY_WINDOW: dict[int, int] = {}
+_LAST_BG_UIA_POINT_BY_WINDOW: dict[int, tuple[int, int]] = {}
 _LAST_POST_ERROR_TLS = threading.local()
+_UIA_TLS = threading.local()
 
 
 def _remember_bg_target(top_hwnd: int, child_hwnd: int) -> None:
@@ -774,6 +804,415 @@ def _remember_bg_target(top_hwnd: int, child_hwnd: int) -> None:
 def _get_remembered_bg_target(top_hwnd: int) -> int:
     with _BG_TARGET_LOCK:
         return int(_LAST_BG_TARGET_BY_WINDOW.get(int(top_hwnd), 0))
+
+
+def _remember_bg_uia_point(top_hwnd: int, abs_x: int, abs_y: int) -> None:
+    if not top_hwnd:
+        return
+    with _BG_TARGET_LOCK:
+        if len(_LAST_BG_UIA_POINT_BY_WINDOW) >= 256:
+            _LAST_BG_UIA_POINT_BY_WINDOW.clear()
+        _LAST_BG_UIA_POINT_BY_WINDOW[int(top_hwnd)] = (int(abs_x), int(abs_y))
+
+
+def _get_remembered_bg_uia_point(top_hwnd: int) -> tuple[int, int] | None:
+    with _BG_TARGET_LOCK:
+        return _LAST_BG_UIA_POINT_BY_WINDOW.get(int(top_hwnd))
+
+
+def _is_windowless_uia_class(cls_name: str) -> bool:
+    lower = (cls_name or "").strip().lower()
+    return any(lower.startswith(prefix) for prefix in _WINDOWLESS_UIA_CLASS_PREFIXES)
+
+
+def _is_real_window(hwnd: int) -> bool:
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        from ctypes import wintypes
+
+        fn = ctypes.windll.user32.IsWindow
+        fn.argtypes = [wintypes.HWND]
+        fn.restype = wintypes.BOOL
+        return bool(fn(int(hwnd)))
+    except Exception:
+        return False
+
+
+def _get_foreground_hwnd() -> int:
+    if os.name != "nt":
+        return 0
+    try:
+        from ctypes import wintypes
+
+        fn = ctypes.windll.user32.GetForegroundWindow
+        fn.restype = wintypes.HWND
+        return int(fn() or 0)
+    except Exception:
+        return 0
+
+
+def _restore_foreground_if_stolen(prev_fg: int, target_hwnd: int) -> bool:
+    """Restore previous foreground window if target_hwnd grabbed focus during a background UIA action.
+
+    Returns True when foreground focus did NOT end up changed away from prev_fg.
+    """
+    if os.name != "nt" or not prev_fg or prev_fg == target_hwnd:
+        return True
+    cur_fg = _get_foreground_hwnd()
+    if cur_fg != target_hwnd:
+        # WPF ButtonAutomationPeer.Invoke dispatches asynchronously; wait briefly to catch deferred activation
+        time.sleep(0.03)
+        cur_fg = _get_foreground_hwnd()
+        if cur_fg != target_hwnd:
+            return cur_fg == prev_fg
+
+    if not _is_real_window(prev_fg):
+        return False
+    try:
+        from ctypes import wintypes
+        import win32gui  # type: ignore
+        import win32process  # type: ignore
+
+        if win32gui.IsIconic(prev_fg):
+            return False
+        try:
+            win32gui.SetForegroundWindow(prev_fg)
+            if _get_foreground_hwnd() == prev_fg:
+                return True
+        except Exception:
+            pass
+
+        get_tid = ctypes.windll.kernel32.GetCurrentThreadId
+        get_tid.restype = wintypes.DWORD
+        cur_tid = int(get_tid())
+        fg_tid = int(win32process.GetWindowThreadProcessId(cur_fg)[0]) if cur_fg else 0
+        if fg_tid and fg_tid != cur_tid:
+            attach = ctypes.windll.user32.AttachThreadInput
+            attach.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+            attach.restype = wintypes.BOOL
+            attached = bool(attach(cur_tid, fg_tid, True))
+            try:
+                win32gui.SetForegroundWindow(prev_fg)
+            except Exception:
+                pass
+            finally:
+                if attached:
+                    attach(cur_tid, fg_tid, False)
+    except Exception:
+        pass
+    return _get_foreground_hwnd() == prev_fg
+
+
+def _get_thread_uia() -> tuple[Any, Any, dict[str, tuple[int, Any]]] | None:
+    """Return a thread-local (IUIAutomation, UIAutomationClient_module, pattern_ids) tuple."""
+    if os.name != "nt":
+        return None
+    cached = getattr(_UIA_TLS, "bundle", None)
+    if cached is not None:
+        return cached
+    try:
+        import comtypes  # type: ignore
+        import comtypes.client  # type: ignore
+        from pywinauto import uia_defines  # type: ignore
+
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass
+        # Ensure pywinauto has generated UIAutomationClient typelib and pattern table
+        iuia_helper = uia_defines.IUIA()
+        dll = iuia_helper.UIA_dll
+        uia_obj = comtypes.client.CreateObject(
+            dll.CUIAutomation,
+            interface=dll.IUIAutomation,
+        )
+        bundle = (uia_obj, dll, uia_defines.pattern_ids)
+        _UIA_TLS.bundle = bundle
+        return bundle
+    except Exception as exc:
+        logger.debug("Thread-local UIA initialization unavailable: %s", exc)
+        return None
+
+
+def _rect_contains_point(rect: Any, abs_x: int, abs_y: int) -> tuple[bool, int]:
+    """Check if a UIA tagRECT contains (abs_x, abs_y) and return (hit, area)."""
+    try:
+        left = int(rect.left)
+        top = int(rect.top)
+        right = int(rect.right)
+        bottom = int(rect.bottom)
+    except Exception:
+        return False, 0
+    w = right - left
+    h = bottom - top
+    if w <= 0 or h <= 0:
+        return False, 0
+    if left <= abs_x <= right and top <= abs_y <= bottom:
+        return True, w * h
+    return False, 0
+
+
+def _try_bg_uia_click_at(
+    win: WindowInfo,
+    abs_x: int,
+    abs_y: int,
+    *,
+    rel_x: int,
+    rel_y: int,
+    target_hwnd: int,
+    target_class: str,
+    client_x: int,
+    client_y: int,
+) -> dict[str, Any] | None:
+    """Silently activate a UIA interactive control at (abs_x, abs_y) inside win.hwnd without focusing or moving the cursor.
+
+    Works on WPF (HwndWrapper), WinUI/UWP, Qt, WebView2/Electron, and standard Win32 buttons/checkboxes/tabs,
+    even when the target window is occluded behind other windows.
+    """
+    if os.name != "nt" or not _is_real_window(win.hwnd):
+        return None
+    bundle = _get_thread_uia()
+    if bundle is None:
+        return None
+    uia, dll, pattern_ids = bundle
+    try:
+        root = uia.ElementFromHandle(int(win.hwnd))
+        if not root:
+            return None
+
+        include_editable = _is_windowless_uia_class(target_class)
+        cr = uia.CreateCacheRequest()
+        cr.AddProperty(dll.UIA_BoundingRectanglePropertyId)
+        cr.AddProperty(dll.UIA_NamePropertyId)
+        cr.AddProperty(dll.UIA_ControlTypePropertyId)
+        cr.AddProperty(dll.UIA_AutomationIdPropertyId)
+        cr.AddProperty(dll.UIA_IsInvokePatternAvailablePropertyId)
+        cr.AddProperty(dll.UIA_IsTogglePatternAvailablePropertyId)
+        cr.AddProperty(dll.UIA_IsSelectionItemPatternAvailablePropertyId)
+        cr.AddProperty(dll.UIA_IsExpandCollapsePatternAvailablePropertyId)
+        if include_editable:
+            cr.AddProperty(dll.UIA_IsValuePatternAvailablePropertyId)
+
+        c_inv = uia.CreatePropertyCondition(dll.UIA_IsInvokePatternAvailablePropertyId, True)
+        c_tog = uia.CreatePropertyCondition(dll.UIA_IsTogglePatternAvailablePropertyId, True)
+        c_sel = uia.CreatePropertyCondition(dll.UIA_IsSelectionItemPatternAvailablePropertyId, True)
+        c_exp = uia.CreatePropertyCondition(dll.UIA_IsExpandCollapsePatternAvailablePropertyId, True)
+        any_pat = uia.CreateOrCondition(
+            uia.CreateOrCondition(c_inv, c_tog),
+            uia.CreateOrCondition(c_sel, c_exp),
+        )
+        if include_editable:
+            c_val = uia.CreatePropertyCondition(dll.UIA_IsValuePatternAvailablePropertyId, True)
+            any_pat = uia.CreateOrCondition(any_pat, c_val)
+        enabled = uia.CreatePropertyCondition(dll.UIA_IsEnabledPropertyId, True)
+        onscreen = uia.CreatePropertyCondition(dll.UIA_IsOffscreenPropertyId, False)
+        cond = uia.CreateAndCondition(any_pat, uia.CreateAndCondition(enabled, onscreen))
+
+        arr = root.FindAllBuildCache(dll.TreeScope_Descendants, cond, cr)
+        if not arr or int(arr.Length) <= 0:
+            return None
+
+        best_el = None
+        best_area = 1 << 60
+        best_meta: tuple[int, str, str, bool, bool, bool, bool, bool] | None = None
+        scan_cap = min(int(arr.Length), 1000)
+        for idx in range(scan_cap):
+            el = arr.GetElement(idx)
+            hit, area = _rect_contains_point(el.CachedBoundingRectangle, abs_x, abs_y)
+            if not hit or area >= best_area:
+                continue
+            ctrl_type_id = int(el.CachedControlType or 0)
+            can_inv = bool(el.GetCachedPropertyValue(dll.UIA_IsInvokePatternAvailablePropertyId))
+            can_tog = bool(el.GetCachedPropertyValue(dll.UIA_IsTogglePatternAvailablePropertyId))
+            can_sel = bool(el.GetCachedPropertyValue(dll.UIA_IsSelectionItemPatternAvailablePropertyId))
+            can_exp = bool(el.GetCachedPropertyValue(dll.UIA_IsExpandCollapsePatternAvailablePropertyId))
+            can_val = (
+                include_editable
+                and ctrl_type_id in _UIA_EDITABLE_CONTROL_TYPE_IDS
+                and bool(el.GetCachedPropertyValue(dll.UIA_IsValuePatternAvailablePropertyId))
+            )
+            if not (can_inv or can_tog or can_sel or can_exp or can_val):
+                continue
+            best_area = area
+            best_el = el
+            best_meta = (
+                ctrl_type_id,
+                str(el.CachedName or "")[:120],
+                str(el.CachedAutomationId or "")[:80],
+                can_inv,
+                can_tog,
+                can_sel,
+                can_exp,
+                can_val,
+            )
+
+        if best_el is None or best_meta is None:
+            return None
+
+        ctrl_type_id, name, auto_id, can_inv, can_tog, can_sel, can_exp, can_val = best_meta
+        fg_before = _get_foreground_hwnd()
+        method = ""
+        if can_inv:
+            pid_val, iface = pattern_ids["Invoke"]
+            raw_pat = best_el.GetCurrentPattern(pid_val)
+            if raw_pat:
+                raw_pat.QueryInterface(iface).Invoke()
+                method = "uia_invoke"
+        if not method and can_tog:
+            pid_val, iface = pattern_ids["Toggle"]
+            raw_pat = best_el.GetCurrentPattern(pid_val)
+            if raw_pat:
+                raw_pat.QueryInterface(iface).Toggle()
+                method = "uia_toggle"
+        if not method and can_sel:
+            pid_val, iface = pattern_ids["SelectionItem"]
+            raw_pat = best_el.GetCurrentPattern(pid_val)
+            if raw_pat:
+                raw_pat.QueryInterface(iface).Select()
+                method = "uia_select"
+        if not method and can_exp:
+            pid_val, iface = pattern_ids["ExpandCollapse"]
+            raw_pat = best_el.GetCurrentPattern(pid_val)
+            if raw_pat:
+                exp_pat = raw_pat.QueryInterface(iface)
+                if int(exp_pat.CurrentExpandCollapseState) == 0:
+                    exp_pat.Expand()
+                else:
+                    exp_pat.Collapse()
+                method = "uia_expand_collapse"
+        if not method and can_val:
+            # Lock editable control target silently via remembered UIA coordinates without sending WM_LBUTTONDOWN
+            method = "uia_focus_target"
+
+        if not method:
+            return None
+
+        focus_preserved = (
+            True
+            if method == "uia_focus_target"
+            else _restore_foreground_if_stolen(fg_before, win.hwnd)
+        )
+        return {
+            "window_id": win.hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": target_class,
+            "action": "click",
+            "method": method,
+            "uia_control_type": _UIA_CONTROL_TYPE_NAMES.get(ctrl_type_id, str(ctrl_type_id)),
+            "uia_name": name,
+            "uia_automation_id": auto_id,
+            "rel_x": rel_x,
+            "rel_y": rel_y,
+            "client_x": client_x,
+            "client_y": client_y,
+            "background": True,
+            "cursor_moved": False,
+            "focus_changed": not focus_preserved,
+        }
+    except Exception as exc:
+        logger.debug("Background UIA click fallback triggered on hwnd=%s: %s", win.hwnd, exc)
+        return None
+
+
+def _try_bg_uia_text_input(
+    win: WindowInfo,
+    text: str,
+    *,
+    target_hwnd: int,
+    target_class: str,
+) -> dict[str, Any] | None:
+    """Silently append text into a windowless framework (WPF/WinUI/Qt) editable control via UIA ValuePattern."""
+    if os.name != "nt" or not text or not _is_real_window(win.hwnd):
+        return None
+    bundle = _get_thread_uia()
+    if bundle is None:
+        return None
+    uia, dll, pattern_ids = bundle
+    try:
+        root = uia.ElementFromHandle(int(win.hwnd))
+        if not root:
+            return None
+
+        cr = uia.CreateCacheRequest()
+        cr.AddProperty(dll.UIA_BoundingRectanglePropertyId)
+        cr.AddProperty(dll.UIA_NamePropertyId)
+        cr.AddProperty(dll.UIA_ControlTypePropertyId)
+        cr.AddProperty(dll.UIA_AutomationIdPropertyId)
+        cr.AddProperty(dll.UIA_HasKeyboardFocusPropertyId)
+
+        c_val = uia.CreatePropertyCondition(dll.UIA_IsValuePatternAvailablePropertyId, True)
+        enabled = uia.CreatePropertyCondition(dll.UIA_IsEnabledPropertyId, True)
+        onscreen = uia.CreatePropertyCondition(dll.UIA_IsOffscreenPropertyId, False)
+        cond = uia.CreateAndCondition(c_val, uia.CreateAndCondition(enabled, onscreen))
+
+        arr = root.FindAllBuildCache(dll.TreeScope_Descendants, cond, cr)
+        if not arr or int(arr.Length) <= 0:
+            return None
+
+        last_pt = _get_remembered_bg_uia_point(win.hwnd)
+        pid_val, iface = pattern_ids["Value"]
+
+        clicked_cand: tuple[int, Any, Any, int, str, str] | None = None
+        focused_cand: tuple[Any, Any, int, str, str] | None = None
+        first_cand: tuple[Any, Any, int, str, str] | None = None
+
+        scan_cap = min(int(arr.Length), 500)
+        for idx in range(scan_cap):
+            el = arr.GetElement(idx)
+            ctrl_type_id = int(el.CachedControlType or 0)
+            if ctrl_type_id not in _UIA_EDITABLE_CONTROL_TYPE_IDS:
+                continue
+            raw_pat = el.GetCurrentPattern(pid_val)
+            if not raw_pat:
+                continue
+            vp = raw_pat.QueryInterface(iface)
+            if bool(vp.CurrentIsReadOnly):
+                continue
+
+            name = str(el.CachedName or "")[:120]
+            auto_id = str(el.CachedAutomationId or "")[:80]
+            if first_cand is None:
+                first_cand = (el, vp, ctrl_type_id, name, auto_id)
+            if focused_cand is None and bool(el.CachedHasKeyboardFocus):
+                focused_cand = (el, vp, ctrl_type_id, name, auto_id)
+            if last_pt is not None:
+                hit, area = _rect_contains_point(el.CachedBoundingRectangle, last_pt[0], last_pt[1])
+                if hit and (clicked_cand is None or area < clicked_cand[0]):
+                    clicked_cand = (area, el, vp, ctrl_type_id, name, auto_id)
+
+        if clicked_cand is not None:
+            _, _, vp, ctrl_type_id, name, auto_id = clicked_cand
+            resolution = "uia_last_clicked"
+        elif focused_cand is not None:
+            _, vp, ctrl_type_id, name, auto_id = focused_cand
+            resolution = "uia_focused"
+        elif first_cand is not None:
+            _, vp, ctrl_type_id, name, auto_id = first_cand
+            resolution = "uia_editable_fallback"
+        else:
+            return None
+
+        fg_before = _get_foreground_hwnd()
+        existing = str(vp.CurrentValue or "")
+        vp.SetValue(existing + text)
+        focus_preserved = _restore_foreground_if_stolen(fg_before, win.hwnd)
+        return {
+            "window_id": win.hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": target_class,
+            "target_resolution": resolution,
+            "method": "uia_value_pattern",
+            "uia_control_type": _UIA_CONTROL_TYPE_NAMES.get(ctrl_type_id, str(ctrl_type_id)),
+            "uia_name": name,
+            "uia_automation_id": auto_id,
+            "chars_typed": len(text),
+            "background": True,
+            "focus_changed": not focus_preserved,
+        }
+    except Exception as exc:
+        logger.debug("Background UIA text input fallback triggered on hwnd=%s: %s", win.hwnd, exc)
+        return None
 
 
 def _get_user32_with_last_error() -> Any:
@@ -1005,9 +1444,27 @@ def _bg_mouse_action(
     rel_y: int,
     scroll_delta: int = 0,
 ) -> dict[str, Any]:
-    """Send silent background mouse messages to the target window without moving the host cursor or focusing."""
+    """Send silent background mouse action (UIA pattern first on click, falling back to Win32 PostMessageW)."""
     target_hwnd, client_x, client_y = _resolve_child_window_at(win.hwnd, abs_x, abs_y)
     target_class = _get_hwnd_class_name(target_hwnd)
+
+    if action == "click":
+        _remember_bg_uia_point(win.hwnd, abs_x, abs_y)
+        uia_res = _try_bg_uia_click_at(
+            win,
+            abs_x,
+            abs_y,
+            rel_x=rel_x,
+            rel_y=rel_y,
+            target_hwnd=target_hwnd,
+            target_class=target_class,
+            client_x=client_x,
+            client_y=client_y,
+        )
+        if uia_res is not None:
+            _remember_bg_target(win.hwnd, target_hwnd)
+            return uia_res
+
     lparam = _make_lparam(client_x, client_y)
     posted = 0
 
@@ -1034,6 +1491,7 @@ def _bg_mouse_action(
         time.sleep(0.015)
         _send(_WM_LBUTTONUP, 0, lparam)
         _remember_bg_target(win.hwnd, target_hwnd)
+        _remember_bg_uia_point(win.hwnd, abs_x, abs_y)
     elif action == "right_click":
         _send(_WM_MOUSEMOVE, 0, lparam)
         _send(_WM_RBUTTONDOWN, _MK_RBUTTON, lparam)
@@ -1052,6 +1510,7 @@ def _bg_mouse_action(
         "target_hwnd": target_hwnd,
         "target_class": target_class,
         "action": action,
+        "method": "win32_post_message",
         "rel_x": rel_x,
         "rel_y": rel_y,
         "client_x": client_x,
@@ -1068,10 +1527,21 @@ def _bg_keyboard_input(
     text: str = "",
     keys: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Send silent background keyboard messages to the resolved focused/editable child control."""
+    """Send silent background keyboard input (UIA ValuePattern for windowless frameworks, Win32 PostMessageW otherwise)."""
     if os.name != "nt":
         raise SandboxViolationError("UNSUPPORTED_OS", "Background GUI input requires Windows.")
     target_hwnd, target_class, resolution = _resolve_bg_keyboard_target(win.hwnd)
+
+    if not keys and text and _is_windowless_uia_class(target_class):
+        uia_res = _try_bg_uia_text_input(
+            win,
+            text,
+            target_hwnd=target_hwnd,
+            target_class=target_class,
+        )
+        if uia_res is not None:
+            return uia_res
+
     posted = 0
 
     def _send(msg: int, wp: int, lp: int, desc: str) -> None:
@@ -1091,6 +1561,7 @@ def _bg_keyboard_input(
             "target_hwnd": target_hwnd,
             "target_class": target_class,
             "target_resolution": resolution,
+            "method": "win32_post_message",
             "keys_sent": list(keys),
             "messages_posted": posted,
             "background": True,
@@ -1109,6 +1580,7 @@ def _bg_keyboard_input(
         "target_hwnd": target_hwnd,
         "target_class": target_class,
         "target_resolution": resolution,
+        "method": "win32_post_message",
         "chars_typed": len(text),
         "messages_posted": posted,
         "background": True,
@@ -1295,8 +1767,9 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="gui_mouse_action",
             description=(
                 "Perform a mouse action (click, double_click, right_click, move, scroll) using window-relative coordinates "
-                "on an allowlisted window. Set background=true to inject Win32 window messages silently without stealing "
-                "focus or moving the host mouse cursor (standard desktop apps; some DirectInput games require background=false)."
+                "on an allowlisted window. Set background=true to operate silently without stealing focus or moving the host "
+                "mouse cursor (automatically uses Windows UIA Invoke/Toggle/Selection/ExpandCollapse patterns for WPF/WinUI/Qt "
+                "and standard controls, falling back to Win32 PostMessageW; some DirectInput games require background=false)."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
@@ -1354,7 +1827,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="gui_keyboard_input",
             description=(
                 "Type text or press an allowed key combination into an allowlisted window (dangerous system hotkeys are blocked). "
-                "Set background=true to inject WM_CHAR/WM_KEYDOWN messages silently without stealing window focus."
+                "Set background=true to input silently without stealing window focus (uses UIA ValuePattern for WPF/WinUI/Qt "
+                "windowless controls and Win32 WM_CHAR/WM_KEYDOWN for native controls)."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
