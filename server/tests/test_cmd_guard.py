@@ -117,3 +117,62 @@ def test_panic_lockdown_blocks_execution(tmp_path: Path) -> None:
     with pytest.raises(SandboxViolationError) as exc:
         guard.execute("py_version", args=["--version"], cwd="workspace")
     assert exc.value.code == "SERVER_LOCKED"
+
+
+def test_job_object_failure_logs_warning_and_falls_back_to_process_tree_cleanup(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    from types import SimpleNamespace
+    from local_pc_mcp.security import cmd_guard as cg_mod
+
+    # 1. Job Object failure logs a warning instead of silently returning None
+    fake_win32job = SimpleNamespace(
+        CreateJobObject=lambda *a, **kw: (_ for _ in ()).throw(OSError("job creation denied"))
+    )
+    monkeypatch.setitem(sys.modules, "win32job", fake_win32job)
+    monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace())
+
+    with caplog.at_level(logging.WARNING, logger="local_pc_mcp.cmd_guard"):
+        hjob = cg_mod._attach_windows_job_object(SimpleNamespace(pid=99999), allow_breakaway=True)
+    assert hjob is None
+    assert any("Failed to attach Windows Job Object" in rec.message for rec in caplog.records)
+
+    # 2. When Job Object is unavailable (hjob=None), _kill_job_or_proc terminates child tree + parent
+    events: list[str] = []
+
+    class _FakeChild:
+        def __init__(self, pid: int, name: str):
+            self.pid = pid
+            self._name = name
+
+        def terminate(self) -> None:
+            events.append(f"terminate:{self._name}")
+
+        def kill(self) -> None:
+            events.append(f"kill:{self._name}")
+
+    child1 = _FakeChild(1002, "child")
+    grandchild = _FakeChild(1003, "grandchild")
+
+    class _FakeParent(_FakeChild):
+        def children(self, recursive: bool = False):
+            assert recursive is True
+            return [child1, grandchild]
+
+    parent_proc = _FakeParent(1001, "parent")
+    monkeypatch.setattr(cg_mod.psutil, "Process", lambda pid: parent_proc)
+    # Simulate grandchild refusing graceful terminate and requiring forced kill
+    monkeypatch.setattr(
+        cg_mod.psutil,
+        "wait_procs",
+        lambda procs, timeout=1.0: ([], [grandchild] if grandchild in procs and "kill:grandchild" not in events else []),
+    )
+
+    fake_popen = SimpleNamespace(pid=1001, kill=lambda: events.append("popen_kill"))
+    cg_mod._kill_job_or_proc(fake_popen, None)
+
+    assert events[:3] == ["terminate:grandchild", "terminate:child", "terminate:parent"]
+    assert "kill:grandchild" in events
+    assert "popen_kill" in events

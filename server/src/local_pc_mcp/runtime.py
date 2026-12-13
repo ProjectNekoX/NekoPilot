@@ -101,10 +101,19 @@ class RuntimeState:
             except ImportError:
                 pass
 
-        # Terminate any tracked Popen instances
+        # Terminate any tracked Popen instances and their child process trees (fallback when Job Object was unavailable)
         for proc in procs:
             try:
                 if proc.poll() is None:
+                    try:
+                        parent = psutil.Process(proc.pid)
+                        for child in reversed(parent.children(recursive=True)):
+                            try:
+                                child.kill()
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
                     proc.kill()
                     killed_pids.append(proc.pid)
             except Exception:

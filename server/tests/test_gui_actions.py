@@ -153,3 +153,46 @@ async def test_gui_mouse_keyboard_clipboard_and_ocr_actions(
     assert ocr_data["capture_method"] == "print_window"
     assert ocr_data["is_foreground"] is False
     assert ocr_data["lines"][0]["text"] == "确认"
+
+
+@pytest.mark.asyncio
+async def test_fullscreen_capture_falls_back_when_mss_bitblt_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, mcp = _make_gui_server(tmp_path, turbo=True)
+    monkeypatch.setattr(gui_mod, "ensure_dpi_aware", lambda: None)
+
+    class _FailingMSS:
+        monitors = [{"left": 0, "top": 0, "width": 1920, "height": 1080}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def grab(self, monitor):
+            raise RuntimeError("Windows graphics function failed: BitBlt")
+
+    monkeypatch.setitem(sys.modules, "mss", SimpleNamespace(MSS=_FailingMSS, mss=_FailingMSS))
+
+    # 1. mss BitBlt fails -> falls back to PIL.ImageGrab cleanly
+    from PIL import ImageGrab
+
+    fallback_img = PILImage.new("RGB", (640, 360), color=(40, 50, 60))
+    monkeypatch.setattr(ImageGrab, "grab", lambda *a, **kw: fallback_img)
+
+    res = await mcp.call_tool("gui_screenshot", {"window_id": 0, "format": "png"})
+    meta = json.loads(res.content[1].text)
+    assert meta["capture_method"] == "imagegrab"
+    assert meta["original_size"] == {"width": 640, "height": 360}
+
+    # 2. All fullscreen capture backends fail -> surfaces actionable diagnostic error
+    monkeypatch.setattr(ImageGrab, "grab", lambda *a, **kw: (_ for _ in ()).throw(OSError("screen grab failed")))
+    monkeypatch.setattr(gui_mod, "_capture_desktop_via_win32_dc", lambda: (_ for _ in ()).throw(OSError("BitBlt failed")))
+
+    with pytest.raises(Exception) as exc_all:
+        await mcp.call_tool("gui_screenshot", {"window_id": 0})
+    cause_text = str(exc_all.value.__cause__)
+    assert "BitBlt" in cause_text
+    assert "gui_inspect_ui_tree" in cause_text

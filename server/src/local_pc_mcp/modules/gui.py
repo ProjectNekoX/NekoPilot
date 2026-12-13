@@ -6,6 +6,7 @@ import base64
 import ctypes
 import io
 import json
+import logging
 import os
 import subprocess
 import time
@@ -20,6 +21,8 @@ from local_pc_mcp.modules.base import guarded_tool
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo, ensure_dpi_aware
 from local_pc_mcp.security.path_guard import SandboxViolationError
+
+logger = logging.getLogger("local_pc_mcp.gui")
 
 
 def _focus_hwnd(hwnd: int) -> None:
@@ -477,6 +480,127 @@ def _dump_uia_tree(win: WindowInfo, max_depth: int, max_nodes: int = 120) -> dic
     }
 
 
+def _capture_desktop_via_win32_dc() -> Any | None:
+    """Fallback fullscreen capture via Win32 GetDesktopWindow + GetWindowDC + BitBlt."""
+    if os.name != "nt":
+        return None
+    hwnd = 0
+    hwnd_dc = 0
+    mfc_dc = None
+    save_dc = None
+    bitmap = None
+    try:
+        import win32api  # type: ignore
+        import win32con  # type: ignore
+        import win32gui  # type: ignore
+        import win32ui  # type: ignore
+        from PIL import Image as PILImage  # type: ignore
+
+        width = int(win32api.GetSystemMetrics(win32con.SM_CXSCREEN))
+        height = int(win32api.GetSystemMetrics(win32con.SM_CYSCREEN))
+        if width <= 0 or height <= 0:
+            return None
+
+        hwnd = win32gui.GetDesktopWindow()
+        hwnd_dc = win32gui.GetWindowDC(hwnd)
+        if not hwnd_dc:
+            return None
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(bitmap)
+        save_dc.BitBlt((0, 0), (width, height), mfc_dc, (0, 0), win32con.SRCCOPY)
+
+        bmpinfo = bitmap.GetInfo()
+        bmpstr = bitmap.GetBitmapBits(True)
+        return PILImage.frombuffer(
+            "RGB",
+            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+            bmpstr,
+            "raw",
+            "BGRX",
+            0,
+            1,
+        )
+    finally:
+        if bitmap is not None:
+            try:
+                import win32gui as _w32g  # type: ignore
+
+                _w32g.DeleteObject(bitmap.GetHandle())
+            except Exception:
+                pass
+        if save_dc is not None:
+            try:
+                save_dc.DeleteDC()
+            except Exception:
+                pass
+        if mfc_dc is not None:
+            try:
+                mfc_dc.DeleteDC()
+            except Exception:
+                pass
+        if hwnd_dc:
+            try:
+                import win32gui as _w32g  # type: ignore
+
+                _w32g.ReleaseDC(hwnd, hwnd_dc)
+            except Exception:
+                pass
+
+
+def _grab_fullscreen_pil() -> tuple[Any, str]:
+    """Capture primary monitor fullscreen with mss -> PIL.ImageGrab -> Win32 DC fallbacks."""
+    ensure_dpi_aware()
+    errors: list[str] = []
+
+    try:
+        import mss  # type: ignore
+        from PIL import Image as PILImage  # type: ignore
+
+        mss_cls = getattr(mss, "MSS", mss.mss)
+        with mss_cls() as sct:
+            monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            shot = sct.grab(monitor)
+            img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+            if img.width > 0 and img.height > 0:
+                return img, "mss"
+            errors.append("mss: returned empty image")
+    except Exception as exc:
+        errors.append(f"mss: {type(exc).__name__}: {exc}")
+        logger.warning("Fullscreen capture via mss failed: %s", exc)
+
+    try:
+        from PIL import ImageGrab  # type: ignore
+
+        img = ImageGrab.grab()
+        if img is not None and img.width > 0 and img.height > 0:
+            return img.convert("RGB"), "imagegrab"
+        errors.append("imagegrab: returned empty image")
+    except Exception as exc:
+        errors.append(f"imagegrab: {type(exc).__name__}: {exc}")
+        logger.warning("Fullscreen capture via PIL.ImageGrab failed: %s", exc)
+
+    if os.name == "nt":
+        try:
+            img = _capture_desktop_via_win32_dc()
+            if img is not None and img.width > 0 and img.height > 0:
+                return img, "win32_dc"
+            errors.append("win32_dc: returned empty image")
+        except Exception as exc:
+            errors.append(f"win32_dc: {type(exc).__name__}: {exc}")
+            logger.warning("Fullscreen capture via Win32 DC failed: %s", exc)
+
+    detail = "; ".join(errors) if errors else "no capture backend available"
+    raise RuntimeError(
+        f"Fullscreen capture failed across all backends ({detail}). "
+        "On Windows this commonly happens when the workstation is locked, a UAC secure desktop is active, "
+        "or an RDP session is disconnected. Try capturing a specific window via "
+        "gui_screenshot(window_id=...) / gui_ocr_window(window_id=...) or inspect controls with gui_inspect_ui_tree."
+    )
+
+
 def _capture_fullscreen_image(
     runtime: RuntimeState,
     fmt: Literal["jpeg", "png"],
@@ -484,15 +608,7 @@ def _capture_fullscreen_image(
     max_width: int,
     include_ocr: bool = False,
 ) -> list[ImageContent | TextContent]:
-    ensure_dpi_aware()
-    import mss  # type: ignore
-    from PIL import Image as PILImage  # type: ignore
-
-    mss_cls = getattr(mss, "MSS", mss.mss)
-    with mss_cls() as sct:
-        monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        shot = sct.grab(monitor)
-        pil_img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+    pil_img, capture_method = _grab_fullscreen_pil()
 
     orig_w, orig_h = pil_img.width, pil_img.height
     raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
@@ -513,7 +629,7 @@ def _capture_fullscreen_image(
         },
         "format": actual_fmt,
         "bytes": len(raw),
-        "capture_method": "mss",
+        "capture_method": capture_method,
         "saved_path": saved_path,
     }
     if include_ocr and saved_path:
@@ -623,15 +739,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         "FULLSCREEN_CAPTURE_BLOCKED",
                         "Fullscreen OCR is blocked in strict sandbox mode; pass an allowlisted window_id.",
                     )
-                ensure_dpi_aware()
-                import mss  # type: ignore
-                from PIL import Image as PILImage  # type: ignore
-
-                mss_cls = getattr(mss, "MSS", mss.mss)
-                with mss_cls() as sct:
-                    monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-                    shot = sct.grab(monitor)
-                    pil_img = PILImage.frombytes("RGB", shot.size, shot.rgb)
+                pil_img, capture_method = _grab_fullscreen_pil()
                 buf = io.BytesIO()
                 pil_img.save(buf, format="PNG")
                 saved_path = _save_cache_screenshot(runtime, 0, buf.getvalue(), "png")
@@ -641,7 +749,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     "title": "Primary Monitor Fullscreen",
                     "is_foreground": True,
                     "original_size": {"width": pil_img.width, "height": pil_img.height},
-                    "capture_method": "mss",
+                    "capture_method": capture_method,
                     "saved_path": saved_path,
                     **ocr,
                 }

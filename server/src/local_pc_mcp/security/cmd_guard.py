@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shlex
@@ -13,9 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+import psutil
+
 from local_pc_mcp.config import AppConfig, CommandRuleConfig
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+
+logger = logging.getLogger("local_pc_mcp.cmd_guard")
 
 _SHELL_META_RE = re.compile(r"[;&|`$<>]")
 _ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
@@ -388,6 +393,7 @@ class CmdGuard:
 
 
 def _attach_windows_job_object(proc: subprocess.Popen[Any], *, allow_breakaway: bool = False) -> Any:
+    hjob: Any = None
     try:
         import win32api  # type: ignore
         import win32con  # type: ignore
@@ -411,8 +417,76 @@ def _attach_windows_job_object(proc: subprocess.Popen[Any], *, allow_breakaway: 
             win32api.CloseHandle(hproc)
         # Return the PyHANDLE object itself so it stays open until explicitly closed
         return hjob
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Failed to attach Windows Job Object for pid=%s (allow_breakaway=%s): %s; "
+            "falling back to process-tree cleanup on timeout/panic.",
+            getattr(proc, "pid", None),
+            allow_breakaway,
+            exc,
+        )
+        if hjob is not None:
+            _close_windows_job(hjob)
         return None
+
+
+def _terminate_process_tree(pid: int) -> None:
+    """Best-effort recursive process-tree termination when a Windows Job Object is unavailable."""
+    if pid <= 0:
+        return
+    try:
+        parent = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+    except Exception as exc:
+        logger.warning("Failed to inspect process tree for pid=%s: %s", pid, exc)
+        _fallback_taskkill_tree(pid)
+        return
+
+    targets: list[psutil.Process] = []
+    try:
+        children = parent.children(recursive=True)
+        # Terminate deepest descendants before parent
+        targets.extend(reversed(children))
+    except Exception as exc:
+        logger.warning("Failed to enumerate child processes for pid=%s: %s", pid, exc)
+    targets.append(parent)
+
+    for p in targets:
+        try:
+            p.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        except Exception:
+            pass
+
+    _, alive = psutil.wait_procs(targets, timeout=1.5)
+    for p in alive:
+        try:
+            p.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        except Exception:
+            pass
+    if alive:
+        _, still_alive = psutil.wait_procs(alive, timeout=1.0)
+        if still_alive and os.name == "nt":
+            _fallback_taskkill_tree(pid)
+
+
+def _fallback_taskkill_tree(pid: int) -> None:
+    if os.name != "nt" or pid <= 0:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except Exception as exc:
+        logger.warning("Fallback taskkill /T /F failed for pid=%s: %s", pid, exc)
 
 
 def _kill_job_or_proc(proc: subprocess.Popen[Any], hjob: Any) -> None:
@@ -422,8 +496,15 @@ def _kill_job_or_proc(proc: subprocess.Popen[Any], hjob: Any) -> None:
 
             win32job.TerminateJobObject(hjob, 1)
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "TerminateJobObject failed for pid=%s: %s; falling back to process-tree termination.",
+                getattr(proc, "pid", None),
+                exc,
+            )
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        _terminate_process_tree(pid)
     try:
         proc.kill()
     except Exception:
