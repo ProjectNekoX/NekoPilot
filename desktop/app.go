@@ -844,6 +844,17 @@ func (a *App) RemoveTrustedDevice(deviceKey string) (adminclient.DeviceTrustStat
 }
 
 func (a *App) RotateOAuthPasscode() (string, error) {
+	if a.admin != nil && a.sup != nil && a.sup.State().Running {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if st, err := a.admin.RotateOAuthPasscode(ctx); err == nil && strings.TrimSpace(st.ApprovalPasscode) != "" {
+			a.mu.Lock()
+			a.cfg.Auth.OAuth.ApprovalPasscode = st.ApprovalPasscode
+			a.mu.Unlock()
+			return st.ApprovalPasscode, nil
+		}
+	}
+
 	a.mu.Lock()
 	code := configstore.GeneratePasscode()
 	a.cfg.Auth.OAuth.ApprovalPasscode = code

@@ -47,6 +47,7 @@ auth:
     static_redirect_uris: []
     access_token_ttl_sec: 3600
     refresh_token_ttl_sec: 2592000
+    passcode_refresh_interval_sec: 60
     store_path: "./logs/oauth_store.json"
   device_trust:
     enabled: true
@@ -99,6 +100,7 @@ modules:
     enabled: false
     allow_fullscreen_capture: false
     allow_clipboard: false
+    default_background_mode: false
     max_clipboard_chars: 4096
     disabled_tools: []
     allowed_windows:

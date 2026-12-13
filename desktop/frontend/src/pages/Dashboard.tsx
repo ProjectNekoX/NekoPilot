@@ -58,6 +58,8 @@ export default function Dashboard({
   const [showPasscode, setShowPasscode] = useState(true)
   const [showOAuthSecret, setShowOAuthSecret] = useState(false)
   const [oauthState, setOauthState] = useState<OAuthState | null>(null)
+  const [passcodeRemainSec, setPasscodeRemainSec] = useState<number>(0)
+  const [lockoutRemainSec, setLockoutRemainSec] = useState<number>(0)
   const [snippets, setSnippets] = useState<Record<string, string>>({})
   const [snippetTab, setSnippetTab] = useState<'http' | 'sse'>('http')
   const [copiedKey, setCopiedKey] = useState('')
@@ -67,7 +69,11 @@ export default function Dashboard({
     if (!backend.isAvailable()) return
     backend
       .getOAuthState()
-      .then(setOauthState)
+      .then((st) => {
+        setOauthState(st)
+        setPasscodeRemainSec(Math.max(0, Math.round(st.passcode_expires_in_sec ?? 0)))
+        setLockoutRemainSec(Math.max(0, Math.round(st.passcode_lockout_remaining_sec ?? 0)))
+      })
       .catch(() => {})
   }
 
@@ -88,6 +94,27 @@ export default function Dashboard({
     }, 8000)
     return () => window.clearInterval(timer)
   }, [engineState.running])
+
+  const passcodeIntervalSec =
+    oauthState?.passcode_refresh_interval_sec ??
+    config?.auth?.oauth?.passcode_refresh_interval_sec ??
+    60
+
+  useEffect(() => {
+    if (!engineState.running || (passcodeIntervalSec <= 0 && lockoutRemainSec <= 0)) return
+    const ticker = window.setInterval(() => {
+      setPasscodeRemainSec((prev) => {
+        if (passcodeIntervalSec <= 0) return 0
+        if (prev <= 1) {
+          loadOAuthState()
+          return 0
+        }
+        return prev - 1
+      })
+      setLockoutRemainSec((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => window.clearInterval(ticker)
+  }, [engineState.running, passcodeIntervalSec, lockoutRemainSec > 0])
 
   const primaryToken = config?.auth?.tokens?.[0]?.token || ''
   const oauthClientId =
@@ -139,11 +166,9 @@ export default function Dashboard({
     setBusy(true)
     try {
       await backend.rotateOAuthPasscode()
-      onNotify('ok', '已刷新 OAuth 授权确认码并重启引擎')
-      window.setTimeout(() => {
-        onRefresh()
-        loadOAuthState()
-      }, 1000)
+      onNotify('ok', '已即时刷新 OAuth 6 位授权确认码')
+      loadOAuthState()
+      window.setTimeout(loadOAuthState, 300)
     } catch (e) {
       onNotify('err', String(e))
     } finally {
@@ -515,9 +540,38 @@ export default function Dashboard({
         {/* Clean 2x2 Grid so every field is spacious and individually copyable */}
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 text-xs">
           {/* 1. Approval Passcode */}
-          <div className="neko-subbox px-3.5 py-2.5 space-y-1">
-            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              浏览器授权确认码 (Approval Passcode)
+          <div className="neko-subbox px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span style={{ color: 'var(--muted)' }}>
+                浏览器授权确认码 (Approval Passcode)
+              </span>
+              {lockoutRemainSec > 0 ? (
+                <span
+                  className="mono rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{ background: 'var(--bad-soft)', color: 'var(--bad)' }}
+                >
+                  防爆破冷却 {lockoutRemainSec}s
+                </span>
+              ) : passcodeIntervalSec > 0 && engineState.running ? (
+                <span
+                  className="mono rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    background:
+                      passcodeRemainSec <= 10 ? 'var(--warn-soft)' : 'var(--accent-soft)',
+                    color: passcodeRemainSec <= 10 ? 'var(--warn)' : 'var(--accent)',
+                  }}
+                  title="每周期自动轮换且授权成功后用后即焚（保留 15 秒宽限期防跳秒）"
+                >
+                  {passcodeRemainSec}s 后自动刷新
+                </span>
+              ) : (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
+                >
+                  静态确认码
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between gap-2">
               <code
@@ -547,6 +601,23 @@ export default function Dashboard({
                 </button>
               </div>
             </div>
+            {passcodeIntervalSec > 0 && engineState.running && (
+              <div
+                className="h-1 w-full overflow-hidden rounded-full"
+                style={{ background: 'var(--line)' }}
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-1000 ease-linear"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, (passcodeRemainSec / passcodeIntervalSec) * 100))}%`,
+                    background:
+                      passcodeRemainSec <= 10
+                        ? 'var(--warn)'
+                        : 'linear-gradient(90deg, var(--accent), var(--accent-2))',
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           {/* 2. Discovery URL */}

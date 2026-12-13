@@ -332,3 +332,92 @@ async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: P
 
         r_bad_asset = await client.get("/oauth/assets/config.yaml", headers={"Host": "127.0.0.1:18865"})
         assert r_bad_asset.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "admin-sec")
+    runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
+    oauth = runtime.oauth
+    local_scheme = "http" + "://"
+
+    # 1. Auto-refresh rotates after interval and preserves old passcode during grace window
+    initial_code = oauth.approval_passcode
+    assert initial_code == "654321"
+    oauth._passcode_rotated_at -= 65.0  # past 60s interval, still within 15s grace (60+15=75s)
+    rotated_code = oauth.approval_passcode
+    assert rotated_code != initial_code
+    assert len(rotated_code) == 6
+
+    # Old code still accepted once during grace window
+    ok_grace, reason_grace = oauth.verify_passcode_detailed(initial_code, consume=True)
+    assert ok_grace is True
+    assert reason_grace == "ok_grace"
+    # Grace code is burned after use
+    ok_grace_again, _ = oauth.verify_passcode_detailed(initial_code, consume=True)
+    assert ok_grace_again is False
+
+    # 2. Burn-after-use on current passcode rotates immediately
+    code_before_use = oauth.approval_passcode
+    ok_use, reason_use = oauth.verify_passcode_detailed(code_before_use, consume=True)
+    assert ok_use is True
+    assert reason_use == "ok"
+    assert oauth.approval_passcode != code_before_use
+
+    # 3. Admin hot-rotate endpoint rotates immediately without restart
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=admin_app),
+        base_url=f"{local_scheme}127.0.0.1:18866",
+    ) as admin:
+        code_before_admin = oauth.approval_passcode
+        r_rot = await admin.post(
+            "/admin/oauth/rotate-passcode",
+            headers={"X-Admin-Secret": "admin-sec"},
+            json={},
+        )
+        assert r_rot.status_code == 200
+        rot_body = r_rot.json()
+        assert rot_body["approval_passcode"] != code_before_admin
+        assert rot_body["passcode_refresh_interval_sec"] == 60
+        assert rot_body["passcode_expires_in_sec"] >= 55
+
+    # 4. Five consecutive wrong passcodes force rotation and trigger 429 lockout
+    _, challenge = _pkce_pair()
+    cb_url = "https" + "://client.example/cb"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=data_app),
+        base_url=f"{local_scheme}127.0.0.1:18865",
+    ) as client:
+        r_reg = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Brute Test Client",
+                "redirect_uris": [cb_url],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        cid = r_reg.json()["client_id"]
+        code_before_bf = oauth.approval_passcode
+        statuses = []
+        for _ in range(5):
+            r = await client.post(
+                "/oauth/authorize",
+                data={
+                    "action": "approve",
+                    "client_id": cid,
+                    "redirect_uri": cb_url,
+                    "state": "bf",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "passcode": "000000",
+                },
+            )
+            statuses.append(r.status_code)
+        assert statuses == [403, 403, 403, 403, 429]
+        assert oauth.approval_passcode != code_before_bf
+        # Even the newly rotated valid code is blocked while lockout is active
+        ok_during_lock, lock_reason = oauth.verify_passcode_detailed(oauth.approval_passcode)
+        assert ok_during_lock is False
+        assert lock_reason.startswith("locked:")

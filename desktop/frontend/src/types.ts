@@ -58,6 +58,7 @@ export interface GuiModuleConfig {
   enabled: boolean
   allow_fullscreen_capture: boolean
   allow_clipboard: boolean
+  default_background_mode?: boolean
   max_clipboard_chars: number
   disabled_tools: string[]
   allowed_windows: WindowRuleConfig[]
@@ -104,6 +105,7 @@ export interface OAuthConfig {
   static_redirect_uris: string[]
   access_token_ttl_sec: number
   refresh_token_ttl_sec: number
+  passcode_refresh_interval_sec?: number
   store_path: string
 }
 
@@ -121,6 +123,9 @@ export interface OAuthState {
   enabled: boolean
   allow_dynamic_registration: boolean
   approval_passcode: string
+  passcode_refresh_interval_sec?: number
+  passcode_expires_in_sec?: number
+  passcode_lockout_remaining_sec?: number
   static_client_id: string
   has_static_secret: boolean
   registered_client_count: number

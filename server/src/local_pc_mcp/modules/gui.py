@@ -342,19 +342,19 @@ try {
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "lines": [], "full_text": ""}
 
 
-def _grab_window_pil(win: WindowInfo) -> tuple[Any, str, bool]:
-    """Capture a window as a PIL image, preferring PrintWindow when the window is occluded."""
+def _grab_window_pil(win: WindowInfo, *, prefer_background: bool = False) -> tuple[Any, str, bool]:
+    """Capture a window as a PIL image, preferring PrintWindow when occluded or in background mode."""
     ensure_dpi_aware()
     import mss  # type: ignore
     from PIL import Image as PILImage  # type: ignore
 
     is_fg = _is_window_foreground(win.hwnd)
 
-    # When target window is occluded (not foreground), prefer PrintWindow so we don't capture covering windows
-    if not is_fg:
+    # When background mode is requested or target window is occluded, prefer PrintWindow so we never disturb focus
+    if prefer_background or not is_fg:
         fb = _capture_via_print_window(win.hwnd, win.width, win.height)
         if fb is not None and not _is_all_black(fb):
-            return fb, "print_window", False
+            return fb, "print_window", is_fg
 
     mss_cls = getattr(mss, "MSS", mss.mss)
     with mss_cls() as sct:
@@ -396,8 +396,9 @@ def _capture_window_image(
     quality: int,
     max_width: int,
     include_ocr: bool = False,
+    prefer_background: bool = False,
 ) -> list[ImageContent | TextContent]:
-    pil_img, capture_method, is_fg = _grab_window_pil(win)
+    pil_img, capture_method, is_fg = _grab_window_pil(win, prefer_background=prefer_background)
 
     orig_w, orig_h = pil_img.width, pil_img.height
     raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
@@ -637,6 +638,200 @@ def _capture_fullscreen_image(
     return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
 
 
+_WM_MOUSEMOVE = 0x0200
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_LBUTTONDBLCLK = 0x0203
+_WM_RBUTTONDOWN = 0x0204
+_WM_RBUTTONUP = 0x0205
+_WM_MOUSEWHEEL = 0x020A
+_WM_KEYDOWN = 0x0100
+_WM_KEYUP = 0x0101
+_WM_CHAR = 0x0102
+_MK_LBUTTON = 0x0001
+_MK_RBUTTON = 0x0002
+_CWP_SKIPINVISIBLE = 0x0001
+_CWP_SKIPDISABLED = 0x0002
+
+_VK_MAP: dict[str, int] = {
+    "backspace": 0x08,
+    "tab": 0x09,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "shift": 0x10,
+    "ctrl": 0x11,
+    "control": 0x11,
+    "alt": 0x12,
+    "pause": 0x13,
+    "capslock": 0x14,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "end": 0x23,
+    "home": 0x24,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "insert": 0x2D,
+    "delete": 0x2E,
+    "del": 0x2E,
+}
+for _i in range(1, 13):
+    _VK_MAP[f"f{_i}"] = 0x6F + _i
+
+
+def _make_lparam(x: int, y: int) -> int:
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def _map_key_to_vk(key: str) -> int:
+    k = key.strip().lower()
+    if k in _VK_MAP:
+        return _VK_MAP[k]
+    if len(k) == 1:
+        ch = k.upper()
+        if "A" <= ch <= "Z" or "0" <= ch <= "9":
+            return ord(ch)
+    raise ValueError(f"Unsupported background key '{key}'.")
+
+
+def _resolve_child_window_at(hwnd: int, abs_x: int, abs_y: int) -> tuple[int, int, int]:
+    """Walk visible child controls under screen point (abs_x, abs_y) without focusing or moving the cursor."""
+    if os.name != "nt":
+        raise SandboxViolationError("UNSUPPORTED_OS", "Background GUI input requires Windows.")
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    screen_to_client = user32.ScreenToClient
+    screen_to_client.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    screen_to_client.restype = wintypes.BOOL
+
+    child_from_pt = user32.ChildWindowFromPointEx
+    child_from_pt.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+    child_from_pt.restype = wintypes.HWND
+
+    cur = int(hwnd)
+    flags = _CWP_SKIPINVISIBLE | _CWP_SKIPDISABLED
+    for _ in range(8):
+        pt = wintypes.POINT(int(abs_x), int(abs_y))
+        if not screen_to_client(cur, ctypes.byref(pt)):
+            break
+        nxt = int(child_from_pt(cur, pt, flags) or 0)
+        if not nxt or nxt == cur:
+            return cur, int(pt.x), int(pt.y)
+        cur = nxt
+
+    pt = wintypes.POINT(int(abs_x), int(abs_y))
+    screen_to_client(cur, ctypes.byref(pt))
+    return cur, int(pt.x), int(pt.y)
+
+
+def _post_win_msg(hwnd: int, msg: int, wparam: int, lparam: int) -> bool:
+    from ctypes import wintypes
+
+    post = ctypes.windll.user32.PostMessageW
+    post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    post.restype = wintypes.BOOL
+    return bool(post(int(hwnd), int(msg), int(wparam), int(lparam)))
+
+
+def _bg_mouse_action(
+    win: WindowInfo,
+    action: Literal["click", "double_click", "right_click", "move", "scroll"],
+    abs_x: int,
+    abs_y: int,
+    rel_x: int,
+    rel_y: int,
+    scroll_delta: int = 0,
+) -> dict[str, Any]:
+    """Send silent background mouse messages to the target window without moving the host cursor or focusing."""
+    target_hwnd, client_x, client_y = _resolve_child_window_at(win.hwnd, abs_x, abs_y)
+    lparam = _make_lparam(client_x, client_y)
+
+    if action == "move":
+        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
+    elif action == "click":
+        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
+        _post_win_msg(target_hwnd, _WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
+        time.sleep(0.02)
+        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+    elif action == "double_click":
+        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
+        _post_win_msg(target_hwnd, _WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
+        time.sleep(0.015)
+        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+        time.sleep(0.02)
+        _post_win_msg(target_hwnd, _WM_LBUTTONDBLCLK, _MK_LBUTTON, lparam)
+        time.sleep(0.015)
+        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+    elif action == "right_click":
+        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
+        _post_win_msg(target_hwnd, _WM_RBUTTONDOWN, _MK_RBUTTON, lparam)
+        time.sleep(0.02)
+        _post_win_msg(target_hwnd, _WM_RBUTTONUP, 0, lparam)
+    elif action == "scroll":
+        # WM_MOUSEWHEEL expects screen coordinates in lParam and signed wheel delta in high word of wParam
+        delta_units = int(scroll_delta) if abs(int(scroll_delta)) >= 120 else int(scroll_delta) * 120
+        wparam = (delta_units & 0xFFFF) << 16
+        screen_lparam = _make_lparam(abs_x, abs_y)
+        _post_win_msg(target_hwnd, _WM_MOUSEWHEEL, wparam, screen_lparam)
+
+    return {
+        "window_id": win.hwnd,
+        "target_hwnd": target_hwnd,
+        "action": action,
+        "rel_x": rel_x,
+        "rel_y": rel_y,
+        "client_x": client_x,
+        "client_y": client_y,
+        "background": True,
+        "cursor_moved": False,
+    }
+
+
+def _bg_keyboard_input(
+    win: WindowInfo,
+    *,
+    text: str = "",
+    keys: list[str] | None = None,
+) -> dict[str, Any]:
+    """Send silent background keyboard messages (WM_CHAR / WM_KEYDOWN+WM_KEYUP) without stealing focus."""
+    if os.name != "nt":
+        raise SandboxViolationError("UNSUPPORTED_OS", "Background GUI input requires Windows.")
+    target_hwnd = int(win.hwnd)
+    if keys:
+        vks = [_map_key_to_vk(k) for k in keys]
+        for vk in vks:
+            _post_win_msg(target_hwnd, _WM_KEYDOWN, vk, 0)
+        time.sleep(0.02)
+        for vk in reversed(vks):
+            _post_win_msg(target_hwnd, _WM_KEYUP, vk, 0)
+        return {
+            "window_id": win.hwnd,
+            "keys_sent": list(keys),
+            "background": True,
+            "focus_changed": False,
+        }
+
+    for ch in text:
+        if ch == "\n":
+            _post_win_msg(target_hwnd, _WM_KEYDOWN, 0x0D, 0)
+            _post_win_msg(target_hwnd, _WM_KEYUP, 0x0D, 0)
+        else:
+            _post_win_msg(target_hwnd, _WM_CHAR, ord(ch), 0)
+    return {
+        "window_id": win.hwnd,
+        "chars_typed": len(text),
+        "background": True,
+        "focus_changed": False,
+    }
+
+
 def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     cfg = runtime.config.modules.gui
     if not cfg.enabled:
@@ -685,6 +880,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             description=(
                 "Capture a screenshot of a window by window_id (pass window_id=0 for fullscreen capture when enabled / in Turbo Mode). "
                 "Set include_ocr=true to also attach local OCR text lines with window-relative click coordinates in the text metadata. "
+                "Set background=true to capture via PrintWindow without focusing or disturbing the active window. "
                 "Note: some web MCP hosts filter binary image blocks; in those environments prefer gui_ocr_window or gui_inspect_ui_tree."
             ),
             annotations=ToolAnnotations(
@@ -698,6 +894,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             quality: int = 75,
             max_width: int = 1280,
             include_ocr: bool = False,
+            background: bool | None = None,
         ) -> list[ImageContent | TextContent]:
             if window_id == 0:
                 if not turbo and not cfg.allow_fullscreen_capture:
@@ -708,12 +905,20 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 return _capture_fullscreen_image(
                     runtime, format, quality, max_width, include_ocr=include_ocr
                 )
+            use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _focus_hwnd(win.hwnd)
-            # Refresh geometry after restoring/focusing
-            win = guard.verify_window_allowed(window_id)
+            if not use_bg:
+                _focus_hwnd(win.hwnd)
+                # Refresh geometry after restoring/focusing
+                win = guard.verify_window_allowed(window_id)
             return _capture_window_image(
-                runtime, win, format, quality, max_width, include_ocr=include_ocr
+                runtime,
+                win,
+                format,
+                quality,
+                max_width,
+                include_ocr=include_ocr,
+                prefer_background=use_bg,
             )
 
     if _enabled("gui_ocr_window"):
@@ -722,7 +927,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="gui_ocr_window",
             description=(
                 "Capture a window (or fullscreen when window_id=0 in Turbo Mode) and extract visible text lines "
-                "with window-relative center coordinates (rel_x, rel_y) via local Windows OCR."
+                "with window-relative center coordinates (rel_x, rel_y) via local Windows OCR. "
+                "Set background=true to capture silently without focusing the window."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
@@ -732,6 +938,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         def gui_ocr_window(
             window_id: int = 0,
             language: str = "",
+            background: bool | None = None,
         ) -> dict[str, Any]:
             if window_id == 0:
                 if not turbo and not cfg.allow_fullscreen_capture:
@@ -754,10 +961,14 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     **ocr,
                 }
 
+            use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _focus_hwnd(win.hwnd)
-            win = guard.verify_window_allowed(window_id)
-            pil_img, capture_method, is_fg = _grab_window_pil(win)
+            if not use_bg:
+                _focus_hwnd(win.hwnd)
+                win = guard.verify_window_allowed(window_id)
+                pil_img, capture_method, is_fg = _grab_window_pil(win)
+            else:
+                pil_img, capture_method, is_fg = _grab_window_pil(win, prefer_background=True)
             buf = io.BytesIO()
             pil_img.save(buf, format="PNG")
             saved_path = _save_cache_screenshot(runtime, win.hwnd, buf.getvalue(), "png")
@@ -767,6 +978,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "title": win.title,
                 "process_name": win.process_name,
                 "is_foreground": is_fg,
+                "background": use_bg,
                 "window_bounds": {
                     "left": win.left,
                     "top": win.top,
@@ -797,7 +1009,11 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
         @mcp.tool(
             name="gui_mouse_action",
-            description="Perform a mouse action (click, double_click, right_click, move, scroll) using window-relative coordinates on an allowlisted window.",
+            description=(
+                "Perform a mouse action (click, double_click, right_click, move, scroll) using window-relative coordinates "
+                "on an allowlisted window. Set background=true to inject Win32 window messages silently without stealing "
+                "focus or moving the host mouse cursor (standard desktop apps; some DirectInput games require background=false)."
+            ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
             ),
@@ -809,12 +1025,20 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             rel_x: int,
             rel_y: int,
             scroll_delta: int = 0,
+            background: bool | None = None,
         ) -> dict[str, Any]:
             ensure_dpi_aware()
+            use_bg = cfg.default_background_mode if background is None else bool(background)
+            win = guard.verify_window_allowed(window_id)
+            if use_bg:
+                abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
+                return _bg_mouse_action(
+                    win, action, abs_x, abs_y, rel_x, rel_y, scroll_delta=scroll_delta
+                )
+
             import pyautogui  # type: ignore
 
             pyautogui.FAILSAFE = True
-            win = guard.verify_window_allowed(window_id)
             _focus_hwnd(win.hwnd)
             win = guard.verify_window_allowed(window_id)
             abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
@@ -836,13 +1060,18 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "action": action,
                 "rel_x": rel_x,
                 "rel_y": rel_y,
+                "background": False,
+                "cursor_moved": True,
             }
 
     if _enabled("gui_keyboard_input"):
 
         @mcp.tool(
             name="gui_keyboard_input",
-            description="Type text or press an allowed key combination into an allowlisted window (dangerous system hotkeys are blocked).",
+            description=(
+                "Type text or press an allowed key combination into an allowlisted window (dangerous system hotkeys are blocked). "
+                "Set background=true to inject WM_CHAR/WM_KEYDOWN messages silently without stealing window focus."
+            ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
             ),
@@ -852,13 +1081,24 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             window_id: int,
             text: str = "",
             keys: list[str] | None = None,
+            background: bool | None = None,
         ) -> dict[str, Any]:
+            if not text and not keys:
+                raise ValueError("Provide either 'text' or 'keys'.")
+            use_bg = cfg.default_background_mode if background is None else bool(background)
+            win = guard.verify_window_allowed(window_id)
+
+            if use_bg:
+                if keys:
+                    validated = guard.validate_hotkey(keys)
+                    return _bg_keyboard_input(win, keys=validated)
+                if len(text) > 2000:
+                    raise SandboxViolationError("TEXT_TOO_LONG", "Text input exceeds 2000 character limit.")
+                return _bg_keyboard_input(win, text=text)
+
             import pyautogui  # type: ignore
 
             pyautogui.FAILSAFE = True
-            if not text and not keys:
-                raise ValueError("Provide either 'text' or 'keys'.")
-            win = guard.verify_window_allowed(window_id)
             _focus_hwnd(win.hwnd)
             guard.verify_window_allowed(window_id)
 
@@ -868,7 +1108,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     pyautogui.press(validated[0])
                 else:
                     pyautogui.hotkey(*validated)
-                return {"window_id": win.hwnd, "keys_sent": validated}
+                return {"window_id": win.hwnd, "keys_sent": validated, "background": False}
 
             if len(text) > 2000:
                 raise SandboxViolationError("TEXT_TOO_LONG", "Text input exceeds 2000 character limit.")
@@ -887,7 +1127,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     .replace("~", "{~}")
                 )
                 send_keys(escaped, with_spaces=True)
-            return {"window_id": win.hwnd, "chars_typed": len(text)}
+            return {"window_id": win.hwnd, "chars_typed": len(text), "background": False}
 
     if (cfg.allow_clipboard or turbo) and _enabled("gui_clipboard"):
 

@@ -203,7 +203,7 @@ async def test_oauth_new_device_requires_local_approval_then_auto_trusts_and_rev
                 "state": "st_002",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "passcode": "888666",
+                "passcode": runtime.oauth.approval_passcode,
                 "modules": ["filesystem"],
             },
         )

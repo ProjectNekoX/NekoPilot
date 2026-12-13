@@ -102,8 +102,8 @@
 | `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR | 遮挡窗口自动切换 `PrintWindow` 后台截屏 |
 | `gui_ocr_window` | 调用本地 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，返回窗口相对坐标 `(rel_x, rel_y)` |
 | `gui_inspect_ui_tree` | 读取 Windows UI Automation 控件树及相对坐标 | 校验窗口白名单与最大深度 |
-| `gui_mouse_action` | 执行点击、双击、右键、移动、滚轮操作 | 窗口相对坐标安全裁剪，禁止越界 |
-| `gui_keyboard_input` | 输入文本或发送组合键 | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 |
+| `gui_mouse_action` | 执行点击、双击、右键、移动、滚轮操作（支持 `background=true` 后台消息注入，不占主机光标） | 窗口相对坐标安全裁剪，禁止越界 |
+| `gui_keyboard_input` | 输入文本或发送组合键（支持 `background=true` 静默发送 `WM_CHAR`/`WM_KEYDOWN`） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 |
 | `gui_clipboard` | 读写本机纯文本剪贴板 | 需显式开启 `allow_clipboard`，受 `max_clipboard_chars` 截断限制 |
 
 ### 系统与应用管理 (`system`)
@@ -221,7 +221,7 @@ cd desktop
 - **方式 A · OAuth 2.1 自动发现（推荐）**：
   1. 在 Web 智能体的自定义 MCP 配置中直接填入公网 `/mcp` 地址。
   2. 客户端会自动发现 `/.well-known/oauth-protected-resource` 并跳转至本机授权确认页。
-  3. 输入桌面端「**总览**」页展示的 **6 位确认码**，并在桌面端弹出的新设备 2FA 弹窗中点击「允许并加入信任名单」。
+  3. 输入桌面端「**总览**」页展示的 **6 位动态确认码**（默认每 60 秒自动刷新且用后即焚、带 15 秒宽限期与连续输错 5 次防爆破冷却，亦支持免重启一键热刷新），并在桌面端弹出的新设备 2FA 弹窗中点击「允许并加入信任名单」。
 - **方式 B · 静态 Bearer Token**：
   1. 在「**总览**」页复制主 Bearer Token，以请求头 `Authorization: Bearer <LOCAL_PC_MCP_TOKEN>` 传入。
   2. 首次来自新设备的请求会触发桌面端 2FA 审批弹窗，批准后自动加入本机信任名单，后续免重复确认。

@@ -45,17 +45,18 @@ type TokenEntry struct {
 }
 
 type OAuthConfig struct {
-	Enabled                  bool     `yaml:"enabled" json:"enabled"`
-	AllowDynamicRegistration bool     `yaml:"allow_dynamic_registration" json:"allow_dynamic_registration"`
-	ApprovalPasscodeEnv      string   `yaml:"approval_passcode_env,omitempty" json:"approval_passcode_env,omitempty"`
-	ApprovalPasscode         string   `yaml:"approval_passcode,omitempty" json:"approval_passcode"`
-	StaticClientID           string   `yaml:"static_client_id" json:"static_client_id"`
-	StaticClientSecretEnv    string   `yaml:"static_client_secret_env,omitempty" json:"static_client_secret_env,omitempty"`
-	StaticClientSecret       string   `yaml:"static_client_secret,omitempty" json:"static_client_secret"`
-	StaticRedirectURIs       []string `yaml:"static_redirect_uris" json:"static_redirect_uris"`
-	AccessTokenTTLSec        int      `yaml:"access_token_ttl_sec" json:"access_token_ttl_sec"`
-	RefreshTokenTTLSec       int      `yaml:"refresh_token_ttl_sec" json:"refresh_token_ttl_sec"`
-	StorePath                string   `yaml:"store_path" json:"store_path"`
+	Enabled                    bool     `yaml:"enabled" json:"enabled"`
+	AllowDynamicRegistration   bool     `yaml:"allow_dynamic_registration" json:"allow_dynamic_registration"`
+	ApprovalPasscodeEnv        string   `yaml:"approval_passcode_env,omitempty" json:"approval_passcode_env,omitempty"`
+	ApprovalPasscode           string   `yaml:"approval_passcode,omitempty" json:"approval_passcode"`
+	StaticClientID             string   `yaml:"static_client_id" json:"static_client_id"`
+	StaticClientSecretEnv      string   `yaml:"static_client_secret_env,omitempty" json:"static_client_secret_env,omitempty"`
+	StaticClientSecret         string   `yaml:"static_client_secret,omitempty" json:"static_client_secret"`
+	StaticRedirectURIs         []string `yaml:"static_redirect_uris" json:"static_redirect_uris"`
+	AccessTokenTTLSec          int      `yaml:"access_token_ttl_sec" json:"access_token_ttl_sec"`
+	RefreshTokenTTLSec         int      `yaml:"refresh_token_ttl_sec" json:"refresh_token_ttl_sec"`
+	PasscodeRefreshIntervalSec *int     `yaml:"passcode_refresh_interval_sec,omitempty" json:"passcode_refresh_interval_sec"`
+	StorePath                  string   `yaml:"store_path" json:"store_path"`
 }
 
 type DeviceTrustConfig struct {
@@ -105,6 +106,7 @@ type GuiModuleConfig struct {
 	Enabled                bool               `yaml:"enabled" json:"enabled"`
 	AllowFullscreenCapture bool               `yaml:"allow_fullscreen_capture" json:"allow_fullscreen_capture"`
 	AllowClipboard         bool               `yaml:"allow_clipboard" json:"allow_clipboard"`
+	DefaultBackgroundMode  bool               `yaml:"default_background_mode" json:"default_background_mode"`
 	MaxClipboardChars      int                `yaml:"max_clipboard_chars" json:"max_clipboard_chars"`
 	DisabledTools          []string           `yaml:"disabled_tools" json:"disabled_tools"`
 	AllowedWindows         []WindowRuleConfig `yaml:"allowed_windows" json:"allowed_windows"`
@@ -185,6 +187,10 @@ func GeneratePasscode() string {
 	return fmt.Sprintf("%06d", n.Int64()+100000)
 }
 
+func intPtr(v int) *int {
+	return &v
+}
+
 func GenerateOAuthSecret() string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
@@ -232,9 +238,10 @@ func DefaultConfig(baseDir string) AppConfig {
 				StaticClientSecretEnv:    DefaultOAuthClientSecretEnvVar,
 				StaticClientSecret:       GenerateOAuthSecret(),
 				StaticRedirectURIs:       []string{},
-				AccessTokenTTLSec:        3600,
-				RefreshTokenTTLSec:       2592000,
-				StorePath:                "./logs/oauth_store.json",
+				AccessTokenTTLSec:          3600,
+				RefreshTokenTTLSec:         2592000,
+				PasscodeRefreshIntervalSec: intPtr(60),
+				StorePath:                  "./logs/oauth_store.json",
 			},
 			DeviceTrust: DeviceTrustConfig{
 				Enabled:            true,
@@ -364,6 +371,9 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	}
 	if cfg.Auth.OAuth.StaticRedirectURIs == nil {
 		cfg.Auth.OAuth.StaticRedirectURIs = []string{}
+	}
+	if cfg.Auth.OAuth.PasscodeRefreshIntervalSec == nil {
+		cfg.Auth.OAuth.PasscodeRefreshIntervalSec = intPtr(60)
 	}
 	// Backfill DeviceTrust defaults for existing config.yaml created before Device Trust 2FA
 	if cfg.Auth.DeviceTrust.StorePath == "" && cfg.Auth.DeviceTrust.ApprovalTimeoutSec == 0 {

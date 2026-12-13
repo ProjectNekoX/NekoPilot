@@ -567,21 +567,39 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
             <Search className="h-3.5 w-3.5" />
             {scanningWins ? '扫描中...' : '扫描当前窗口并加白'}
           </button>
-          <div className="ml-auto flex items-center gap-2 text-xs" style={{ color: 'var(--muted)' }}>
-            <span>允许纯文本剪贴板</span>
-            <PillSwitch
-              label="剪贴板权限"
-              checked={draft.modules.gui.allow_clipboard}
-              onChange={(checked) =>
-                setDraft({
-                  ...draft,
-                  modules: {
-                    ...draft.modules,
-                    gui: { ...draft.modules.gui, allow_clipboard: checked },
-                  },
-                })
-              }
-            />
+          <div className="ml-auto flex flex-wrap items-center gap-4 text-xs" style={{ color: 'var(--muted)' }}>
+            <div className="flex items-center gap-2" title="默认使用 Win32 窗口消息与 PrintWindow 后台操控，不抢焦点、不移动主机光标（少数直连输入的游戏可单次传 background=false 回退前台）">
+              <span>默认后台静默操控（不占光标）</span>
+              <PillSwitch
+                label="默认后台静默操控"
+                checked={Boolean(draft.modules.gui.default_background_mode)}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    modules: {
+                      ...draft.modules,
+                      gui: { ...draft.modules.gui, default_background_mode: checked },
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <span>允许纯文本剪贴板</span>
+              <PillSwitch
+                label="剪贴板权限"
+                checked={draft.modules.gui.allow_clipboard}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    modules: {
+                      ...draft.modules,
+                      gui: { ...draft.modules.gui, allow_clipboard: checked },
+                    },
+                  })
+                }
+              />
+            </div>
           </div>
         </div>
 
@@ -790,6 +808,32 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 })
               }
             />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span style={{ color: 'var(--muted)' }}>授权确认码自动刷新</span>
+            <select
+              value={draft.auth.oauth?.passcode_refresh_interval_sec ?? 60}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  auth: {
+                    ...draft.auth,
+                    oauth: {
+                      ...draft.auth.oauth,
+                      passcode_refresh_interval_sec: Number(e.target.value),
+                    },
+                  },
+                })
+              }
+              className="neko-input py-1 px-2 text-xs"
+              style={{ width: 'auto' }}
+            >
+              <option value={30}>每 30 秒刷新（用后即焚）</option>
+              <option value={60}>每 60 秒刷新（推荐）</option>
+              <option value={120}>每 2 分钟刷新</option>
+              <option value={300}>每 5 分钟刷新</option>
+              <option value={0}>关闭自动刷新（静态码）</option>
+            </select>
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">

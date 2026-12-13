@@ -65,13 +65,16 @@ type OAuthSession struct {
 }
 
 type OAuthState struct {
-	Enabled                  bool           `json:"enabled"`
-	AllowDynamicRegistration bool           `json:"allow_dynamic_registration"`
-	ApprovalPasscode         string         `json:"approval_passcode"`
-	StaticClientID           string         `json:"static_client_id"`
-	HasStaticSecret          bool           `json:"has_static_secret"`
-	RegisteredClientCount    int            `json:"registered_client_count"`
-	Sessions                 []OAuthSession `json:"sessions"`
+	Enabled                     bool           `json:"enabled"`
+	AllowDynamicRegistration    bool           `json:"allow_dynamic_registration"`
+	ApprovalPasscode            string         `json:"approval_passcode"`
+	PasscodeRefreshIntervalSec  int            `json:"passcode_refresh_interval_sec"`
+	PasscodeExpiresInSec        int            `json:"passcode_expires_in_sec"`
+	PasscodeLockoutRemainingSec int            `json:"passcode_lockout_remaining_sec"`
+	StaticClientID              string         `json:"static_client_id"`
+	HasStaticSecret             bool           `json:"has_static_secret"`
+	RegisteredClientCount       int            `json:"registered_client_count"`
+	Sessions                    []OAuthSession `json:"sessions"`
 }
 
 type PendingApproval struct {
@@ -194,6 +197,15 @@ func (c *Client) DiscoverWindows(ctx context.Context) ([]DiscoveredWindow, error
 func (c *Client) GetOAuthState(ctx context.Context) (OAuthState, error) {
 	var st OAuthState
 	err := c.doJSON(ctx, http.MethodGet, "/admin/oauth/state", nil, &st)
+	if st.Sessions == nil {
+		st.Sessions = []OAuthSession{}
+	}
+	return st, err
+}
+
+func (c *Client) RotateOAuthPasscode(ctx context.Context) (OAuthState, error) {
+	var st OAuthState
+	err := c.doJSON(ctx, http.MethodPost, "/admin/oauth/rotate-passcode", map[string]string{}, &st)
 	if st.Sessions == nil {
 		st.Sessions = []OAuthSession{}
 	}

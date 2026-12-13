@@ -89,6 +89,11 @@ class OAuthManager:
             self._cfg.resolve_approval_passcode()
             or f"{secrets.randbelow(900000) + 100000}"
         )
+        self._passcode_rotated_at: float = time.time()
+        self._prev_passcode: str = ""
+        self._prev_passcode_expires_at: float = 0.0
+        self._passcode_failed_attempts: int = 0
+        self._passcode_lockout_until: float = 0.0
 
         self._load_store()
         self._register_static_client()
@@ -97,9 +102,52 @@ class OAuthManager:
     def enabled(self) -> bool:
         return self._cfg.enabled
 
+    def _generate_new_passcode_locked(self) -> str:
+        for _ in range(8):
+            candidate = f"{secrets.randbelow(900000) + 100000}"
+            if candidate != self._effective_passcode:
+                return candidate
+        return f"{secrets.randbelow(900000) + 100000}"
+
+    def _maybe_auto_rotate_locked(self, now: float) -> None:
+        interval = int(self._cfg.passcode_refresh_interval_sec)
+        if interval <= 0:
+            return
+        elapsed = now - self._passcode_rotated_at
+        if elapsed < interval:
+            return
+        grace = int(self._cfg.passcode_grace_sec)
+        grace_deadline = self._passcode_rotated_at + interval + grace
+        if grace > 0 and now < grace_deadline:
+            self._prev_passcode = self._effective_passcode
+            self._prev_passcode_expires_at = grace_deadline
+        else:
+            self._prev_passcode = ""
+            self._prev_passcode_expires_at = 0.0
+        self._effective_passcode = self._generate_new_passcode_locked()
+        self._passcode_rotated_at = now
+
+    def rotate_passcode(self, *, keep_grace: bool = False) -> str:
+        """Immediately rotate the 6-digit approval passcode (hot-rotation, no restart needed)."""
+        with self._lock:
+            now = time.time()
+            grace = int(self._cfg.passcode_grace_sec)
+            if keep_grace and grace > 0:
+                self._prev_passcode = self._effective_passcode
+                self._prev_passcode_expires_at = now + grace
+            else:
+                self._prev_passcode = ""
+                self._prev_passcode_expires_at = 0.0
+            self._effective_passcode = self._generate_new_passcode_locked()
+            self._passcode_rotated_at = now
+            self._passcode_failed_attempts = 0
+            return self._effective_passcode
+
     @property
     def approval_passcode(self) -> str:
-        return self._effective_passcode
+        with self._lock:
+            self._maybe_auto_rotate_locked(time.time())
+            return self._effective_passcode
 
     def _register_static_client(self) -> None:
         cid = self._cfg.static_client_id.strip()
@@ -209,18 +257,58 @@ class OAuthManager:
         principal, _ = self.diagnose_access_token(presented, device_trust=device_trust)
         return principal
 
-    def verify_passcode(self, presented: str) -> bool:
-        """Accept either the OAuth approval passcode OR any valid primary static Bearer token."""
+    def verify_passcode_detailed(
+        self, presented: str, *, consume: bool = False
+    ) -> tuple[bool, str]:
+        """Verify approval passcode (with auto-refresh, grace window, burn-after-use, and brute-force lockout)."""
         p = presented.strip()
-        if not p:
-            return False
-        if hmac.compare_digest(p, self._effective_passcode):
-            return True
-        for entry in self._config.auth.tokens:
-            secret = entry.resolve_secret()
-            if secret and hmac.compare_digest(p, secret):
-                return True
-        return False
+        now = time.time()
+        with self._lock:
+            self._maybe_auto_rotate_locked(now)
+            if now < self._passcode_lockout_until:
+                remain = max(1, int(self._passcode_lockout_until - now + 0.99))
+                return False, f"locked:{remain}"
+            if not p:
+                return False, "empty"
+
+            if hmac.compare_digest(p, self._effective_passcode):
+                self._passcode_failed_attempts = 0
+                if consume and int(self._cfg.passcode_refresh_interval_sec) > 0:
+                    self.rotate_passcode(keep_grace=False)
+                return True, "ok"
+
+            if (
+                self._prev_passcode
+                and now <= self._prev_passcode_expires_at
+                and hmac.compare_digest(p, self._prev_passcode)
+            ):
+                self._passcode_failed_attempts = 0
+                if consume:
+                    self._prev_passcode = ""
+                    self._prev_passcode_expires_at = 0.0
+                return True, "ok_grace"
+
+            for entry in self._config.auth.tokens:
+                secret = entry.resolve_secret()
+                if secret and hmac.compare_digest(p, secret):
+                    self._passcode_failed_attempts = 0
+                    return True, "ok_token"
+
+            self._passcode_failed_attempts += 1
+            max_fails = max(1, int(self._cfg.passcode_max_failures))
+            if self._passcode_failed_attempts >= max_fails:
+                self._passcode_failed_attempts = 0
+                self.rotate_passcode(keep_grace=False)
+                lock_sec = max(0, int(self._cfg.passcode_lockout_sec))
+                if lock_sec > 0:
+                    self._passcode_lockout_until = now + lock_sec
+                    return False, f"locked:{lock_sec}"
+            return False, "invalid"
+
+    def verify_passcode(self, presented: str, *, consume: bool = False) -> bool:
+        """Accept either the OAuth approval passcode OR any valid primary static Bearer token."""
+        ok, _ = self.verify_passcode_detailed(presented, consume=consume)
+        return ok
 
     def register_dynamic_client(self, body: dict[str, Any]) -> OAuthClient:
         redirect_uris = body.get("redirect_uris")
@@ -439,6 +527,18 @@ class OAuthManager:
     def snapshot_admin_state(self) -> dict[str, Any]:
         now = time.time()
         with self._lock:
+            self._maybe_auto_rotate_locked(now)
+            interval = int(self._cfg.passcode_refresh_interval_sec)
+            expires_in = (
+                max(0, int(round(self._passcode_rotated_at + interval - now)))
+                if interval > 0
+                else 0
+            )
+            lockout_remain = (
+                max(0, int(self._passcode_lockout_until - now + 0.99))
+                if now < self._passcode_lockout_until
+                else 0
+            )
             sessions = []
             for rec in self._tokens_by_id.values():
                 if rec.revoked or rec.refresh_expires_at <= now:
@@ -458,6 +558,9 @@ class OAuthManager:
                 "enabled": self.enabled,
                 "allow_dynamic_registration": self._cfg.allow_dynamic_registration,
                 "approval_passcode": self._effective_passcode,
+                "passcode_refresh_interval_sec": interval,
+                "passcode_expires_in_sec": expires_in,
+                "passcode_lockout_remaining_sec": lockout_remain,
                 "static_client_id": self._cfg.static_client_id,
                 "has_static_secret": bool(self._cfg.resolve_static_client_secret()),
                 "registered_client_count": len(self._clients),
@@ -675,7 +778,15 @@ def build_oauth_routes(
             return RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302)
 
         enabled_mods = config.modules.enabled_module_names()
-        if not oauth.verify_passcode(passcode):
+        ok_code, code_reason = oauth.verify_passcode_detailed(passcode, consume=True)
+        if not ok_code:
+            if code_reason.startswith("locked:"):
+                remain_sec = code_reason.split(":", 1)[1]
+                err_text = (
+                    f"确认码连续输错次数过多，已强制刷新并临时锁定 {remain_sec} 秒，请稍后查看桌面端最新确认码重试。"
+                )
+            else:
+                err_text = "本地授权确认码不正确或已过期，请在 NekoPilot 桌面端总览页核对最新 6 位确认码。"
             return HTMLResponse(
                 _render_consent_html(
                     client_name=client.client_name,
@@ -687,9 +798,9 @@ def build_oauth_routes(
                     code_challenge_method=code_challenge_method,
                     enabled_modules=enabled_mods,
                     turbo_mode=config.server.turbo_mode,
-                    error_msg="本地授权确认码不正确，请在 NekoPilot 桌面端总览页核对 6 位确认码。",
+                    error_msg=err_text,
                 ),
-                status_code=403,
+                status_code=429 if code_reason.startswith("locked:") else 403,
             )
 
         selected = [str(m) for m in form.getlist("modules") if str(m) in enabled_mods]

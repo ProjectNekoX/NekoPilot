@@ -83,6 +83,22 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             return err
         return JSONResponse(runtime.oauth.snapshot_admin_state())
 
+    async def oauth_rotate_passcode(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        runtime.oauth.rotate_passcode(keep_grace=False)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="oauth_rotate_passcode",
+            args={},
+            decision="ALLOW",
+            status="ROTATED",
+            duration_ms=0.0,
+            message="Rotated OAuth 6-digit approval passcode from desktop console.",
+        )
+        return JSONResponse(runtime.oauth.snapshot_admin_state())
+
     async def oauth_revoke(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
@@ -337,6 +353,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/allowed-hosts", add_allowed_host, methods=["POST"]),
         Route("/admin/windows/discover", discover_windows, methods=["GET"]),
         Route("/admin/oauth/state", oauth_state, methods=["GET"]),
+        Route("/admin/oauth/rotate-passcode", oauth_rotate_passcode, methods=["POST"]),
         Route("/admin/oauth/revoke", oauth_revoke, methods=["POST"]),
         Route("/admin/devices/state", devices_state, methods=["GET"]),
         Route("/admin/devices/approve", devices_approve, methods=["POST"]),

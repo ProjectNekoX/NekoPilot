@@ -196,3 +196,120 @@ async def test_fullscreen_capture_falls_back_when_mss_bitblt_fails(
     cause_text = str(exc_all.value.__cause__)
     assert "BitBlt" in cause_text
     assert "gui_inspect_ui_tree" in cause_text
+
+
+@pytest.mark.asyncio
+async def test_gui_background_mode_does_not_focus_or_move_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "sandbox"
+    ws.mkdir(exist_ok=True)
+    cfg = AppConfig(
+        server=ServerConfig(
+            turbo_mode=False,
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            gui=GuiModuleConfig(
+                enabled=True,
+                default_background_mode=True,
+                allowed_windows=[WindowRuleConfig(process_name="notepad.exe", title_regex=".*")],
+            ),
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+
+    fake_win = WindowInfo(
+        hwnd=223344,
+        title="BG Notepad",
+        process_name="notepad.exe",
+        pid=9001,
+        left=100,
+        top=200,
+        width=800,
+        height=600,
+    )
+    monkeypatch.setattr(gui_mod.GuiGuard, "verify_window_allowed", lambda self, wid: fake_win)
+    monkeypatch.setattr(gui_mod, "ensure_dpi_aware", lambda: None)
+
+    focus_calls: list[int] = []
+    monkeypatch.setattr(gui_mod, "_focus_hwnd", lambda hwnd: focus_calls.append(hwnd))
+
+    # Fail test if foreground pyautogui is accidentally touched in background mode
+    monkeypatch.setitem(
+        sys.modules,
+        "pyautogui",
+        SimpleNamespace(
+            FAILSAFE=True,
+            click=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("host cursor moved!")),
+            write=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("foreground keyboard used!")),
+        ),
+    )
+
+    posted_msgs: list[tuple[int, int, int, int]] = []
+    monkeypatch.setattr(gui_mod, "_resolve_child_window_at", lambda hwnd, ax, ay: (556677, ax - 100, ay - 200))
+    monkeypatch.setattr(
+        gui_mod,
+        "_post_win_msg",
+        lambda hwnd, msg, wp, lp: posted_msgs.append((hwnd, msg, wp, lp)) or True,
+    )
+
+    # 1. Background mouse click sends WM_MOUSEMOVE + WM_LBUTTONDOWN + WM_LBUTTONUP without focusing
+    res_click = await mcp.call_tool(
+        "gui_mouse_action",
+        {"window_id": 223344, "action": "click", "rel_x": 120, "rel_y": 80},
+    )
+    click_data = json.loads(res_click.content[0].text)
+    assert click_data["background"] is True
+    assert click_data["cursor_moved"] is False
+    assert click_data["target_hwnd"] == 556677
+    assert focus_calls == []
+    assert [m[1] for m in posted_msgs] == [
+        gui_mod._WM_MOUSEMOVE,
+        gui_mod._WM_LBUTTONDOWN,
+        gui_mod._WM_LBUTTONUP,
+    ]
+
+    # 2. Background keyboard text & keys send WM_CHAR / WM_KEYDOWN+KEYUP without focusing
+    posted_msgs.clear()
+    res_type = await mcp.call_tool("gui_keyboard_input", {"window_id": 223344, "text": "Hi"})
+    type_data = json.loads(res_type.content[0].text)
+    assert type_data["background"] is True
+    assert type_data["focus_changed"] is False
+    assert [m[1] for m in posted_msgs] == [gui_mod._WM_CHAR, gui_mod._WM_CHAR]
+    assert [m[2] for m in posted_msgs] == [ord("H"), ord("i")]
+
+    posted_msgs.clear()
+    res_keys = await mcp.call_tool("gui_keyboard_input", {"window_id": 223344, "keys": ["ctrl", "a"]})
+    keys_data = json.loads(res_keys.content[0].text)
+    assert keys_data["background"] is True
+    assert keys_data["keys_sent"] == ["ctrl", "a"]
+    assert [m[1] for m in posted_msgs] == [
+        gui_mod._WM_KEYDOWN,
+        gui_mod._WM_KEYDOWN,
+        gui_mod._WM_KEYUP,
+        gui_mod._WM_KEYUP,
+    ]
+    assert focus_calls == []
+
+    # 3. Background OCR skips _focus_hwnd and passes prefer_background=True
+    grab_flags: list[bool] = []
+    fake_img = PILImage.new("RGB", (800, 600), color=(20, 30, 40))
+    monkeypatch.setattr(
+        gui_mod,
+        "_grab_window_pil",
+        lambda w, prefer_background=False: grab_flags.append(prefer_background) or (fake_img, "print_window", False),
+    )
+    monkeypatch.setattr(
+        gui_mod,
+        "_run_winrt_ocr",
+        lambda path, scale_x=1.0, scale_y=1.0, language="": {"ok": True, "lines": [], "full_text": ""},
+    )
+    res_ocr = await mcp.call_tool("gui_ocr_window", {"window_id": 223344})
+    ocr_data = json.loads(res_ocr.content[0].text)
+    assert ocr_data["background"] is True
+    assert grab_flags == [True]
+    assert focus_calls == []
