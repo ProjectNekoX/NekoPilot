@@ -902,3 +902,21 @@ async def test_gui_control_indicator_switch_on_and_off(
         {"window_id": 334455, "action": "click", "rel_x": 100, "rel_y": 100},
     )
     assert shown == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only Win32 ctypes check")
+def test_gui_indicator_win32_apis_use_64bit_safe_handles() -> None:
+    from ctypes import wintypes
+    from local_pc_mcp.modules import gui_indicator as ind_mod
+
+    user32, gdi32 = ind_mod._load_win32_apis()
+    # Second argument of SetWindowPos (hWndInsertAfter = HWND_TOPMOST/-1) MUST be HWND (64-bit on amd64)
+    assert user32.SetWindowPos.argtypes[0] is wintypes.HWND
+    assert user32.SetWindowPos.argtypes[1] is wintypes.HWND
+    assert user32.PostMessageW.argtypes[0] is wintypes.HWND
+    # GDI handle creators must return 64-bit handle types instead of signed 32-bit c_int
+    assert gdi32.CreateFontW.restype is wintypes.HFONT
+    assert gdi32.CreateSolidBrush.restype is wintypes.HBRUSH
+    assert gdi32.CreatePen.restype is wintypes.HPEN
+    assert gdi32.CreateRoundRectRgn.restype is wintypes.HRGN
+    assert gdi32.SelectObject.restype is wintypes.HGDIOBJ
