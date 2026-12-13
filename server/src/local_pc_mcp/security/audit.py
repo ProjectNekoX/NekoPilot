@@ -107,33 +107,147 @@ def sanitize_args(args: dict[str, Any], max_str_len: int = 240) -> dict[str, Any
     return result if isinstance(result, dict) else {}
 
 
+_DATE_STR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 class AuditLogger:
-    """Thread-safe JSONL writer + async pub/sub queue for live desktop streaming."""
+    """Thread-safe daily-rotated JSONL writer + async pub/sub queue for live desktop streaming."""
 
     def __init__(self, log_path: Path, max_memory_events: int = 500) -> None:
         self.log_path = log_path
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._stem = log_path.stem or "audit"
+        self._suffix = log_path.suffix or ".jsonl"
+        self._daily_name_re = re.compile(
+            rf"^{re.escape(self._stem)}-(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(self._suffix)}$"
+        )
         self._file_lock = threading.Lock()
         self._recent: deque[dict[str, Any]] = deque(maxlen=max_memory_events)
+        self._active_date: str = self.today_str()
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = (
             set()
         )
         self._sub_lock = threading.Lock()
         self._load_tail()
 
-    def _load_tail(self) -> None:
-        if not self.log_path.exists():
-            return
+    @staticmethod
+    def today_str() -> str:
+        """Return current local calendar date string (YYYY-MM-DD)."""
+        return datetime.now().astimezone().strftime("%Y-%m-%d")
+
+    def path_for_date(self, date_str: str) -> Path:
+        cleaned = date_str.strip()
+        if cleaned == "legacy":
+            return self.log_path
+        if not _DATE_STR_RE.match(cleaned):
+            raise ValueError(f"Invalid audit log date: {date_str!r} (expected YYYY-MM-DD or 'legacy')")
+        return self.log_path.parent / f"{self._stem}-{cleaned}{self._suffix}"
+
+    @property
+    def current_log_path(self) -> Path:
+        return self.path_for_date(self.today_str())
+
+    def _read_events_from_file(self, path: Path, max_tail: int | None = None) -> list[dict[str, Any]]:
+        if not path.exists():
+            return []
         try:
-            lines = self.log_path.read_text(encoding="utf-8").splitlines()
-            for line in lines[-self._recent.maxlen :]:
-                if line.strip():
-                    try:
-                        self._recent.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except Exception:
-            pass
+            return []
+        if max_tail is not None and len(lines) > max_tail:
+            lines = lines[-max_tail:]
+        events: list[dict[str, Any]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    events.append(parsed)
+            except json.JSONDecodeError:
+                continue
+        return events
+
+    def _load_tail(self) -> None:
+        today = self.today_str()
+        self._active_date = today
+        self._recent.clear()
+        daily_path = self.path_for_date(today)
+        for ev in self._read_events_from_file(daily_path, max_tail=self._recent.maxlen):
+            self._recent.append(ev)
+
+    def _ensure_active_day_locked(self) -> str:
+        today = self.today_str()
+        if today != self._active_date:
+            self._active_date = today
+            self._recent.clear()
+            daily_path = self.path_for_date(today)
+            for ev in self._read_events_from_file(daily_path, max_tail=self._recent.maxlen):
+                self._recent.append(ev)
+        return today
+
+    def list_dates(self) -> list[dict[str, Any]]:
+        """List all available daily audit log files (newest first) plus legacy single-file archive if present."""
+        today = self.today_str()
+        entries: dict[str, dict[str, Any]] = {}
+        legacy_entry: dict[str, Any] | None = None
+
+        def _count_lines(path: Path) -> tuple[int, int]:
+            try:
+                st = path.stat()
+                size = int(st.st_size)
+                if size == 0:
+                    return 0, 0
+                with path.open("rb") as fh:
+                    count = sum(1 for raw in fh if raw.strip())
+                return count, size
+            except OSError:
+                return 0, 0
+
+        with self._file_lock:
+            parent = self.log_path.parent
+            if parent.exists():
+                for child in parent.iterdir():
+                    if not child.is_file():
+                        continue
+                    m = self._daily_name_re.match(child.name)
+                    if m:
+                        d_str = m.group(1)
+                        cnt, sz = _count_lines(child)
+                        entries[d_str] = {
+                            "date": d_str,
+                            "filename": child.name,
+                            "count": cnt,
+                            "size_bytes": sz,
+                            "is_today": d_str == today,
+                            "is_legacy": False,
+                        }
+                if self.log_path.exists() and self.log_path.is_file():
+                    cnt, sz = _count_lines(self.log_path)
+                    if cnt > 0:
+                        legacy_entry = {
+                            "date": "legacy",
+                            "filename": self.log_path.name,
+                            "count": cnt,
+                            "size_bytes": sz,
+                            "is_today": False,
+                            "is_legacy": True,
+                        }
+
+        if today not in entries:
+            entries[today] = {
+                "date": today,
+                "filename": self.path_for_date(today).name,
+                "count": 0,
+                "size_bytes": 0,
+                "is_today": True,
+                "is_legacy": False,
+            }
+
+        ordered = [entries[k] for k in sorted(entries.keys(), reverse=True)]
+        if legacy_entry is not None:
+            ordered.append(legacy_entry)
+        return ordered
 
     def record_sync(
         self,
@@ -161,8 +275,10 @@ class AuditLogger:
         }
         line = json.dumps(event, ensure_ascii=False)
         with self._file_lock:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.log_path.open("a", encoding="utf-8") as fh:
+            today = self._ensure_active_day_locked()
+            target_path = self.path_for_date(today)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            with target_path.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
             self._recent.append(event)
 
@@ -198,9 +314,16 @@ class AuditLogger:
         limit: int = 100,
         module: str | None = None,
         decision: str | None = None,
+        date: str | None = None,
     ) -> list[dict[str, Any]]:
+        cleaned_date = (date or "").strip()
         with self._file_lock:
-            items = list(self._recent)
+            today = self._ensure_active_day_locked()
+            if not cleaned_date or cleaned_date == today:
+                items = list(self._recent)
+            else:
+                target_path = self.path_for_date(cleaned_date)
+                items = self._read_events_from_file(target_path)
         if module:
             items = [e for e in items if e.get("module") == module]
         if decision:

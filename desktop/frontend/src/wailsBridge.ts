@@ -1,6 +1,7 @@
 import type {
   AppChangelog,
   AppConfig,
+  AuditDatesResponse,
   AuditEvent,
   CacheCleanResult,
   CacheStats,
@@ -56,6 +57,13 @@ interface WailsAppBinding {
   TriggerPanic(reason: string): Promise<void>
   ResumeFromPanic(): Promise<void>
   GetRecentAudit(limit: number, module: string, decision: string): Promise<AuditEvent[]>
+  GetAuditDates(): Promise<AuditDatesResponse>
+  GetAuditByDate(
+    date: string,
+    limit: number,
+    module: string,
+    decision: string,
+  ): Promise<AuditEvent[]>
   GetRecentFileChanges(limit: number): Promise<FileChangeRecord[]>
   GetFileChangeDiff(changeID: string): Promise<FileChangeDiff>
   RollbackFileChange(changeID: string): Promise<RollbackResult>
@@ -144,6 +152,9 @@ export const backend = {
   resumeFromPanic: () => getApp().ResumeFromPanic(),
   getRecentAudit: (limit = 150, module = '', decision = '') =>
     getApp().GetRecentAudit(limit, module, decision),
+  getAuditDates: () => getApp().GetAuditDates(),
+  getAuditByDate: (date: string, limit = 500, module = '', decision = '') =>
+    getApp().GetAuditByDate(date, limit, module, decision),
   getRecentFileChanges: (limit = 100) => getApp().GetRecentFileChanges(limit),
   getFileChangeDiff: (changeID: string) => getApp().GetFileChangeDiff(changeID),
   rollbackFileChange: (changeID: string) => getApp().RollbackFileChange(changeID),

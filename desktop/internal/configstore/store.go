@@ -124,6 +124,7 @@ type SystemModuleConfig struct {
 	Enabled              bool                      `yaml:"enabled" json:"enabled"`
 	ExposeProcessCmdline bool                      `yaml:"expose_process_cmdline" json:"expose_process_cmdline"`
 	AllowElevatedLaunch  bool                      `yaml:"allow_elevated_launch" json:"allow_elevated_launch"`
+	AllowEngineRestart   bool                      `yaml:"allow_engine_restart" json:"allow_engine_restart"`
 	DisabledTools        []string                  `yaml:"disabled_tools" json:"disabled_tools"`
 	AllowedApps          map[string]AppAliasConfig `yaml:"allowed_apps" json:"allowed_apps"`
 }

@@ -37,6 +37,10 @@ type Supervisor struct {
 
 const maxServerLogBytes int64 = 5 * 1024 * 1024
 
+// GracefulRestartExitCode is emitted by the Python engine when an opt-in controlled
+// MCP restart (sys_restart_engine) is requested. Supervisor automatically relaunches.
+const GracefulRestartExitCode = 75
+
 func New(repoRoot, configPath, adminSecret string, onLog func(string), onState func(EngineState)) *Supervisor {
 	return &Supervisor{
 		repoRoot:    repoRoot,
@@ -261,19 +265,39 @@ func (s *Supervisor) pipeLogs(r io.Reader, prefix string) {
 
 func (s *Supervisor) waitExit(cmd *exec.Cmd) {
 	err := cmd.Wait()
+	restartRequested := false
 	s.mu.Lock()
 	if s.cmd == cmd {
 		s.running = false
 		s.cmd = nil
-		if err != nil {
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == GracefulRestartExitCode {
+			restartRequested = true
+			s.lastError = ""
+			line := fmt.Sprintf("[supervisor] Engine requested controlled restart (exit %d); relaunching...", GracefulRestartExitCode)
+			if len(s.logs) >= 200 {
+				s.logs = s.logs[1:]
+			}
+			s.logs = append(s.logs, line)
+			s.appendLogFileLocked(line)
+		} else if err != nil {
 			s.lastError = err.Error()
 		}
 		s.closeLogFileLocked()
 	}
 	state := s.stateLocked()
+	onLog := s.onLog
 	s.mu.Unlock()
 
+	if restartRequested && onLog != nil {
+		onLog(fmt.Sprintf("[supervisor] Engine requested controlled restart (exit %d); relaunching...", GracefulRestartExitCode))
+	}
 	if s.onState != nil {
 		s.onState(state)
+	}
+	if restartRequested {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			_ = s.Start()
+		}()
 	}
 }

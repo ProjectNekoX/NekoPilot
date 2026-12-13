@@ -277,6 +277,16 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             }
         )
 
+    async def audit_dates(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(
+            {
+                "today": runtime.audit.today_str(),
+                "dates": runtime.audit.list_dates(),
+            }
+        )
+
     async def audit_recent(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
@@ -287,8 +297,24 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         limit = max(1, min(limit, 500))
         module = request.query_params.get("module") or None
         decision = request.query_params.get("decision") or None
-        events = runtime.audit.recent(limit=limit, module=module, decision=decision)
-        return JSONResponse({"events": events})
+        date_str = request.query_params.get("date") or None
+        try:
+            events = runtime.audit.recent(
+                limit=limit,
+                module=module,
+                decision=decision,
+                date=date_str,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": "INVALID_DATE", "detail": str(exc)}, status_code=400)
+        today = runtime.audit.today_str()
+        return JSONResponse(
+            {
+                "events": events,
+                "date": (date_str or today),
+                "today": today,
+            }
+        )
 
     async def changes_recent(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
@@ -492,6 +518,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/devices/approve", devices_approve, methods=["POST"]),
         Route("/admin/devices/deny", devices_deny, methods=["POST"]),
         Route("/admin/devices/remove", devices_remove, methods=["POST"]),
+        Route("/admin/audit/dates", audit_dates, methods=["GET"]),
         Route("/admin/audit/recent", audit_recent, methods=["GET"]),
         Route("/admin/audit/stream", audit_stream, methods=["GET"]),
         Route("/admin/changes/recent", changes_recent, methods=["GET"]),

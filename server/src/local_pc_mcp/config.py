@@ -198,6 +198,7 @@ class SystemModuleConfig(BaseModel):
     enabled: bool = True
     expose_process_cmdline: bool = False
     allow_elevated_launch: bool = False
+    allow_engine_restart: bool = False
     disabled_tools: list[str] = Field(default_factory=list)
     allowed_apps: dict[str, AppAliasConfig] = Field(default_factory=dict)
 

@@ -76,6 +76,7 @@ export interface SystemModuleConfig {
   enabled: boolean
   expose_process_cmdline: boolean
   allow_elevated_launch?: boolean
+  allow_engine_restart?: boolean
   disabled_tools: string[]
   allowed_apps: Record<string, AppAliasConfig>
 }
@@ -259,6 +260,20 @@ export interface AuditEvent {
   status: string
   duration_ms: number
   message: string
+}
+
+export interface AuditDateEntry {
+  date: string
+  filename: string
+  count: number
+  size_bytes: number
+  is_today: boolean
+  is_legacy: boolean
+}
+
+export interface AuditDatesResponse {
+  today: string
+  dates: AuditDateEntry[]
 }
 
 export interface DiffLine {

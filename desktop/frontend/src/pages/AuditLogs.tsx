@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  Calendar,
   CheckCheck,
   CheckCircle2,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react'
 import type {
   AppConfig,
+  AuditDateEntry,
   AuditEvent,
   FileChangeDiff,
   FileChangeRecord,
@@ -151,15 +153,28 @@ function PanelLoadingOverlay({ label }: { label: string }) {
   )
 }
 
+function getLocalTodayStr(): string {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
 export default function AuditLogs({ events, config, onReload, onNotify }: Props) {
   const [subTab, setSubTab] = useState<AuditSubTab>('stream')
   const [refreshing, setRefreshing] = useState(false)
 
-  // 1. Audit stream filters
+  // 1. Audit stream filters & daily log selector
   const [query, setQuery] = useState('')
   const [moduleFilter, setModuleFilter] = useState('all')
   const [decisionFilter, setDecisionFilter] = useState('all')
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [auditToday, setAuditToday] = useState<string>(() => getLocalTodayStr())
+  const [auditDates, setAuditDates] = useState<AuditDateEntry[]>([])
+  const [selectedAuditDate, setSelectedAuditDate] = useState<string>('')
+  const [historicalEvents, setHistoricalEvents] = useState<AuditEvent[]>([])
+  const [loadingAuditDate, setLoadingAuditDate] = useState(false)
 
   // 2. AI File Changes + Diff + Review + Rollback
   const [changes, setChanges] = useState<FileChangeRecord[]>([])
@@ -415,7 +430,33 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     }
   }
 
-  // Initial mount: preload repo root + file change badge count + trash count silently
+  const loadAuditDates = async () => {
+    if (!backend.isAvailable()) return
+    try {
+      const res = await backend.getAuditDates()
+      const today = res.today || getLocalTodayStr()
+      setAuditToday(today)
+      setAuditDates(res.dates ?? [])
+      setSelectedAuditDate((prev) => prev || today)
+    } catch {
+      // Engine may not be running
+    }
+  }
+
+  const loadAuditForDate = async (dateStr: string) => {
+    if (!backend.isAvailable() || !dateStr) return
+    setLoadingAuditDate(true)
+    try {
+      const evs = await backend.getAuditByDate(dateStr, 500, '', '')
+      setHistoricalEvents([...evs].reverse())
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setLoadingAuditDate(false)
+    }
+  }
+
+  // Initial mount: preload repo root + daily audit dates + file change badge count + trash count silently
   useEffect(() => {
     if (!backend.isAvailable()) return
     backend
@@ -425,13 +466,16 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         setGitDir((prev) => prev || root)
       })
       .catch(() => {})
+    loadAuditDates()
     loadChanges({ silent: true })
     loadTrash({ silent: true })
   }, [])
 
   // Load tab data on sub-tab switch
   useEffect(() => {
-    if (subTab === 'changes') {
+    if (subTab === 'stream') {
+      loadAuditDates()
+    } else if (subTab === 'changes') {
       loadChanges({ silent: changes.length > 0 })
     } else if (subTab === 'trash') {
       loadTrash({ silent: trashItems.length > 0 })
@@ -439,6 +483,19 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       loadGitStatus()
     }
   }, [subTab])
+
+  const effectiveAuditDate = selectedAuditDate || auditToday
+  const isViewingToday = effectiveAuditDate === auditToday
+
+  // Load historical date events whenever user switches away from today
+  useEffect(() => {
+    if (subTab !== 'stream') return
+    setExpandedId(null)
+    if (isViewingToday) {
+      return
+    }
+    loadAuditForDate(effectiveAuditDate)
+  }, [effectiveAuditDate, isViewingToday, subTab])
 
   // Silently refresh file changes when new filesystem audit events arrive (no diff flicker!)
   const fsEventCount = useMemo(
@@ -585,9 +642,11 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     }
   }
 
+  const activeStreamEvents = isViewingToday ? events : historicalEvents
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return events.filter((e) => {
+    return activeStreamEvents.filter((e) => {
       if (moduleFilter !== 'all' && e.module !== moduleFilter) return false
       if (decisionFilter !== 'all' && e.decision !== decisionFilter) return false
       if (!q) return true
@@ -599,7 +658,12 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         JSON.stringify(e.args).toLowerCase().includes(q)
       )
     })
-  }, [events, query, moduleFilter, decisionFilter])
+  }, [activeStreamEvents, query, moduleFilter, decisionFilter])
+
+  const selectedDateMeta = useMemo(
+    () => auditDates.find((d) => d.date === effectiveAuditDate) ?? null,
+    [auditDates, effectiveAuditDate],
+  )
 
   const handleRefreshCurrent = async () => {
     if (refreshing) return
@@ -613,7 +677,12 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       } else if (subTab === 'git') {
         await loadGitStatus(undefined, { forceRefreshDiff: true })
       } else {
-        await new Promise((r) => window.setTimeout(r, 260))
+        await loadAuditDates()
+        if (!isViewingToday) {
+          await loadAuditForDate(effectiveAuditDate)
+        } else {
+          await new Promise((r) => window.setTimeout(r, 220))
+        }
       }
     } finally {
       setRefreshing(false)
@@ -680,11 +749,11 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         </div>
       </div>
 
-      {/* Sub-tab 1: Live Audit Stream */}
+      {/* Sub-tab 1: Live Audit Stream (Daily Rotated Logs) */}
       {subTab === 'stream' && (
         <>
           <div className="neko-card flex flex-wrap items-center gap-2 py-2.5 px-3.5">
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="relative flex-1 min-w-[180px]">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
                 style={{ color: 'var(--muted)' }}
@@ -695,6 +764,40 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 placeholder="搜索工具名、脱敏参数、违规说明..."
                 className="neko-input neko-input-with-icon w-full"
               />
+            </div>
+            <div className="relative inline-flex items-center">
+              <Calendar
+                className="pointer-events-none absolute left-2.5 h-3.5 w-3.5"
+                style={{ color: isViewingToday ? 'var(--accent)' : 'var(--warn)' }}
+              />
+              <select
+                value={effectiveAuditDate}
+                onChange={(e) => setSelectedAuditDate(e.target.value)}
+                className="neko-select pl-8"
+                title={
+                  selectedDateMeta
+                    ? `日志文件: ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
+                    : '按日期切换本地审计日志文件'
+                }
+              >
+                {auditDates.length === 0 ? (
+                  <option value={auditToday}>今天 ({auditToday})</option>
+                ) : (
+                  auditDates.map((d) => {
+                    const displayCount = d.is_today ? Math.max(d.count, events.length) : d.count
+                    const label = d.is_today
+                      ? `今天 ${d.date} (${displayCount})`
+                      : d.is_legacy
+                        ? `历史归档 ${d.filename} (${d.count})`
+                        : `${d.date} (${d.count})`
+                    return (
+                      <option key={d.date} value={d.date}>
+                        {label}
+                      </option>
+                    )
+                  })
+                )}
+              </select>
             </div>
             <select
               value={moduleFilter}
@@ -721,7 +824,43 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             </div>
           </div>
 
-          <div className="neko-card overflow-hidden p-0">
+          {!isViewingToday && (
+            <div
+              className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+              style={{ borderColor: 'var(--line-strong)' }}
+            >
+              <div className="flex flex-wrap items-center gap-2" style={{ color: 'var(--muted)' }}>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
+                  style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+                >
+                  历史日志只读
+                </span>
+                <span>
+                  当前查看{' '}
+                  <strong style={{ color: 'var(--ink)' }}>
+                    {selectedDateMeta?.is_legacy
+                      ? `历史归档 (${selectedDateMeta.filename})`
+                      : effectiveAuditDate}
+                  </strong>
+                  {selectedDateMeta && !selectedDateMeta.is_legacy
+                    ? ` · ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
+                    : ''}
+                  ，实时推送已暂停混入
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAuditDate(auditToday)}
+                className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+              >
+                返回今日实时流
+              </button>
+            </div>
+          )}
+
+          <div className="neko-card relative overflow-hidden p-0">
+            {loadingAuditDate && <div className="neko-loading-bar" />}
             <div
               className="grid grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
               style={{
@@ -739,9 +878,14 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             </div>
 
             <div className="max-h-[58vh] overflow-y-auto">
-              {filtered.length === 0 ? (
+              {loadingAuditDate && filtered.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: 'var(--muted)' }}>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>正在加载 {effectiveAuditDate} 的审计日志...</span>
+                </div>
+              ) : filtered.length === 0 ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                  暂无匹配的审计记录
+                  {isViewingToday ? '今日暂无匹配的审计记录' : `${effectiveAuditDate} 暂无匹配的审计记录`}
                 </div>
               ) : (
                 filtered.map((ev) => {

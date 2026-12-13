@@ -684,6 +684,28 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           />
         </div>
 
+        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-semibold">允许远程受控重启引擎 (allow_engine_restart)</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              默认关闭；开启后允许 Agent 调用 sys_restart_engine 优雅重启 Python 引擎并由桌面端自动重新拉起（sys_close_app 始终禁止关闭 NekoPilot 自身进程树）
+            </div>
+          </div>
+          <PillSwitch
+            label="允许远程受控重启引擎"
+            checked={Boolean(draft.modules.system.allow_engine_restart)}
+            onChange={(checked) =>
+              setDraft({
+                ...draft,
+                modules: {
+                  ...draft.modules,
+                  system: { ...draft.modules.system, allow_engine_restart: checked },
+                },
+              })
+            }
+          />
+        </div>
+
         <div className="space-y-1.5">
           {Object.entries(draft.modules.system.allowed_apps).map(([alias, app]) => (
             <div

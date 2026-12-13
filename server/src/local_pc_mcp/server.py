@@ -21,7 +21,7 @@ from local_pc_mcp.modules.filesystem import register_filesystem_module
 from local_pc_mcp.modules.gui import register_gui_module
 from local_pc_mcp.modules.system import register_system_module
 from local_pc_mcp.modules.terminal import register_terminal_module
-from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState
 from local_pc_mcp.security.middleware import McpSecurityMiddleware
 from local_pc_mcp.security.oauth import build_oauth_routes
 
@@ -180,6 +180,8 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
             },
             "system": {
                 "enabled": cfg.modules.system.enabled,
+                "allow_elevated_launch": cfg.modules.system.allow_elevated_launch,
+                "allow_engine_restart": cfg.modules.system.allow_engine_restart,
                 "allowed_app_aliases": list(cfg.modules.system.allowed_apps.keys()),
             },
         }
@@ -251,7 +253,7 @@ def build_data_plane_app(mcp: MCPServer, runtime: RuntimeState) -> ASGIApp:
     return McpSecurityMiddleware(app, runtime)
 
 
-async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -> None:
+async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -> int:
     """Run MCP Data Plane (8765) and Local Admin Plane (8766) concurrently in one event loop."""
     configure_server_logging(split_streams=True)
     runtime = RuntimeState(config, config_path=config_path)
@@ -283,6 +285,22 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
         )
     )
 
+    loop = asyncio.get_running_loop()
+
+    def _schedule_graceful_restart() -> None:
+        def _trigger_exit() -> None:
+            logger.info(
+                "Controlled engine restart requested; shutting down servers cleanly (exit=%d)...",
+                RESTART_EXIT_CODE,
+            )
+            data_uv.should_exit = True
+            admin_uv.should_exit = True
+
+        # Wait ~350ms so the current MCP HTTP response flushes cleanly to the client before exit
+        loop.call_soon_threadsafe(loop.call_later, 0.35, _trigger_exit)
+
+    runtime.set_restart_callback(_schedule_graceful_restart)
+
     if config.server.turbo_mode:
         logger.warning(
             "!!! WARNING: TURBO UNRESTRICTED MODE IS ENABLED !!! "
@@ -309,3 +327,4 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
     )
 
     await asyncio.gather(data_uv.serve(), admin_uv.serve())
+    return RESTART_EXIT_CODE if runtime.restart_requested else 0

@@ -14,9 +14,81 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.runtime import RuntimeState, is_process_elevated
+from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState, is_process_elevated
 from local_pc_mcp.security.audit import redact_secrets_in_text
 from local_pc_mcp.security.path_guard import SandboxViolationError
+
+_NEKOPILOT_PYTHON_LAUNCHER_NAMES = frozenset(
+    {"python.exe", "pythonw.exe", "py.exe", "python", "python3", "uv.exe", "uv"}
+)
+
+
+def _proc_name_lower(proc: Any) -> str:
+    try:
+        return str(proc.name() or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _collect_protected_nekopilot_pids() -> set[int]:
+    """Collect PIDs belonging to NekoPilot's own runtime tree (engine, venv wrapper, NekoPilot.exe, WebView2/tunnel).
+
+    Explicitly excludes children spawned under the current Python engine PID so user apps launched via
+    sys_launch_app remain closable.
+    """
+    self_pid = os.getpid()
+    protected: set[int] = {self_pid}
+    try:
+        cur = psutil.Process(self_pid)
+    except Exception:
+        return protected
+
+    desktop_host: Any | None = None
+    seen_ancestors: set[int] = {self_pid}
+    node = cur
+    for _ in range(6):
+        try:
+            parent = node.parent()
+        except Exception:
+            break
+        if parent is None:
+            break
+        ppid = int(getattr(parent, "pid", 0) or 0)
+        if ppid <= 4 or ppid in seen_ancestors:
+            break
+        seen_ancestors.add(ppid)
+        pname = _proc_name_lower(parent)
+        if pname.startswith("nekopilot"):
+            protected.add(ppid)
+            desktop_host = parent
+            break
+        if pname in _NEKOPILOT_PYTHON_LAUNCHER_NAMES:
+            protected.add(ppid)
+            node = parent
+            continue
+        break
+
+    if desktop_host is not None:
+        # Protect desktop companion children (WebView2, managed tunnel, venv wrapper), skipping engine self_pid subtree
+        queue: list[Any] = []
+        try:
+            queue.extend(desktop_host.children(recursive=False))
+        except Exception:
+            queue = []
+        visited: set[int] = {int(desktop_host.pid), self_pid}
+        while queue:
+            child = queue.pop(0)
+            cpid = int(getattr(child, "pid", 0) or 0)
+            if cpid <= 4 or cpid in visited:
+                continue
+            visited.add(cpid)
+            protected.add(cpid)
+            try:
+                queue.extend(child.children(recursive=False))
+            except Exception:
+                continue
+
+    return protected
 
 _SENSITIVE_CLI_FLAGS = frozenset(
     {
@@ -294,9 +366,11 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         )
         @guarded_tool(runtime, "system", "sys_close_app")
         def sys_close_app(pid: int, force_after_sec: int = 5) -> dict[str, Any]:
-            if pid <= 4 or pid == os.getpid():
+            protected_pids = _collect_protected_nekopilot_pids()
+            if pid <= 4 or pid in protected_pids:
                 raise SandboxViolationError(
-                    "SYSTEM_PROCESS_PROTECTED", "Refusing to close system or self process."
+                    "SYSTEM_PROCESS_PROTECTED",
+                    f"Refusing to close system or protected NekoPilot process (pid={pid}).",
                 )
 
             managed = runtime.get_managed_process(pid)
@@ -330,3 +404,30 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 proc.kill()
                 proc.wait(timeout=3)
                 return {"pid": pid, "closed": True, "forced": True}
+
+    if _enabled("sys_restart_engine"):
+
+        @mcp.tool(
+            name="sys_restart_engine",
+            description=(
+                "Gracefully restart the NekoPilot Python MCP engine (opt-in only; requires modules.system.allow_engine_restart=true). "
+                "Returns confirmation immediately, then exits cleanly after ~350ms so the Desktop Supervisor automatically relaunches the engine."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_restart_engine")
+        def sys_restart_engine(reason: str = "") -> dict[str, Any]:
+            if not cfg.allow_engine_restart:
+                raise SandboxViolationError(
+                    "RESTART_NOT_ALLOWED",
+                    "Remote engine restart is disabled. Enable modules.system.allow_engine_restart in Sandbox Config.",
+                )
+            res = runtime.request_engine_restart(reason=reason or "Requested via MCP sys_restart_engine")
+            return {
+                **res,
+                "delay_ms": 350,
+                "exit_code": RESTART_EXIT_CODE,
+                "note": "Engine will exit cleanly in ~350ms and be automatically relaunched by NekoPilot Desktop Supervisor.",
+            }

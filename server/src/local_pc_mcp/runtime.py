@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import psutil
 
@@ -23,6 +23,9 @@ from local_pc_mcp.security.device_trust import DeviceTrustManager
 from local_pc_mcp.security.oauth import OAuthManager
 
 logger = logging.getLogger("local_pc_mcp.runtime")
+
+# Dedicated exit code recognized by Desktop Supervisor to seamlessly relaunch the engine
+RESTART_EXIT_CODE = 75
 
 
 def is_process_elevated() -> bool:
@@ -87,6 +90,11 @@ class RuntimeState:
         # Passively observed external public base URLs from incoming requests (url -> metadata)
         self._observed_public_urls: dict[str, dict[str, Any]] = {}
 
+        # Controlled graceful engine restart state (opt-in via modules.system.allow_engine_restart)
+        self._restart_requested = False
+        self._restart_reason: str = ""
+        self._on_restart_request: Callable[[], None] | None = None
+
         # Async semaphore rebuilt when config reloads
         self.concurrency_semaphore = asyncio.Semaphore(config.server.max_concurrency)
 
@@ -94,6 +102,33 @@ class RuntimeState:
     def is_locked_down(self) -> bool:
         with self._lock:
             return self._locked_down
+
+    @property
+    def restart_requested(self) -> bool:
+        with self._lock:
+            return self._restart_requested
+
+    def set_restart_callback(self, callback: Callable[[], None] | None) -> None:
+        with self._lock:
+            self._on_restart_request = callback
+
+    def request_engine_restart(self, reason: str = "") -> dict[str, Any]:
+        with self._lock:
+            already = self._restart_requested
+            self._restart_requested = True
+            self._restart_reason = reason.strip()
+            cb = self._on_restart_request
+        if not already and cb is not None:
+            try:
+                cb()
+            except Exception as exc:
+                logger.warning("Failed to trigger engine restart callback: %s", exc)
+        return {
+            "restarting": True,
+            "already_scheduled": already,
+            "exit_code": RESTART_EXIT_CODE,
+            "reason": reason.strip(),
+        }
 
     def trigger_panic(self, reason: str = "Triggered by user panic switch") -> dict[str, Any]:
         """Engage lockdown immediately and kill all active terminal processes."""

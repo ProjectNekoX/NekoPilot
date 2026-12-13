@@ -142,7 +142,9 @@ def serve_cmd(
         mcp.run(transport="stdio")
         return
 
-    asyncio.run(run_dual_servers(cfg, config_path=config.resolve()))
+    rc = asyncio.run(run_dual_servers(cfg, config_path=config.resolve()))
+    if rc:
+        raise typer.Exit(code=rc)
 
 
 if __name__ == "__main__":

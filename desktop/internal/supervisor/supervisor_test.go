@@ -3,9 +3,12 @@ package supervisor
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestPipeLogsRingBufferAndFilePersistence(t *testing.T) {
@@ -95,4 +98,42 @@ func TestStopWhenNotRunningIsSafe(t *testing.T) {
 	if st.Running || st.PID != 0 {
 		t.Fatalf("unexpected state: %+v", st)
 	}
+}
+
+func TestWaitExitRecognizesGracefulRestartExitCode(t *testing.T) {
+	repoRoot := t.TempDir()
+	var (
+		mu   sync.Mutex
+		logs []string
+	)
+	sup := New(repoRoot, filepath.Join(repoRoot, "config.yaml"), "secret", func(line string) {
+		mu.Lock()
+		logs = append(logs, line)
+		mu.Unlock()
+	}, nil)
+
+	cmd := exec.Command("cmd.exe", "/C", fmt.Sprintf("exit %d", GracefulRestartExitCode))
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper cmd: %v", err)
+	}
+	sup.mu.Lock()
+	sup.cmd = cmd
+	sup.running = true
+	sup.mu.Unlock()
+
+	sup.waitExit(cmd)
+
+	st := sup.State()
+	if st.LastError != "" {
+		t.Fatalf("expected empty LastError for graceful restart exit %d, got %q", GracefulRestartExitCode, st.LastError)
+	}
+	mu.Lock()
+	joined := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(joined, "Engine requested controlled restart") {
+		t.Fatalf("expected supervisor restart log message, got %q", joined)
+	}
+	// Let the background relaunch goroutine finish its attempt cleanly (no python in temp repo)
+	time.Sleep(450 * time.Millisecond)
+	_ = sup.Stop()
 }

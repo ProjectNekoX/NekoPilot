@@ -29,6 +29,7 @@ def _make_system_server(
     turbo: bool = False,
     expose_cmdline: bool = False,
     allow_elevated_launch: bool = False,
+    allow_engine_restart: bool = False,
     allowed_apps: dict[str, AppAliasConfig] | None = None,
 ):
     ws = tmp_path / "sandbox"
@@ -45,6 +46,7 @@ def _make_system_server(
                 enabled=True,
                 expose_process_cmdline=expose_cmdline,
                 allow_elevated_launch=allow_elevated_launch,
+                allow_engine_restart=allow_engine_restart,
                 allowed_apps=allowed_apps or {},
             ),
         ),
@@ -321,3 +323,106 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
     close_data = json.loads(res_close.content[0].text)
     assert close_data == {"pid": 43210, "closed": True, "forced": True}
     assert events == ["terminate", "kill", "wait_after_kill"]
+
+
+@pytest.mark.asyncio
+async def test_sys_close_app_protects_nekopilot_process_tree_even_in_turbo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    self_pid = os.getpid()
+    venv_pid = 9001
+    desktop_pid = 9000
+    webview_pid = 9002
+    webview_renderer_pid = 9003
+    user_app_pid = 9100
+    terminated: list[int] = []
+
+    class _TreeProc:
+        def __init__(self, pid: int):
+            self.pid = pid
+
+        def name(self) -> str:
+            return {
+                self_pid: "python.exe",
+                venv_pid: "python.exe",
+                desktop_pid: "NekoPilot.exe",
+                webview_pid: "msedgewebview2.exe",
+                webview_renderer_pid: "msedgewebview2.exe",
+                user_app_pid: "notepad.exe",
+            }.get(self.pid, "other.exe")
+
+        def parent(self):
+            pmap = {
+                self_pid: venv_pid,
+                venv_pid: desktop_pid,
+                desktop_pid: 5344,
+                webview_pid: desktop_pid,
+                webview_renderer_pid: webview_pid,
+                user_app_pid: self_pid,
+            }
+            ppid = pmap.get(self.pid)
+            return _TreeProc(ppid) if ppid else None
+
+        def children(self, recursive: bool = False):
+            cmap = {
+                desktop_pid: [venv_pid, webview_pid],
+                venv_pid: [self_pid],
+                webview_pid: [webview_renderer_pid],
+                self_pid: [user_app_pid],
+            }
+            return [_TreeProc(c) for c in cmap.get(self.pid, [])]
+
+        def create_time(self) -> float:
+            return 1700000000.0
+
+        def terminate(self) -> None:
+            terminated.append(self.pid)
+
+        def wait(self, timeout: int = 5) -> int:
+            return 0
+
+    monkeypatch.setattr(psutil, "Process", _TreeProc)
+    monkeypatch.setattr(sys_mod.psutil, "Process", _TreeProc)
+
+    _, mcp_turbo = _make_system_server(tmp_path, turbo=True)
+
+    # All NekoPilot runtime tree processes (engine, venv wrapper, NekoPilot.exe, WebView2 children) are protected
+    for protected_pid in (self_pid, venv_pid, desktop_pid, webview_pid, webview_renderer_pid):
+        with pytest.raises(Exception) as exc:
+            await mcp_turbo.call_tool("sys_close_app", {"pid": protected_pid})
+        assert "SYSTEM_PROCESS_PROTECTED" in str(exc.value.__cause__)
+
+    # User apps spawned under the engine PID are NOT blocked and can still be closed
+    res_user = await mcp_turbo.call_tool("sys_close_app", {"pid": user_app_pid})
+    data_user = json.loads(res_user.content[0].text)
+    assert data_user == {"pid": user_app_pid, "closed": True, "forced": False}
+    assert terminated == [user_app_pid]
+
+
+@pytest.mark.asyncio
+async def test_sys_restart_engine_opt_in_guard_and_callback(tmp_path: Path) -> None:
+    # Default allow_engine_restart=False must block remote restart
+    rt_off, mcp_off = _make_system_server(tmp_path, turbo=True, allow_engine_restart=False)
+    with pytest.raises(Exception) as exc_denied:
+        await mcp_off.call_tool("sys_restart_engine", {"reason": "reload"})
+    assert "RESTART_NOT_ALLOWED" in str(exc_denied.value.__cause__)
+    assert rt_off.restart_requested is False
+
+    # Opt-in allow_engine_restart=True triggers callback and sets restart_requested
+    rt_on, mcp_on = _make_system_server(tmp_path, turbo=False, allow_engine_restart=True)
+    triggered: list[bool] = []
+    rt_on.set_restart_callback(lambda: triggered.append(True))
+
+    res = await mcp_on.call_tool("sys_restart_engine", {"reason": "apply backend patch"})
+    data = json.loads(res.content[0].text)
+    assert data["restarting"] is True
+    assert data["already_scheduled"] is False
+    assert data["exit_code"] == 75
+    assert rt_on.restart_requested is True
+    assert triggered == [True]
+
+    # Calling again while restart is already scheduled is idempotent and does not double-fire callback
+    res2 = await mcp_on.call_tool("sys_restart_engine", {})
+    data2 = json.loads(res2.content[0].text)
+    assert data2["already_scheduled"] is True
+    assert triggered == [True]

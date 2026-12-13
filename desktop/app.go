@@ -770,6 +770,27 @@ func (a *App) GetRecentAudit(limit int, module, decision string) ([]adminclient.
 	return a.admin.RecentAudit(ctx, limit, module, decision)
 }
 
+func (a *App) GetAuditDates() (adminclient.AuditDatesResponse, error) {
+	if a.admin == nil {
+		return adminclient.AuditDatesResponse{
+			Today: time.Now().Format("2006-01-02"),
+			Dates: []adminclient.AuditDateEntry{},
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.GetAuditDates(ctx)
+}
+
+func (a *App) GetAuditByDate(date string, limit int, module, decision string) ([]adminclient.AuditEvent, error) {
+	if a.admin == nil {
+		return []adminclient.AuditEvent{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RecentAuditByDate(ctx, date, limit, module, decision)
+}
+
 func (a *App) DiscoverWindows() ([]adminclient.DiscoveredWindow, error) {
 	if a.admin == nil {
 		return []adminclient.DiscoveredWindow{}, fmt.Errorf("engine not running")

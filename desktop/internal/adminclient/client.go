@@ -55,6 +55,20 @@ type AuditEvent struct {
 	Message    string                 `json:"message"`
 }
 
+type AuditDateEntry struct {
+	Date      string `json:"date"`
+	Filename  string `json:"filename"`
+	Count     int    `json:"count"`
+	SizeBytes int64  `json:"size_bytes"`
+	IsToday   bool   `json:"is_today"`
+	IsLegacy  bool   `json:"is_legacy"`
+}
+
+type AuditDatesResponse struct {
+	Today string           `json:"today"`
+	Dates []AuditDateEntry `json:"dates"`
+}
+
 type DiffLine struct {
 	Type    string `json:"type"`
 	OldLine *int   `json:"old_line"`
@@ -352,7 +366,20 @@ func (c *Client) RemoveTrustedDevice(ctx context.Context, deviceKey string) (Dev
 	return resp.State, err
 }
 
+func (c *Client) GetAuditDates(ctx context.Context) (AuditDatesResponse, error) {
+	var resp AuditDatesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/admin/audit/dates", nil, &resp)
+	if resp.Dates == nil {
+		resp.Dates = []AuditDateEntry{}
+	}
+	return resp, err
+}
+
 func (c *Client) RecentAudit(ctx context.Context, limit int, module, decision string) ([]AuditEvent, error) {
+	return c.RecentAuditByDate(ctx, "", limit, module, decision)
+}
+
+func (c *Client) RecentAuditByDate(ctx context.Context, date string, limit int, module, decision string) ([]AuditEvent, error) {
 	q := url.Values{}
 	if limit > 0 {
 		q.Set("limit", fmt.Sprintf("%d", limit))
@@ -363,10 +390,16 @@ func (c *Client) RecentAudit(ctx context.Context, limit int, module, decision st
 	if decision != "" {
 		q.Set("decision", decision)
 	}
+	if strings.TrimSpace(date) != "" {
+		q.Set("date", strings.TrimSpace(date))
+	}
 	var resp struct {
 		Events []AuditEvent `json:"events"`
 	}
 	err := c.doJSON(ctx, http.MethodGet, "/admin/audit/recent?"+q.Encode(), nil, &resp)
+	if resp.Events == nil {
+		resp.Events = []AuditEvent{}
+	}
 	return resp.Events, err
 }
 
