@@ -142,6 +142,7 @@ export default function UsageGuideModal({
           borderColor: 'var(--line-strong)',
           boxShadow: 'var(--shadow-lg)',
           width: '780px',
+          height: '532px',
           maxWidth: 'calc(100vw - var(--rail) - 44px)',
           maxHeight: 'calc(100vh - 44px)',
         }}
@@ -234,9 +235,9 @@ export default function UsageGuideModal({
         {/* Step Body */}
         <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
           {step === 0 && (
-            <div className="space-y-3">
+            <div className="flex h-full flex-col gap-2.5">
               {/* Engine & Dual-Port Status Strip */}
-              <div className="neko-subbox space-y-2.5 p-3.5">
+              <div className="neko-subbox shrink-0 space-y-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13px] font-bold">当前引擎状态</span>
@@ -271,7 +272,7 @@ export default function UsageGuideModal({
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div
-                    className="rounded-xl px-3 py-2"
+                    className="rounded-xl px-3 py-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--line)' }}
                   >
                     <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
@@ -285,7 +286,7 @@ export default function UsageGuideModal({
                     </code>
                   </div>
                   <div
-                    className="rounded-xl px-3 py-2"
+                    className="rounded-xl px-3 py-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--line)' }}
                   >
                     <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
@@ -302,11 +303,14 @@ export default function UsageGuideModal({
               </div>
 
               {/* 2x2 Live Module Overview */}
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid flex-1 grid-cols-2 grid-rows-2 gap-2.5">
                 {moduleCards.map((mod) => {
                   const Icon = mod.icon
                   return (
-                    <div key={mod.key} className="neko-subbox space-y-1.5 p-3">
+                    <div
+                      key={mod.key}
+                      className="neko-subbox flex flex-col justify-between gap-1.5 p-3"
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
                           <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -334,9 +338,9 @@ export default function UsageGuideModal({
           )}
 
           {step === 1 && (
-            <div className="space-y-3">
+            <div className="flex h-full flex-col gap-2.5">
               {/* Current Endpoint Banner */}
-              <div className="neko-subbox space-y-2 p-3.5">
+              <div className="neko-subbox shrink-0 space-y-1.5 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[13px] font-bold">当前 MCP 接入地址</span>
                   <span
@@ -351,7 +355,7 @@ export default function UsageGuideModal({
                   </span>
                 </div>
                 <code
-                  className="mono block rounded-lg px-3 py-2 text-[12.5px] font-semibold break-all select-text"
+                  className="mono block rounded-lg px-3 py-1.5 text-[12.5px] font-semibold break-all select-text"
                   style={{ background: 'var(--surface)', color: 'var(--accent)' }}
                 >
                   {publicUrl ? `${publicUrl}/mcp` : localDataUrl}
@@ -359,32 +363,48 @@ export default function UsageGuideModal({
               </div>
 
               {/* 2-Column Connection Methods */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="neko-subbox space-y-1.5 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                    <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                    <span>方式 A · 本机客户端直连</span>
+              <div className="grid flex-1 grid-cols-2 gap-2.5">
+                <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                      <span>方式 A · 本机客户端直连</span>
+                    </div>
+                    <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                      本机运行的 MCP 客户端或本地前端，直接填入{' '}
+                      <code className="mono text-[11.5px]">{localDataUrl}</code>（同步兼容{' '}
+                      <code className="mono text-[11.5px]">/sse</code>），无需启动任何隧道。
+                    </p>
                   </div>
-                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                    本机运行的 MCP 客户端或本地工具，直接填入{' '}
-                    <code className="mono text-[11.5px]">{localDataUrl}</code>（同步兼容{' '}
-                    <code className="mono text-[11.5px]">/sse</code>），无需启动任何隧道。
-                  </p>
+                  <div
+                    className="rounded-lg px-2.5 py-1.5 text-[11px]"
+                    style={{ background: 'var(--surface)', color: 'var(--muted)' }}
+                  >
+                    适用：Cursor / Claude Desktop / 本机自建 Agent
+                  </div>
                 </div>
-                <div className="neko-subbox space-y-1.5 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                    <Radar className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
-                    <span>方式 B · 云端智能体公网接入</span>
+                <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <Radar className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
+                      <span>方式 B · 云端智能体公网接入</span>
+                    </div>
+                    <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                      在「公网隧道」一键启停内置 Cloudflare / FRP，或点击「扫描本机隧道」探测 cpolar /
+                      ngrok，也可从近期外部请求中<strong>自动捕获入口并一键回填</strong>。
+                    </p>
                   </div>
-                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                    在「公网隧道」一键启停内置 Cloudflare / FRP，或点击「扫描本机隧道」探测 cpolar /
-                    ngrok，也可从近期外部请求中<strong>自动捕获入口并一键回填</strong>。
-                  </p>
+                  <div
+                    className="rounded-lg px-2.5 py-1.5 text-[11px]"
+                    style={{ background: 'var(--surface)', color: 'var(--muted)' }}
+                  >
+                    适用：Gemini / ChatGPT / Claude Web 等云端平台
+                  </div>
                 </div>
               </div>
 
               {/* 2-Column Callout Strip */}
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid shrink-0 grid-cols-2 gap-2.5">
                 <div
                   className="rounded-xl px-3.5 py-2.5 text-[12px] leading-relaxed"
                   style={{
@@ -394,8 +414,8 @@ export default function UsageGuideModal({
                   }}
                 >
                   <strong style={{ color: 'var(--accent)' }}>来源 IP 智能归并：</strong>
-                  隧道面板按调用方聚合云端轮换出口 IP，可展开按 <code className="mono">/24</code>{' '}
-                  网段查看，仅对本机 IP 或未认证外部访问高亮提示。
+                  按调用方聚合云端轮换出口 IP，支持展开按 <code className="mono">/24</code>{' '}
+                  网段查看，仅对本机 IP 或未认证访问高亮提醒。
                 </div>
                 <div
                   className="rounded-xl px-3.5 py-2.5 text-[12px] leading-relaxed"
@@ -413,67 +433,70 @@ export default function UsageGuideModal({
           )}
 
           {step === 2 && (
-            <div className="space-y-3">
+            <div className="flex h-full flex-col gap-2.5">
               {/* 2-Column Auth Methods */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="neko-subbox space-y-2 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                    <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                    <span>OAuth 2.1 自动发现（推荐）</span>
+              <div className="grid flex-1 grid-cols-2 gap-2.5">
+                <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                      <span>OAuth 2.1 自动发现（推荐）</span>
+                    </div>
+                    <ol
+                      className="m-0 list-decimal space-y-1 pl-4 text-[12px] leading-relaxed"
+                      style={{ color: 'var(--muted)' }}
+                    >
+                      <li>
+                        在 Web 智能体添加自定义 MCP 并填入公网{' '}
+                        <code className="mono text-[11.5px]">/mcp</code> 地址。
+                      </li>
+                      <li>浏览器自动跳转至 NekoPilot PKCE 授权页。</li>
+                      <li>
+                        输入总览页的 <strong>6 位动态确认码</strong>（每 60 秒自动刷新且用后即焚）。
+                      </li>
+                    </ol>
                   </div>
-                  <ol
-                    className="m-0 list-decimal space-y-1 pl-4 text-[12px] leading-relaxed"
-                    style={{ color: 'var(--muted)' }}
-                  >
-                    <li>
-                      在 Web 智能体添加自定义 MCP 并填入公网{' '}
-                      <code className="mono text-[11.5px]">/mcp</code> 地址。
-                    </li>
-                    <li>浏览器自动跳转至 NekoPilot PKCE 授权页。</li>
-                    <li>
-                      输入总览页的 <strong>6 位动态确认码</strong>（默认每 60 秒自动刷新且用后即焚）。
-                    </li>
-                  </ol>
                 </div>
-                <div className="neko-subbox space-y-2 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                    <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
-                    <span>Bearer Token + 新设备 2FA</span>
+                <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
+                      <span>Bearer Token + 新设备 2FA</span>
+                    </div>
+                    <ol
+                      className="m-0 list-decimal space-y-1 pl-4 text-[12px] leading-relaxed"
+                      style={{ color: 'var(--muted)' }}
+                    >
+                      <li>
+                        在总览页复制主 Token，以{' '}
+                        <code className="mono text-[11.5px]">Authorization: Bearer ...</code> 传入。
+                      </li>
+                      <li>
+                        新设备首次接入时桌面端会弹出<strong>本地二次确认框</strong>。
+                      </li>
+                      <li>核对设备 ID、来源 IP 与应用名后一键放行。</li>
+                    </ol>
                   </div>
-                  <ol
-                    className="m-0 list-decimal space-y-1 pl-4 text-[12px] leading-relaxed"
-                    style={{ color: 'var(--muted)' }}
-                  >
-                    <li>
-                      在总览页复制主 Token，通过{' '}
-                      <code className="mono text-[11.5px]">Authorization: Bearer ...</code> 传入。
-                    </li>
-                    <li>
-                      新设备首次接入时桌面端会弹出<strong>本地二次确认框</strong>。
-                    </li>
-                    <li>核对设备 ID、来源 IP 与应用名后一键放行。</li>
-                  </ol>
                 </div>
               </div>
 
               {/* Device ID & Session Linkage Highlight */}
-              <div className="neko-subbox flex items-start gap-2.5 p-3.5">
+              <div className="neko-subbox shrink-0 flex items-start gap-2.5 p-3">
                 <Laptop className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                <div className="space-y-1">
+                <div className="space-y-0.5">
                   <div className="text-[12.5px] font-bold">
                     设备 ID（<code className="mono text-[12px]">dev_xxxxxxxxxxxx</code>）与会话关联
                   </div>
                   <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                    信任名单按唯一设备 ID 识别：同一设备上的不同应用（如 Google / ChatGPT）或网络 IP
-                    切换无需重复确认；可点击铅笔图标设置<strong>自定义备注名</strong>，上方「已授权
-                    OAuth 会话」会同步标注所属设备，移除信任即自动吊销关联会话。
+                    同一设备上的不同应用（Google / ChatGPT）或网络 IP 切换无需重复确认；支持设置
+                    <strong>自定义备注名</strong>，上方「已授权 OAuth 会话」同步标注所属设备，移除信任即自动吊销关联会话。
                   </p>
                 </div>
               </div>
 
               {/* Secret Isolation Callout */}
               <div
-                className="rounded-xl px-3.5 py-2.5 text-[12px] leading-relaxed"
+                className="shrink-0 rounded-xl px-3.5 py-2 text-[12px] leading-relaxed"
                 style={{
                   background: 'var(--good-soft)',
                   color: 'var(--good)',
@@ -488,79 +511,96 @@ export default function UsageGuideModal({
           )}
 
           {step === 3 && (
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="neko-subbox space-y-1.5 p-3.5">
-                <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                  <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: 'var(--bad)' }} />
-                  <span>全局急停热键</span>
-                </div>
-                <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                  随时按下{' '}
-                  <kbd
-                    className="mono rounded px-1.5 py-0.5 text-[11px] font-bold"
-                    style={{
-                      background: 'var(--surface)',
-                      border: '1px solid var(--line)',
-                      color: 'var(--ink)',
-                    }}
-                  >
-                    Ctrl+Alt+Shift+K
-                  </kbd>{' '}
-                  或点击左下角「一键急停」，立即熔断全部远端请求并终止活动子进程。
-                </p>
-              </div>
-
-              <div className="neko-subbox space-y-1.5 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                    <Zap
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: isTurbo ? 'var(--warn)' : 'var(--accent)' }}
-                    />
-                    <span>高危指令拦截</span>
+            <div className="grid h-full grid-cols-2 grid-rows-2 gap-2.5">
+              <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: 'var(--bad)' }} />
+                      <span>全局急停热键</span>
+                    </div>
+                    <kbd
+                      className="mono rounded px-1.5 py-0.5 text-[10.5px] font-bold"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--line)',
+                        color: 'var(--ink)',
+                      }}
+                    >
+                      Ctrl+Alt+Shift+K
+                    </kbd>
                   </div>
-                  <span
-                    className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                    style={{
-                      background: dangerousBlockOn ? 'var(--good-soft)' : 'var(--bad-soft)',
-                      color: dangerousBlockOn ? 'var(--good)' : 'var(--bad)',
-                    }}
-                  >
-                    {dangerousBlockOn ? '已护航' : '已关闭'}
-                  </span>
+                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                    任意时刻按下全局急停热键或点击左下角「一键急停」，将立即熔断全部远端请求并终止正在运行的活动子进程。
+                  </p>
                 </div>
-                <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                  默认拦截格式化/根目录强删、引导与注册表凭据篡改、关机、关闭 Defender/防火墙、远程管道脚本、混淆载荷及自身
-                  PID 强杀；<strong>Turbo 模式下依然生效</strong>，并支持自定义拦截规则。
-                </p>
+                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  解除锁定前所有 MCP 调用均返回锁定拒绝。
+                </div>
               </div>
 
-              <div className="neko-subbox space-y-1.5 p-3.5">
-                <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                  <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--good)' }} />
-                  <span>按天审计与变更回滚</span>
+              <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                      <Zap
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: isTurbo ? 'var(--warn)' : 'var(--accent)' }}
+                      />
+                      <span>高危指令拦截</span>
+                    </div>
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                      style={{
+                        background: dangerousBlockOn ? 'var(--good-soft)' : 'var(--bad-soft)',
+                        color: dangerousBlockOn ? 'var(--good)' : 'var(--bad)',
+                      }}
+                    >
+                      {dangerousBlockOn ? '已护航' : '已关闭'}
+                    </span>
+                  </div>
+                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                    默认拦截格式化/根目录强删、引导与注册表凭据篡改、关机、关闭 Defender/防火墙、远程管道脚本、混淆载荷及自身
+                    PID 强杀。
+                  </p>
                 </div>
-                <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                  工具调用按天归档至{' '}
-                  <code className="mono text-[11.5px]">logs/audit-YYYY-MM-DD.jsonl</code>
-                  ；支持按日期/模块筛选、查看文件变更 Diff、一键回滚与回收站还原；运行日志落盘至{' '}
-                  <code className="mono text-[11.5px]">logs/server.log</code>。
-                </p>
+                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  <strong>Turbo 模式下依然生效</strong>，可在「沙箱策略」增删自定义拦截词。
+                </div>
               </div>
 
-              <div className="neko-subbox space-y-1.5 p-3.5">
-                <div className="flex items-center gap-1.5 text-[13px] font-bold">
-                  <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>后台操控、视觉与提权</span>
+              <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                    <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--good)' }} />
+                    <span>按天审计与变更回滚</span>
+                  </div>
+                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                    工具调用按天归档至{' '}
+                    <code className="mono text-[11.5px]">logs/audit-YYYY-MM-DD.jsonl</code>
+                    ，支持按日期与模块筛选、查看文件修改 Diff、一键回滚与回收站还原。
+                  </p>
                 </div>
-                <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                  常驻软件请用 <code className="mono text-[11.5px]">sys_launch_app</code>
-                  ；网页端无法展示截图时优先{' '}
-                  <code className="mono text-[11.5px]">gui_ocr_window</code> / UI
-                  树；需提权应用可在「沙箱策略」开启{' '}
-                  <code className="mono text-[11.5px]">allow_elevated_launch</code> 配合「设置 →
-                  管理员模式」免 UAC 直开。
-                </p>
+                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  运行日志自动落盘至 <code className="mono">logs/server.log</code>（5MB 轮转）。
+                </div>
+              </div>
+
+              <div className="neko-subbox flex flex-col justify-between gap-2 p-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                    <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <span>后台操控、视觉与提权</span>
+                  </div>
+                  <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                    启动常驻应用请用 <code className="mono text-[11.5px]">sys_launch_app</code>
+                    ；网页端无法展示截图时优先{' '}
+                    <code className="mono text-[11.5px]">gui_ocr_window</code> / UI 树。
+                  </p>
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  开启 <code className="mono">allow_elevated_launch</code> + 管理员模式可免 UAC 直开。
+                </div>
               </div>
             </div>
           )}
