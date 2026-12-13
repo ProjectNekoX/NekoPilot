@@ -10,6 +10,7 @@ import type {
   EngineState,
   FileChangeDiff,
   FileChangeRecord,
+  GitCommitSummary,
   GitDiffResult,
   GitRepoChanges,
   HealthSnapshot,
@@ -60,6 +61,8 @@ interface WailsAppBinding {
   GetRepoRoot(): Promise<string>
   GetWorkspaceGitChanges(dirPath: string): Promise<GitRepoChanges>
   GetWorkspaceGitFileDiff(dirPath: string, filePath: string): Promise<GitDiffResult>
+  GetWorkspaceGitCommits(dirPath: string, limit: number): Promise<GitCommitSummary[]>
+  GetWorkspaceGitCommitDiff(dirPath: string, commitHash: string): Promise<GitDiffResult>
   GetAppChangelog(limit: number): Promise<AppChangelog>
   GetCommitDiff(commitHash: string): Promise<GitDiffResult>
   DiscoverWindows(): Promise<DiscoveredWindow[]>
@@ -143,6 +146,10 @@ export const backend = {
   getWorkspaceGitChanges: (dirPath = '') => getApp().GetWorkspaceGitChanges(dirPath),
   getWorkspaceGitFileDiff: (dirPath: string, filePath: string) =>
     getApp().GetWorkspaceGitFileDiff(dirPath, filePath),
+  getWorkspaceGitCommits: (dirPath = '', limit = 40) =>
+    getApp().GetWorkspaceGitCommits(dirPath, limit),
+  getWorkspaceGitCommitDiff: (dirPath: string, commitHash: string) =>
+    getApp().GetWorkspaceGitCommitDiff(dirPath, commitHash),
   getAppChangelog: (limit = 25) => getApp().GetAppChangelog(limit),
   getCommitDiff: (commitHash: string) => getApp().GetCommitDiff(commitHash),
   discoverWindows: () => getApp().DiscoverWindows(),

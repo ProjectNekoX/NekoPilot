@@ -345,8 +345,8 @@ func CuratedReleases() []ReleaseEntry {
 			Date:    "2026-12",
 			Title:   "安全自治增强、后台静默操控与改动追踪",
 			Highlights: []string{
-				"实时审计新增「文件改动 Diff / 一键回滚」、「回收站还原」与「Git 改动」视图，支持点击版本号查看版本更新日志与提交 Diff",
-				"GUI 操控新增后台静默模式（Win32 PostMessageW + PrintWindow），不抢焦点、不占主机光标",
+				"实时审计新增「文件改动 Diff / 一键回滚」、「回收站还原」与「Git 改动（含提交记录与 Diff）」视图，支持点击版本号查看版本更新日志",
+				"GUI 操控新增后台静默模式（Win32 PostMessageW + PrintWindow，自动定位焦点/可编辑子控件并校验投递结果），不抢焦点、不占主机光标",
 				"浏览器授权确认码支持定时自动刷新（默认 60s）、15s 宽限期、用后即焚、连续 5 次输错防爆破锁定与免重启热刷新",
 				"新增默认管理员权限模式与 Windows 任务计划程序静默提权自启，以及全局/单应用双层提权开关",
 				"新增新设备本地 2FA 弹窗确认与信任设备名单、桌面端首次使用引导与一键缓存清理",
@@ -365,26 +365,21 @@ func CuratedReleases() []ReleaseEntry {
 	}
 }
 
-// GetAppChangelog returns curated release notes plus recent local Git commits for the NekoPilot repository.
-func GetAppChangelog(repoDir string, limit int) AppChangelog {
-	if limit <= 0 || limit > 60 {
-		limit = 25
+// GetRepoCommits returns recent Git commits for the given repository directory.
+func GetRepoCommits(dir string, limit int) []GitCommitSummary {
+	if limit <= 0 || limit > 100 {
+		limit = 30
 	}
-	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
-	res := AppChangelog{
-		CurrentVersion: "0.9.1",
-		RepoDir:        cleanDir,
-		Releases:       CuratedReleases(),
-		Commits:        []GitCommitSummary{},
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	commits := []GitCommitSummary{}
+	if cleanDir == "" {
+		return commits
 	}
-
 	top, err := runGit(cleanDir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return res
+		return commits
 	}
 	repoRoot := filepath.Clean(strings.TrimSpace(top))
-	res.RepoDir = repoRoot
-	res.IsGitRepo = true
 
 	// Format: hash|short|date|author|subject + shortstat
 	raw, err := runGit(
@@ -396,7 +391,7 @@ func GetAppChangelog(repoDir string, limit int) AppChangelog {
 		"--shortstat",
 	)
 	if err != nil {
-		return res
+		return commits
 	}
 
 	blocks := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "__COMMIT__")
@@ -418,7 +413,7 @@ func GetAppChangelog(repoDir string, limit int) AppChangelog {
 				break
 			}
 		}
-		res.Commits = append(res.Commits, GitCommitSummary{
+		commits = append(commits, GitCommitSummary{
 			Hash:      fields[0],
 			ShortHash: fields[1],
 			Date:      fields[2],
@@ -427,6 +422,27 @@ func GetAppChangelog(repoDir string, limit int) AppChangelog {
 			Stat:      stat,
 		})
 	}
+	return commits
+}
+
+// GetAppChangelog returns curated release notes plus recent local Git commits for the NekoPilot repository.
+func GetAppChangelog(repoDir string, limit int) AppChangelog {
+	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
+	res := AppChangelog{
+		CurrentVersion: "0.9.1",
+		RepoDir:        cleanDir,
+		Releases:       CuratedReleases(),
+		Commits:        []GitCommitSummary{},
+	}
+
+	top, err := runGit(cleanDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return res
+	}
+	repoRoot := filepath.Clean(strings.TrimSpace(top))
+	res.RepoDir = repoRoot
+	res.IsGitRepo = true
+	res.Commits = GetRepoCommits(repoRoot, limit)
 	return res
 }
 

@@ -93,6 +93,11 @@ func TestRepoStatusAndChangelogInTempRepo(t *testing.T) {
 		t.Fatalf("unexpected changelog: %#v", cl)
 	}
 
+	commits := GetRepoCommits(dir, 10)
+	if len(commits) != 1 || commits[0].Hash != cl.Commits[0].Hash {
+		t.Fatalf("unexpected GetRepoCommits result: %#v", commits)
+	}
+
 	cDiff := GetCommitDiff(dir, cl.Commits[0].Hash)
 	if len(cDiff.Lines) == 0 {
 		t.Fatalf("expected commit diff lines, got note=%q", cDiff.Note)

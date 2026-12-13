@@ -1004,24 +1004,31 @@ func (a *App) GetRepoRoot() string {
 	return a.repoRoot
 }
 
-func (a *App) GetWorkspaceGitChanges(dirPath string) gitinfo.GitRepoChanges {
+func (a *App) resolveGitDir(dirPath string) string {
 	target := strings.TrimSpace(dirPath)
 	if target == "" {
-		target = a.repoRoot
-	} else if !filepath.IsAbs(target) {
-		target = filepath.Join(a.repoRoot, target)
+		return a.repoRoot
 	}
-	return gitinfo.GetRepoStatus(target)
+	if !filepath.IsAbs(target) {
+		return filepath.Join(a.repoRoot, target)
+	}
+	return target
+}
+
+func (a *App) GetWorkspaceGitChanges(dirPath string) gitinfo.GitRepoChanges {
+	return gitinfo.GetRepoStatus(a.resolveGitDir(dirPath))
 }
 
 func (a *App) GetWorkspaceGitFileDiff(dirPath string, filePath string) gitinfo.GitDiffResult {
-	target := strings.TrimSpace(dirPath)
-	if target == "" {
-		target = a.repoRoot
-	} else if !filepath.IsAbs(target) {
-		target = filepath.Join(a.repoRoot, target)
-	}
-	return gitinfo.GetWorkingFileDiff(target, filePath)
+	return gitinfo.GetWorkingFileDiff(a.resolveGitDir(dirPath), filePath)
+}
+
+func (a *App) GetWorkspaceGitCommits(dirPath string, limit int) []gitinfo.GitCommitSummary {
+	return gitinfo.GetRepoCommits(a.resolveGitDir(dirPath), limit)
+}
+
+func (a *App) GetWorkspaceGitCommitDiff(dirPath string, commitHash string) gitinfo.GitDiffResult {
+	return gitinfo.GetCommitDiff(a.resolveGitDir(dirPath), commitHash)
 }
 
 func (a *App) GetAppChangelog(limit int) gitinfo.AppChangelog {

@@ -385,7 +385,7 @@ export default function App() {
             onClick={() => setShowChangelog(true)}
             className="neko-sidebar-ver inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1 transition hover:opacity-100 cursor-pointer"
             style={{ background: 'transparent', border: 'none' }}
-            title="查看版本更新日志与本地提交改动"
+            title="查看版本更新日志"
           >
             <History className="h-3 w-3 opacity-80" />
             <span>NekoPilot 0.9.1</span>

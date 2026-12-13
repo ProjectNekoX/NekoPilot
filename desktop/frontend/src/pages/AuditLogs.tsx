@@ -6,6 +6,7 @@ import {
   FileDiff,
   FolderOpen,
   GitBranch,
+  GitCommitHorizontal,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,6 +17,7 @@ import type {
   AuditEvent,
   FileChangeDiff,
   FileChangeRecord,
+  GitCommitSummary,
   GitDiffResult,
   GitRepoChanges,
   TrashItem,
@@ -124,14 +126,19 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   const [loadingTrash, setLoadingTrash] = useState(false)
   const [restoringPath, setRestoringPath] = useState<string | null>(null)
 
-  // 4. Workspace Git changes
+  // 4. Workspace Git changes & commit history
   const [repoRoot, setRepoRoot] = useState('')
   const [gitDir, setGitDir] = useState('')
+  const [gitView, setGitView] = useState<'working' | 'commits'>('working')
   const [gitStatus, setGitStatus] = useState<GitRepoChanges | null>(null)
   const [loadingGit, setLoadingGit] = useState(false)
   const [selectedGitFile, setSelectedGitFile] = useState<string | null>(null)
   const [gitFileDiff, setGitFileDiff] = useState<GitDiffResult | null>(null)
   const [loadingGitDiff, setLoadingGitDiff] = useState(false)
+  const [gitCommits, setGitCommits] = useState<GitCommitSummary[]>([])
+  const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
+  const [commitDiff, setCommitDiff] = useState<GitDiffResult | null>(null)
+  const [loadingCommitDiff, setLoadingCommitDiff] = useState(false)
 
   const gitDirPresets = useMemo(() => {
     const list: { label: string; path: string }[] = []
@@ -181,8 +188,12 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     const dir = targetDir ?? gitDir
     setLoadingGit(true)
     try {
-      const st = await backend.getWorkspaceGitChanges(dir)
+      const [st, commits] = await Promise.all([
+        backend.getWorkspaceGitChanges(dir),
+        backend.getWorkspaceGitCommits(dir, 40).catch(() => [] as GitCommitSummary[]),
+      ])
       setGitStatus(st)
+      setGitCommits(commits)
       if (st.files.length > 0) {
         const nextFile =
           selectedGitFile && st.files.some((f) => f.path === selectedGitFile)
@@ -192,6 +203,16 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       } else {
         setSelectedGitFile(null)
         setGitFileDiff(null)
+      }
+      if (commits.length > 0) {
+        const nextHash =
+          selectedCommitHash && commits.some((c) => c.hash === selectedCommitHash)
+            ? selectedCommitHash
+            : commits[0].hash
+        setSelectedCommitHash(nextHash)
+      } else {
+        setSelectedCommitHash(null)
+        setCommitDiff(null)
       }
     } catch (e) {
       onNotify('err', String(e))
@@ -232,14 +253,24 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   }, [selectedChangeId, subTab, changes])
 
   useEffect(() => {
-    if (!selectedGitFile || subTab !== 'git' || !backend.isAvailable()) return
+    if (!selectedGitFile || subTab !== 'git' || gitView !== 'working' || !backend.isAvailable()) return
     setLoadingGitDiff(true)
     backend
       .getWorkspaceGitFileDiff(gitStatus?.repo_dir || gitDir, selectedGitFile)
       .then(setGitFileDiff)
       .catch(() => setGitFileDiff(null))
       .finally(() => setLoadingGitDiff(false))
-  }, [selectedGitFile, subTab, gitStatus?.repo_dir])
+  }, [selectedGitFile, subTab, gitView, gitStatus?.repo_dir])
+
+  useEffect(() => {
+    if (!selectedCommitHash || subTab !== 'git' || gitView !== 'commits' || !backend.isAvailable()) return
+    setLoadingCommitDiff(true)
+    backend
+      .getWorkspaceGitCommitDiff(gitStatus?.repo_dir || gitDir, selectedCommitHash)
+      .then(setCommitDiff)
+      .catch(() => setCommitDiff(null))
+      .finally(() => setLoadingCommitDiff(false))
+  }, [selectedCommitHash, subTab, gitView, gitStatus?.repo_dir])
 
   const handleRollback = async (rec: FileChangeRecord) => {
     setRollingBackId(rec.id)
@@ -275,6 +306,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       if (!picked) return
       setGitDir(picked)
       setSelectedGitFile(null)
+      setSelectedCommitHash(null)
       await loadGitStatus(picked)
     } catch (e) {
       onNotify('err', String(e))
@@ -742,7 +774,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         </div>
       )}
 
-      {/* Sub-tab 4: Workspace Git Diff */}
+      {/* Sub-tab 4: Workspace Git Diff & Commit History */}
       {subTab === 'git' && (
         <div className="space-y-3">
           <div className="neko-card flex flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
@@ -754,6 +786,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   if (e.target.value !== '__custom__') {
                     setGitDir(e.target.value)
                     setSelectedGitFile(null)
+                    setSelectedCommitHash(null)
                     loadGitStatus(e.target.value)
                   }
                 }}
@@ -784,6 +817,24 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 {gitStatus.branch} @ {gitStatus.head_short}
               </span>
             )}
+            <div className="neko-modes shrink-0">
+              <button
+                type="button"
+                aria-pressed={gitView === 'working'}
+                onClick={() => setGitView('working')}
+              >
+                <FileDiff className="mr-1 inline h-3 w-3" /> 未提交改动
+                {gitStatus?.is_git_repo ? ` (${gitStatus.files.length})` : ''}
+              </button>
+              <button
+                type="button"
+                aria-pressed={gitView === 'commits'}
+                onClick={() => setGitView('commits')}
+              >
+                <GitCommitHorizontal className="mr-1 inline h-3 w-3" /> 提交记录
+                {gitCommits.length > 0 ? ` (${gitCommits.length})` : ''}
+              </button>
+            </div>
             <button
               type="button"
               onClick={handlePickGitDir}
@@ -797,7 +848,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             <div className="neko-card py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
               {gitStatus.error || '当前选择的目录不是 Git 仓库，可点击上方「选择目录」切换任意本地 Git 项目'}
             </div>
-          ) : (
+          ) : gitView === 'working' ? (
             <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
               <div className="neko-card overflow-hidden p-0 lg:col-span-4">
                 <div
@@ -880,10 +931,115 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 ) : (
                   <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
                     {gitStatus && gitStatus.files.length === 0
-                      ? '当前 Git 工作区完全干净'
+                      ? '当前 Git 工作区完全干净，可切换「提交记录」查看历史提交改动'
                       : '在左侧选择变动文件查看实时 Git Diff'}
                   </div>
                 )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+              <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+                <div
+                  className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+                  style={{
+                    background: 'var(--surface-soft)',
+                    borderBottom: '1px solid var(--line)',
+                    color: 'var(--muted)',
+                  }}
+                >
+                  <span>本地提交记录 ({gitCommits.length})</span>
+                  {loadingGit && <span>加载中...</span>}
+                </div>
+                <div className="max-h-[54vh] overflow-y-auto">
+                  {gitCommits.length === 0 ? (
+                    <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                      {loadingGit ? '正在加载提交历史...' : '暂无本地提交记录'}
+                    </div>
+                  ) : (
+                    gitCommits.map((c) => {
+                      const active = selectedCommitHash === c.hash
+                      return (
+                        <button
+                          key={c.hash}
+                          type="button"
+                          onClick={() => setSelectedCommitHash(c.hash)}
+                          className="w-full px-3.5 py-2.5 text-left text-xs transition"
+                          style={{
+                            background: active ? 'var(--accent-soft)' : 'transparent',
+                            borderBottom: '1px solid var(--line)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <code
+                              className="mono rounded px-1.5 py-0.5 text-[10.5px] font-bold"
+                              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                            >
+                              {c.short_hash}
+                            </code>
+                            <span className="mono text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                              {c.date}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-semibold leading-snug line-clamp-2" title={c.subject}>
+                            {c.subject}
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                            <span className="truncate">{c.author}</span>
+                            {c.stat && <span className="mono truncate">{c.stat}</span>}
+                          </div>
+                        </button>
+                      )
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="neko-card space-y-2.5 lg:col-span-8">
+                {(() => {
+                  const activeCommit = gitCommits.find((c) => c.hash === selectedCommitHash)
+                  if (!activeCommit) {
+                    return (
+                      <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                        在左侧选择一条提交记录查看完整 Commit Diff
+                      </div>
+                    )
+                  }
+                  return (
+                    <>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code
+                            className="mono rounded px-2 py-0.5 text-[11px] font-bold"
+                            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          >
+                            {activeCommit.short_hash}
+                          </code>
+                          <span className="text-xs font-bold break-words select-text">
+                            {activeCommit.subject}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--muted)' }}>
+                          <span>作者: {activeCommit.author}</span>
+                          <span className="mono">{activeCommit.date}</span>
+                          {activeCommit.stat && <span className="mono">{activeCommit.stat}</span>}
+                        </div>
+                      </div>
+                      {loadingCommitDiff ? (
+                        <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                          正在解析提交改动 Diff...
+                        </div>
+                      ) : (
+                        <DiffViewer
+                          lines={commitDiff?.lines ?? []}
+                          truncated={commitDiff?.truncated}
+                          note={commitDiff?.note}
+                          maxHeightClass="max-h-[48vh]"
+                        />
+                      )}
+                    </>
+                  )
+                })()}
               </div>
             </div>
           )}
