@@ -125,7 +125,7 @@ func TestProbeCpolarNeedsLoginAndLogFallback(t *testing.T) {
 	tmp := t.TempDir()
 	logFile := filepath.Join(tmp, "cpolar.log")
 	cpHost := "demo123.r10" + ".cpolar" + ".top"
-	content := fmt.Sprintf("info tunnel established url=%s%s\n", schemeHTTPS, cpHost)
+	content := fmt.Sprintf("info tunnel established url=%s%s\nlevel=debug msg=\"[prv:prv:123] New connection to: 127.0.0.1:8765\"\n", schemeHTTPS, cpHost)
 	if err := os.WriteFile(logFile, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +133,14 @@ func TestProbeCpolarNeedsLoginAndLogFallback(t *testing.T) {
 		{Name: "cpolar.exe", CommandLine: fmt.Sprintf(`cpolar.exe http 8765 -log="%s"`, logFile)},
 	}
 	found := probeCpolar(8765, procsWithLog, "127.0.0.1:1")
-	if len(found) != 1 || found[0].Status != "ready" || found[0].PublicURL != schemeHTTPS+cpHost {
-		t.Fatalf("expected cpolar log URL extraction, got %#v", found)
+	if len(found) != 1 || found[0].Status != "ready" || found[0].PublicURL != schemeHTTPS+cpHost || !found[0].MatchesPort {
+		t.Fatalf("expected cpolar log URL extraction with local target-port match, got %#v", found)
+	}
+	if cpolarLogMatchesPort("New connection to: 198.18.0.24:8765", 8765) {
+		t.Fatal("must not treat a non-loopback proxy connection as the local target")
+	}
+	if cpolarLogMatchesPort("New connection to: 127.0.0.1:8765", 8766) {
+		t.Fatal("must reject a different local target port")
 	}
 }
 

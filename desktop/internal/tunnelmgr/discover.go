@@ -608,6 +608,40 @@ func probeFrpc(targetPort int, procs []procInfo, repoRoot string, fallbackFrpCon
 
 // --- Probe 4: cpolar ---
 
+// cpolarLogMatchesPort detects the local service endpoint in cpolar's proxy log.
+// cpolar start-all processes commonly keep their target ports in YAML config,
+// not in the process command line, so command-line matching alone is insufficient.
+func cpolarLogMatchesPort(logText string, targetPort int) bool {
+	if targetPort <= 0 {
+		return false
+	}
+	expectedPort := strconv.Itoa(targetPort)
+	const marker = "New connection to:"
+	for _, line := range strings.Split(logText, "\n") {
+		idx := strings.Index(strings.ToLower(line), strings.ToLower(marker))
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[idx+len(marker):])
+		fields := strings.Fields(strings.Trim(rest, `\"'`))
+		if len(fields) == 0 {
+			continue
+		}
+		host, port, err := net.SplitHostPort(fields[0])
+		if err != nil || port != expectedPort {
+			continue
+		}
+		host = strings.Trim(host, "[]")
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
 func probeCpolar(targetPort int, procs []procInfo, webAddr string) []DiscoveredTunnel {
 	cpProcs := hasProcess(procs, "cpolar.exe")
 	tcpReachable := false
@@ -657,7 +691,9 @@ func probeCpolar(targetPort int, procs []procInfo, webAddr string) []DiscoveredT
 		flags := extractCmdFlags(p.CommandLine)
 		if logPath := flags["log"]; logPath != "" {
 			if data, err := os.ReadFile(logPath); err == nil {
-				matches := cpolarURLRe.FindAllString(string(data), -1)
+				logText := string(data)
+				matchesPort := cmdMentionsPort || cpolarLogMatchesPort(logText, targetPort)
+				matches := cpolarURLRe.FindAllString(logText, -1)
 				for i := len(matches) - 1; i >= 0; i-- {
 					u := matches[i]
 					if strings.HasPrefix(strings.ToLower(u), schemeHTTPS) {
@@ -665,7 +701,7 @@ func probeCpolar(targetPort int, procs []procInfo, webAddr string) []DiscoveredT
 							Provider:     "cpolar",
 							Name:         "cpolar 本地隧道",
 							PublicURL:    strings.TrimRight(u, "/"),
-							MatchesPort:  cmdMentionsPort,
+							MatchesPort:  matchesPort,
 							Source:       "cpolar_log",
 							Status:       "ready",
 							DashboardURL: schemeHTTP + webAddr,
