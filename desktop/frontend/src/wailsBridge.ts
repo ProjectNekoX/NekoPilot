@@ -15,6 +15,8 @@ import type {
   GitRepoChanges,
   HealthSnapshot,
   OAuthState,
+  ReviewAllResult,
+  ReviewResult,
   RollbackResult,
   TrashItem,
   TrashRestoreResult,
@@ -56,6 +58,8 @@ interface WailsAppBinding {
   GetRecentFileChanges(limit: number): Promise<FileChangeRecord[]>
   GetFileChangeDiff(changeID: string): Promise<FileChangeDiff>
   RollbackFileChange(changeID: string): Promise<RollbackResult>
+  ReviewFileChange(changeID: string, reviewed: boolean): Promise<ReviewResult>
+  ReviewAllFileChanges(): Promise<ReviewAllResult>
   ListTrashItems(): Promise<TrashItem[]>
   RestoreTrashItem(trashPath: string): Promise<TrashRestoreResult>
   GetRepoRoot(): Promise<string>
@@ -140,6 +144,9 @@ export const backend = {
   getRecentFileChanges: (limit = 100) => getApp().GetRecentFileChanges(limit),
   getFileChangeDiff: (changeID: string) => getApp().GetFileChangeDiff(changeID),
   rollbackFileChange: (changeID: string) => getApp().RollbackFileChange(changeID),
+  reviewFileChange: (changeID: string, reviewed = true) =>
+    getApp().ReviewFileChange(changeID, reviewed),
+  reviewAllFileChanges: () => getApp().ReviewAllFileChanges(),
   listTrashItems: () => getApp().ListTrashItems(),
   restoreTrashItem: (trashPath: string) => getApp().RestoreTrashItem(trashPath),
   getRepoRoot: () => getApp().GetRepoRoot(),

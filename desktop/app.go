@@ -982,6 +982,24 @@ func (a *App) RollbackFileChange(changeID string) (adminclient.RollbackResult, e
 	return a.admin.RollbackChange(ctx, changeID)
 }
 
+func (a *App) ReviewFileChange(changeID string, reviewed bool) (adminclient.ReviewResult, error) {
+	if a.admin == nil {
+		return adminclient.ReviewResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.ReviewChange(ctx, changeID, reviewed)
+}
+
+func (a *App) ReviewAllFileChanges() (adminclient.ReviewAllResult, error) {
+	if a.admin == nil {
+		return adminclient.ReviewAllResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.ReviewAllChanges(ctx)
+}
+
 func (a *App) ListTrashItems() ([]adminclient.TrashItem, error) {
 	if a.admin == nil {
 		return []adminclient.TrashItem{}, nil

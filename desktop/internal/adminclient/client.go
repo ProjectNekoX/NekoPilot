@@ -71,6 +71,8 @@ type FileChangeRecord struct {
 	Summary           string `json:"summary"`
 	RolledBack        bool   `json:"rolled_back"`
 	RolledBackAt      string `json:"rolled_back_at"`
+	Reviewed          bool   `json:"reviewed"`
+	ReviewedAt        string `json:"reviewed_at"`
 	CanRollback       bool   `json:"can_rollback"`
 }
 
@@ -85,6 +87,17 @@ type RollbackResult struct {
 	RolledBack bool             `json:"rolled_back"`
 	Detail     string           `json:"detail"`
 	Record     FileChangeRecord `json:"record"`
+}
+
+type ReviewResult struct {
+	Reviewed bool             `json:"reviewed"`
+	Detail   string           `json:"detail"`
+	Record   FileChangeRecord `json:"record"`
+}
+
+type ReviewAllResult struct {
+	ReviewedCount int    `json:"reviewed_count"`
+	Detail        string `json:"detail"`
 }
 
 type TrashItem struct {
@@ -376,6 +389,21 @@ func (c *Client) GetChangeDiff(ctx context.Context, changeID string) (FileChange
 func (c *Client) RollbackChange(ctx context.Context, changeID string) (RollbackResult, error) {
 	var res RollbackResult
 	err := c.doJSON(ctx, http.MethodPost, "/admin/changes/rollback", map[string]string{"id": changeID}, &res)
+	return res, err
+}
+
+func (c *Client) ReviewChange(ctx context.Context, changeID string, reviewed bool) (ReviewResult, error) {
+	var res ReviewResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/changes/review", map[string]interface{}{
+		"id":       changeID,
+		"reviewed": reviewed,
+	}, &res)
+	return res, err
+}
+
+func (c *Client) ReviewAllChanges(ctx context.Context) (ReviewAllResult, error) {
+	var res ReviewAllResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/changes/review-all", map[string]string{}, &res)
 	return res, err
 }
 

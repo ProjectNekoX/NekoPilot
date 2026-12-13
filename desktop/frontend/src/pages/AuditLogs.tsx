@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  CheckCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileDiff,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -33,6 +36,7 @@ interface Props {
 }
 
 type AuditSubTab = 'stream' | 'changes' | 'trash' | 'git'
+type ChangeFilter = 'all' | 'pending' | 'reviewed' | 'rolled_back'
 
 function formatLocalTime(iso: string): string {
   const d = new Date(iso)
@@ -104,8 +108,52 @@ function gitStatusBadge(status: string): { label: string; bg: string; color: str
   }
 }
 
+function DiffSkeleton({ label = '正在加载差异内容...' }: { label?: string }) {
+  return (
+    <div
+      className="rounded-xl p-4 space-y-3"
+      style={{ border: '1px solid var(--line)', background: 'var(--surface-soft)' }}
+    >
+      <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--accent)' }}>
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <span>{label}</span>
+      </div>
+      <div className="space-y-2.5 pt-1">
+        <div className="neko-skeleton-line w-2/5" />
+        <div className="neko-skeleton-line w-4/5" />
+        <div className="neko-skeleton-line w-3/4" />
+        <div className="neko-skeleton-line w-11/12" />
+        <div className="neko-skeleton-line w-2/3" />
+        <div className="neko-skeleton-line w-5/6" />
+      </div>
+    </div>
+  )
+}
+
+function PanelLoadingOverlay({ label }: { label: string }) {
+  return (
+    <>
+      <div className="neko-loading-bar" />
+      <div className="neko-loading-overlay">
+        <div
+          className="inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-sm"
+          style={{
+            background: 'var(--surface-strong)',
+            border: '1px solid var(--line-strong)',
+            color: 'var(--accent)',
+          }}
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <span>{label}</span>
+        </div>
+      </div>
+    </>
+  )
+}
+
 export default function AuditLogs({ events, config, onReload, onNotify }: Props) {
   const [subTab, setSubTab] = useState<AuditSubTab>('stream')
+  const [refreshing, setRefreshing] = useState(false)
 
   // 1. Audit stream filters
   const [query, setQuery] = useState('')
@@ -113,13 +161,17 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   const [decisionFilter, setDecisionFilter] = useState('all')
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
-  // 2. AI File Changes + Diff + Rollback
+  // 2. AI File Changes + Diff + Review + Rollback
   const [changes, setChanges] = useState<FileChangeRecord[]>([])
+  const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all')
   const [loadingChanges, setLoadingChanges] = useState(false)
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null)
   const [selectedDiff, setSelectedDiff] = useState<FileChangeDiff | null>(null)
   const [loadingDiff, setLoadingDiff] = useState(false)
   const [rollingBackId, setRollingBackId] = useState<string | null>(null)
+  const [reviewingId, setReviewingId] = useState<string | null>(null)
+  const [reviewingAll, setReviewingAll] = useState(false)
+  const changeDiffCacheRef = useRef<Map<string, FileChangeDiff>>(new Map())
 
   // 3. Trash items
   const [trashItems, setTrashItems] = useState<TrashItem[]>([])
@@ -139,6 +191,30 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
   const [commitDiff, setCommitDiff] = useState<GitDiffResult | null>(null)
   const [loadingCommitDiff, setLoadingCommitDiff] = useState(false)
+  const commitDiffCacheRef = useRef<Map<string, GitDiffResult>>(new Map())
+
+  const pendingReviewCount = useMemo(
+    () => changes.filter((c) => !c.rolled_back && !c.reviewed).length,
+    [changes],
+  )
+
+  const filteredChanges = useMemo(() => {
+    switch (changeFilter) {
+      case 'pending':
+        return changes.filter((c) => !c.rolled_back && !c.reviewed)
+      case 'reviewed':
+        return changes.filter((c) => Boolean(c.reviewed) && !c.rolled_back)
+      case 'rolled_back':
+        return changes.filter((c) => c.rolled_back)
+      default:
+        return changes
+    }
+  }, [changes, changeFilter])
+
+  const activeChangeMeta = useMemo(
+    () => changes.find((c) => c.id === selectedChangeId) ?? null,
+    [changes, selectedChangeId],
+  )
 
   const gitDirPresets = useMemo(() => {
     const list: { label: string; path: string }[] = []
@@ -154,36 +230,139 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     return list
   }, [repoRoot, config])
 
-  const loadChanges = async () => {
+  const fetchChangeDiff = async (changeId: string, force = false) => {
+    if (!backend.isAvailable() || !changeId) return
+    const cached = changeDiffCacheRef.current.get(changeId)
+    if (cached && !force) {
+      setSelectedDiff(cached)
+      setLoadingDiff(false)
+      return
+    }
+    setLoadingDiff(true)
+    const startedAt = performance.now()
+    try {
+      const diff = await backend.getFileChangeDiff(changeId)
+      changeDiffCacheRef.current.set(changeId, diff)
+      if (force) {
+        const elapsed = performance.now() - startedAt
+        if (elapsed < 220) {
+          await new Promise((r) => window.setTimeout(r, 220 - elapsed))
+        }
+      }
+      setSelectedDiff(diff)
+    } catch {
+      if (!cached) {
+        setSelectedDiff(null)
+      }
+    } finally {
+      setLoadingDiff(false)
+    }
+  }
+
+  const loadChanges = async (opts?: { silent?: boolean; forceRefreshDiff?: boolean }) => {
     if (!backend.isAvailable()) return
-    setLoadingChanges(true)
+    if (!opts?.silent) {
+      setLoadingChanges(true)
+    }
     try {
       const list = await backend.getRecentFileChanges(100)
       setChanges(list)
-      if (list.length > 0 && (!selectedChangeId || !list.some((c) => c.id === selectedChangeId))) {
-        setSelectedChangeId(list[0].id)
+      // Sync metadata of cached diffs in place so reviewed/rolled_back badges stay fresh without re-fetching
+      for (const rec of list) {
+        const cached = changeDiffCacheRef.current.get(rec.id)
+        if (cached) {
+          changeDiffCacheRef.current.set(rec.id, { ...cached, ...rec })
+        }
+      }
+      let targetId = selectedChangeId
+      if (list.length > 0 && (!targetId || !list.some((c) => c.id === targetId))) {
+        targetId = list[0].id
+        setSelectedChangeId(targetId)
+      } else if (list.length === 0) {
+        targetId = null
+        setSelectedChangeId(null)
+        setSelectedDiff(null)
+      }
+      if (opts?.forceRefreshDiff && targetId) {
+        await fetchChangeDiff(targetId, true)
       }
     } catch {
       // Engine may not be running
     } finally {
-      setLoadingChanges(false)
+      if (!opts?.silent) {
+        setLoadingChanges(false)
+      }
     }
   }
 
-  const loadTrash = async () => {
+  const loadTrash = async (opts?: { silent?: boolean }) => {
     if (!backend.isAvailable()) return
-    setLoadingTrash(true)
+    if (!opts?.silent) {
+      setLoadingTrash(true)
+    }
     try {
       const items = await backend.listTrashItems()
       setTrashItems(items)
     } catch {
       // Engine may not be running
     } finally {
-      setLoadingTrash(false)
+      if (!opts?.silent) {
+        setLoadingTrash(false)
+      }
     }
   }
 
-  const loadGitStatus = async (targetDir?: string) => {
+  const fetchGitWorkingDiff = async (dir: string, filePath: string, withMinAnim = false) => {
+    if (!backend.isAvailable() || !filePath) return
+    setLoadingGitDiff(true)
+    const startedAt = performance.now()
+    try {
+      const diff = await backend.getWorkspaceGitFileDiff(dir, filePath)
+      if (withMinAnim) {
+        const elapsed = performance.now() - startedAt
+        if (elapsed < 220) {
+          await new Promise((r) => window.setTimeout(r, 220 - elapsed))
+        }
+      }
+      setGitFileDiff(diff)
+    } catch {
+      // Keep previous diff on transient error
+    } finally {
+      setLoadingGitDiff(false)
+    }
+  }
+
+  const fetchGitCommitDiff = async (dir: string, hash: string, force = false) => {
+    if (!backend.isAvailable() || !hash) return
+    const cacheKey = `${dir}::${hash}`
+    const cached = commitDiffCacheRef.current.get(cacheKey)
+    if (cached && !force) {
+      setCommitDiff(cached)
+      setLoadingCommitDiff(false)
+      return
+    }
+    setLoadingCommitDiff(true)
+    const startedAt = performance.now()
+    try {
+      const diff = await backend.getWorkspaceGitCommitDiff(dir, hash)
+      commitDiffCacheRef.current.set(cacheKey, diff)
+      if (force) {
+        const elapsed = performance.now() - startedAt
+        if (elapsed < 220) {
+          await new Promise((r) => window.setTimeout(r, 220 - elapsed))
+        }
+      }
+      setCommitDiff(diff)
+    } catch {
+      if (!cached) {
+        setCommitDiff(null)
+      }
+    } finally {
+      setLoadingCommitDiff(false)
+    }
+  }
+
+  const loadGitStatus = async (targetDir?: string, opts?: { forceRefreshDiff?: boolean }) => {
     if (!backend.isAvailable()) return
     const dir = targetDir ?? gitDir
     setLoadingGit(true)
@@ -194,25 +373,40 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       ])
       setGitStatus(st)
       setGitCommits(commits)
+
+      let nextFile = selectedGitFile
       if (st.files.length > 0) {
-        const nextFile =
+        nextFile =
           selectedGitFile && st.files.some((f) => f.path === selectedGitFile)
             ? selectedGitFile
             : st.files[0].path
         setSelectedGitFile(nextFile)
       } else {
+        nextFile = null
         setSelectedGitFile(null)
         setGitFileDiff(null)
       }
+
+      let nextHash = selectedCommitHash
       if (commits.length > 0) {
-        const nextHash =
+        nextHash =
           selectedCommitHash && commits.some((c) => c.hash === selectedCommitHash)
             ? selectedCommitHash
             : commits[0].hash
         setSelectedCommitHash(nextHash)
       } else {
+        nextHash = null
         setSelectedCommitHash(null)
         setCommitDiff(null)
+      }
+
+      const resolvedDir = st.repo_dir || dir
+      if (opts?.forceRefreshDiff) {
+        if (gitView === 'working' && nextFile) {
+          await fetchGitWorkingDiff(resolvedDir, nextFile, true)
+        } else if (gitView === 'commits' && nextHash) {
+          await fetchGitCommitDiff(resolvedDir, nextHash, true)
+        }
       }
     } catch (e) {
       onNotify('err', String(e))
@@ -221,6 +415,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     }
   }
 
+  // Initial mount: preload repo root + file change badge count + trash count silently
   useEffect(() => {
     if (!backend.isAvailable()) return
     backend
@@ -230,54 +425,128 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         setGitDir((prev) => prev || root)
       })
       .catch(() => {})
+    loadChanges({ silent: true })
+    loadTrash({ silent: true })
   }, [])
 
+  // Load tab data on sub-tab switch
   useEffect(() => {
     if (subTab === 'changes') {
-      loadChanges()
+      loadChanges({ silent: changes.length > 0 })
     } else if (subTab === 'trash') {
-      loadTrash()
+      loadTrash({ silent: trashItems.length > 0 })
     } else if (subTab === 'git') {
       loadGitStatus()
     }
-  }, [subTab, events.length])
+  }, [subTab])
 
+  // Silently refresh file changes when new filesystem audit events arrive (no diff flicker!)
+  const fsEventCount = useMemo(
+    () => events.filter((e) => e.module === 'filesystem').length,
+    [events],
+  )
+  const prevFsEventCountRef = useRef<number>(fsEventCount)
   useEffect(() => {
-    if (!selectedChangeId || subTab !== 'changes' || !backend.isAvailable()) return
-    setLoadingDiff(true)
-    backend
-      .getFileChangeDiff(selectedChangeId)
-      .then(setSelectedDiff)
-      .catch(() => setSelectedDiff(null))
-      .finally(() => setLoadingDiff(false))
-  }, [selectedChangeId, subTab, changes])
+    if (fsEventCount !== prevFsEventCountRef.current) {
+      prevFsEventCountRef.current = fsEventCount
+      loadChanges({ silent: true })
+      if (subTab === 'trash') {
+        loadTrash({ silent: true })
+      }
+    }
+  }, [fsEventCount, subTab])
 
+  // Keep selectedChangeId valid when filter changes
   useEffect(() => {
-    if (!selectedGitFile || subTab !== 'git' || gitView !== 'working' || !backend.isAvailable()) return
-    setLoadingGitDiff(true)
-    backend
-      .getWorkspaceGitFileDiff(gitStatus?.repo_dir || gitDir, selectedGitFile)
-      .then(setGitFileDiff)
-      .catch(() => setGitFileDiff(null))
-      .finally(() => setLoadingGitDiff(false))
+    if (subTab !== 'changes') return
+    if (filteredChanges.length === 0) return
+    if (!selectedChangeId || !filteredChanges.some((c) => c.id === selectedChangeId)) {
+      setSelectedChangeId(filteredChanges[0].id)
+    }
+  }, [changeFilter, filteredChanges, subTab])
+
+  // Fetch file change diff ONLY when selectedChangeId changes (never on unrelated list updates)
+  useEffect(() => {
+    if (!selectedChangeId || subTab !== 'changes') return
+    fetchChangeDiff(selectedChangeId, false)
+  }, [selectedChangeId, subTab])
+
+  // Keep selectedDiff metadata in sync with latest changes record without flickering
+  useEffect(() => {
+    if (!activeChangeMeta) return
+    setSelectedDiff((prev) =>
+      prev && prev.id === activeChangeMeta.id ? { ...prev, ...activeChangeMeta } : prev,
+    )
+  }, [activeChangeMeta])
+
+  // Fetch git working file diff when selected file or view changes
+  useEffect(() => {
+    if (!selectedGitFile || subTab !== 'git' || gitView !== 'working') return
+    fetchGitWorkingDiff(gitStatus?.repo_dir || gitDir, selectedGitFile, false)
   }, [selectedGitFile, subTab, gitView, gitStatus?.repo_dir])
 
+  // Fetch git commit diff when selected commit or view changes
   useEffect(() => {
-    if (!selectedCommitHash || subTab !== 'git' || gitView !== 'commits' || !backend.isAvailable()) return
-    setLoadingCommitDiff(true)
-    backend
-      .getWorkspaceGitCommitDiff(gitStatus?.repo_dir || gitDir, selectedCommitHash)
-      .then(setCommitDiff)
-      .catch(() => setCommitDiff(null))
-      .finally(() => setLoadingCommitDiff(false))
+    if (!selectedCommitHash || subTab !== 'git' || gitView !== 'commits') return
+    fetchGitCommitDiff(gitStatus?.repo_dir || gitDir, selectedCommitHash, false)
   }, [selectedCommitHash, subTab, gitView, gitStatus?.repo_dir])
+
+  const handleReviewChange = async (rec: FileChangeRecord, nextReviewed: boolean) => {
+    setReviewingId(rec.id)
+    try {
+      const res = await backend.reviewFileChange(rec.id, nextReviewed)
+      const updated = res.record
+      setChanges((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
+      const cached = changeDiffCacheRef.current.get(updated.id)
+      if (cached) {
+        changeDiffCacheRef.current.set(updated.id, { ...cached, ...updated })
+      }
+      setSelectedDiff((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+      onNotify('ok', res.detail || (nextReviewed ? '已标记检查通过' : '已取消通过状态'))
+
+      // If user is reviewing in "pending" filter, smoothly advance to next pending change
+      if (nextReviewed && changeFilter === 'pending') {
+        const nextPending = changes.find(
+          (c) => c.id !== rec.id && !c.rolled_back && !c.reviewed,
+        )
+        if (nextPending) {
+          setSelectedChangeId(nextPending.id)
+        }
+      }
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setReviewingId(null)
+    }
+  }
+
+  const handleReviewAll = async () => {
+    if (pendingReviewCount === 0) return
+    setReviewingAll(true)
+    try {
+      const res = await backend.reviewAllFileChanges()
+      onNotify('ok', res.detail || `已全部标记检查通过 (${res.reviewed_count})`)
+      await loadChanges({ silent: true })
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setReviewingAll(false)
+    }
+  }
 
   const handleRollback = async (rec: FileChangeRecord) => {
     setRollingBackId(rec.id)
     try {
       const res = await backend.rollbackFileChange(rec.id)
+      const updated = res.record
+      setChanges((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
+      const cached = changeDiffCacheRef.current.get(updated.id)
+      if (cached) {
+        changeDiffCacheRef.current.set(updated.id, { ...cached, ...updated })
+      }
+      setSelectedDiff((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
       onNotify('ok', res.detail || `已回滚改动: ${rec.path}`)
-      await loadChanges()
+      await loadChanges({ silent: true })
       onReload()
     } catch (e) {
       onNotify('err', String(e))
@@ -291,7 +560,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     try {
       const res = await backend.restoreTrashItem(item.trash_path)
       onNotify('ok', `已还原文件至 ${res.original_path}`)
-      await loadTrash()
+      await loadTrash({ silent: true })
+      await loadChanges({ silent: true })
       onReload()
     } catch (e) {
       onNotify('err', String(e))
@@ -307,6 +577,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       setGitDir(picked)
       setSelectedGitFile(null)
       setSelectedCommitHash(null)
+      setGitFileDiff(null)
+      setCommitDiff(null)
       await loadGitStatus(picked)
     } catch (e) {
       onNotify('err', String(e))
@@ -329,11 +601,23 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     })
   }, [events, query, moduleFilter, decisionFilter])
 
-  const handleRefreshCurrent = () => {
-    onReload()
-    if (subTab === 'changes') loadChanges()
-    else if (subTab === 'trash') loadTrash()
-    else if (subTab === 'git') loadGitStatus()
+  const handleRefreshCurrent = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      onReload()
+      if (subTab === 'changes') {
+        await loadChanges({ forceRefreshDiff: true })
+      } else if (subTab === 'trash') {
+        await loadTrash()
+      } else if (subTab === 'git') {
+        await loadGitStatus(undefined, { forceRefreshDiff: true })
+      } else {
+        await new Promise((r) => window.setTimeout(r, 260))
+      }
+    } finally {
+      setRefreshing(false)
+    }
   }
 
   return (
@@ -343,7 +627,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         <div>
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">实时审计与改动追踪</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            实时监控工具调用、审查 AI 文件改动 Diff、一键回滚/还原回收站及查看工作区 Git 变更
+            实时监控工具调用、审查 AI 文件改动 Diff、检查通过/一键回滚、还原回收站及查看工作区 Git 变更
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -359,9 +643,14 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               type="button"
               aria-pressed={subTab === 'changes'}
               onClick={() => setSubTab('changes')}
+              title={
+                pendingReviewCount > 0
+                  ? `${pendingReviewCount} 条文件改动待检查（共 ${changes.length} 条）`
+                  : `全部 ${changes.length} 条文件改动均已处理`
+              }
             >
               <FileDiff className="mr-1 inline h-3 w-3" /> 文件改动
-              {changes.length > 0 ? ` (${changes.length})` : ''}
+              {pendingReviewCount > 0 ? ` (${pendingReviewCount})` : ''}
             </button>
             <button
               type="button"
@@ -379,8 +668,14 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               <GitBranch className="mr-1 inline h-3 w-3" /> Git 改动
             </button>
           </div>
-          <button onClick={handleRefreshCurrent} className="neko-btn neko-btn-soft">
-            <RefreshCw className="h-3.5 w-3.5" /> 刷新
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={handleRefreshCurrent}
+            className="neko-btn neko-btn-soft"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />{' '}
+            {refreshing ? '刷新中' : '刷新'}
           </button>
         </div>
       </div>
@@ -544,31 +839,83 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         </>
       )}
 
-      {/* Sub-tab 2: AI File Changes + Diff + One-click Rollback */}
+      {/* Sub-tab 2: AI File Changes + Diff + Approve + One-click Rollback */}
       {subTab === 'changes' && (
         <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
           {/* Left: Change List */}
-          <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+          <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+            {loadingChanges && <div className="neko-loading-bar" />}
             <div
-              className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+              className="space-y-2 px-3.5 py-2.5"
               style={{
                 background: 'var(--surface-soft)',
                 borderBottom: '1px solid var(--line)',
-                color: 'var(--muted)',
               }}
             >
-              <span>AI 文件操作记录 ({changes.length})</span>
-              {loadingChanges && <span>刷新中...</span>}
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span style={{ color: 'var(--muted)' }}>
+                  待检查 <span style={{ color: pendingReviewCount > 0 ? 'var(--accent)' : 'var(--good)' }}>{pendingReviewCount}</span> / 共 {changes.length}
+                </span>
+                {pendingReviewCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={reviewingAll}
+                    onClick={handleReviewAll}
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold transition hover:opacity-90"
+                    style={{
+                      background: 'var(--good-soft)',
+                      color: 'var(--good)',
+                      border: '1px solid rgba(14, 165, 122, 0.25)',
+                    }}
+                    title="将所有未回滚的待检查改动一次性标记为已通过"
+                  >
+                    <CheckCheck className="h-3 w-3" />
+                    {reviewingAll ? '处理中...' : '全部通过'}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['pending', '待检查'],
+                    ['reviewed', '已通过'],
+                    ['rolled_back', '已回滚'],
+                  ] as [ChangeFilter, string][]
+                ).map(([key, label]) => {
+                  const active = changeFilter === key
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setChangeFilter(key)}
+                      className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition"
+                      style={{
+                        background: active ? 'var(--accent-soft)' : 'transparent',
+                        color: active ? 'var(--accent)' : 'var(--muted)',
+                        border: active ? '1px solid var(--line-strong)' : '1px solid transparent',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-            <div className="max-h-[60vh] overflow-y-auto divide-y" style={{ borderColor: 'var(--line)' }}>
-              {changes.length === 0 ? (
+
+            <div className="max-h-[56vh] overflow-y-auto divide-y" style={{ borderColor: 'var(--line)' }}>
+              {filteredChanges.length === 0 ? (
                 <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                  暂无通过 fs_* 记录的文件改动；执行写入、编辑、移动或删除后将自动记录快照与 Diff
+                  {changes.length === 0
+                    ? '暂无通过 fs_* 记录的文件改动；执行写入、编辑、移动或删除后将自动记录快照与 Diff'
+                    : '当前筛选条件下暂无记录'}
                 </div>
               ) : (
-                changes.map((rec) => {
+                filteredChanges.map((rec) => {
                   const badge = actionBadge(rec.action)
                   const active = selectedChangeId === rec.id
+                  const isReviewed = Boolean(rec.reviewed) && !rec.rolled_back
                   return (
                     <button
                       key={rec.id}
@@ -578,6 +925,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       style={{
                         background: active ? 'var(--accent-soft)' : 'transparent',
                         borderBottom: '1px solid var(--line)',
+                        opacity: isReviewed || rec.rolled_back ? 0.82 : 1,
                       }}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -588,6 +936,14 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                           >
                             {badge.label}
                           </span>
+                          {isReviewed && (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                              style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                            >
+                              <CheckCircle2 className="h-2.5 w-2.5" /> 已通过
+                            </span>
+                          )}
                           {rec.rolled_back && (
                             <span
                               className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
@@ -629,48 +985,92 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             </div>
           </div>
 
-          {/* Right: Diff Viewer + Rollback */}
-          <div className="neko-card space-y-3 lg:col-span-8">
-            {!selectedDiff && !loadingDiff ? (
+          {/* Right: Diff Viewer + Approve + Rollback (Zero-flicker with smooth loading animation) */}
+          <div className="neko-card relative space-y-3 overflow-hidden lg:col-span-8">
+            {loadingDiff && selectedDiff && <PanelLoadingOverlay label="正在刷新改动差异..." />}
+
+            {!selectedDiff && loadingDiff ? (
+              <DiffSkeleton label="正在加载文件改动 Diff..." />
+            ) : !selectedDiff ? (
               <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                在左侧选择一条文件改动以查看红删绿增 Diff 与快照回滚操作
-              </div>
-            ) : loadingDiff ? (
-              <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                正在计算文件 Diff...
+                在左侧选择一条文件改动以查看红删绿增 Diff、标记检查通过或一键回滚
               </div>
             ) : (
-              selectedDiff && (
-                <>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
+                        style={{
+                          background: actionBadge(selectedDiff.action).bg,
+                          color: actionBadge(selectedDiff.action).color,
+                        }}
+                      >
+                        {actionBadge(selectedDiff.action).label}
+                      </span>
+                      <code className="mono text-xs font-bold break-all select-text">
+                        {selectedDiff.path}
+                      </code>
+                      {Boolean(selectedDiff.reviewed) && !selectedDiff.rolled_back && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold"
+                          style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                          title={
+                            selectedDiff.reviewed_at
+                              ? `通过时间: ${formatLocalDateTime(selectedDiff.reviewed_at)}`
+                              : undefined
+                          }
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> 已检查通过
+                        </span>
+                      )}
+                      {selectedDiff.rolled_back && (
                         <span
                           className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
-                          style={{
-                            background: actionBadge(selectedDiff.action).bg,
-                            color: actionBadge(selectedDiff.action).color,
-                          }}
+                          style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
                         >
-                          {actionBadge(selectedDiff.action).label}
+                          已回滚
                         </span>
-                        <code className="mono text-xs font-bold break-all select-text">
-                          {selectedDiff.path}
-                        </code>
-                        {selectedDiff.rolled_back && (
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
-                            style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
-                          >
-                            已回滚
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                        {formatLocalDateTime(selectedDiff.timestamp)} · {selectedDiff.client_id} ·{' '}
-                        {selectedDiff.summary}
-                      </div>
+                      )}
                     </div>
+                    <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                      {formatLocalDateTime(selectedDiff.timestamp)} · {selectedDiff.client_id} ·{' '}
+                      {selectedDiff.summary}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!selectedDiff.rolled_back && (
+                      <button
+                        type="button"
+                        disabled={reviewingId === selectedDiff.id}
+                        onClick={() => handleReviewChange(selectedDiff, !selectedDiff.reviewed)}
+                        className={`neko-btn text-xs ${
+                          selectedDiff.reviewed ? 'neko-btn-soft' : 'neko-btn-primary'
+                        }`}
+                        style={
+                          selectedDiff.reviewed
+                            ? {
+                                color: 'var(--good)',
+                                borderColor: 'rgba(14, 165, 122, 0.35)',
+                              }
+                            : undefined
+                        }
+                        title={
+                          selectedDiff.reviewed
+                            ? '点击可取消已通过标记，重新放回待检查列表'
+                            : '确认此文件改动无误并标记为检查通过'
+                        }
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {reviewingId === selectedDiff.id
+                          ? '处理中...'
+                          : selectedDiff.reviewed
+                            ? '取消通过'
+                            : '检查通过'}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -693,18 +1093,18 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                         ? '回滚中...'
                         : selectedDiff.rolled_back
                           ? '已回滚'
-                          : '一键回滚此改动'}
+                          : '一键回滚'}
                     </button>
                   </div>
+                </div>
 
-                  <DiffViewer
-                    lines={selectedDiff.lines}
-                    truncated={selectedDiff.truncated}
-                    note={selectedDiff.note}
-                    maxHeightClass="max-h-[50vh]"
-                  />
-                </>
-              )
+                <DiffViewer
+                  lines={selectedDiff.lines}
+                  truncated={selectedDiff.truncated}
+                  note={selectedDiff.note}
+                  maxHeightClass="max-h-[50vh]"
+                />
+              </>
             )}
           </div>
         </div>
@@ -712,7 +1112,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
 
       {/* Sub-tab 3: Soft-Deleted Trash Restore */}
       {subTab === 'trash' && (
-        <div className="neko-card overflow-hidden p-0">
+        <div className="neko-card relative overflow-hidden p-0">
+          {loadingTrash && <div className="neko-loading-bar" />}
           <div
             className="flex items-center justify-between px-4 py-2.5 text-[11px] font-bold"
             style={{
@@ -787,6 +1188,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                     setGitDir(e.target.value)
                     setSelectedGitFile(null)
                     setSelectedCommitHash(null)
+                    setGitFileDiff(null)
+                    setCommitDiff(null)
                     loadGitStatus(e.target.value)
                   }
                 }}
@@ -850,7 +1253,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             </div>
           ) : gitView === 'working' ? (
             <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-              <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+              <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+                {loadingGit && <div className="neko-loading-bar" />}
                 <div
                   className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
                   style={{
@@ -860,7 +1264,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   }}
                 >
                   <span>未提交变动文件 ({gitStatus?.files?.length ?? 0})</span>
-                  {loadingGit && <span>扫描中...</span>}
+                  {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
                 </div>
                 <div className="max-h-[54vh] overflow-y-auto">
                   {!gitStatus || gitStatus.files.length === 0 ? (
@@ -906,7 +1310,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 </div>
               </div>
 
-              <div className="neko-card space-y-2.5 lg:col-span-8">
+              <div className="neko-card relative space-y-2.5 overflow-hidden lg:col-span-8">
+                {loadingGitDiff && gitFileDiff && <PanelLoadingOverlay label="正在刷新 Git Diff..." />}
                 {selectedGitFile ? (
                   <>
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -915,10 +1320,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                         工作区对比 HEAD
                       </span>
                     </div>
-                    {loadingGitDiff ? (
-                      <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                        正在读取 Git Diff...
-                      </div>
+                    {loadingGitDiff && !gitFileDiff ? (
+                      <DiffSkeleton label="正在读取 Git Diff..." />
                     ) : (
                       <DiffViewer
                         lines={gitFileDiff?.lines ?? []}
@@ -939,7 +1342,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-              <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+              <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+                {loadingGit && <div className="neko-loading-bar" />}
                 <div
                   className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
                   style={{
@@ -949,7 +1353,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   }}
                 >
                   <span>本地提交记录 ({gitCommits.length})</span>
-                  {loadingGit && <span>加载中...</span>}
+                  {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
                 </div>
                 <div className="max-h-[54vh] overflow-y-auto">
                   {gitCommits.length === 0 ? (
@@ -995,7 +1399,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 </div>
               </div>
 
-              <div className="neko-card space-y-2.5 lg:col-span-8">
+              <div className="neko-card relative space-y-2.5 overflow-hidden lg:col-span-8">
+                {loadingCommitDiff && commitDiff && <PanelLoadingOverlay label="正在加载提交 Diff..." />}
                 {(() => {
                   const activeCommit = gitCommits.find((c) => c.hash === selectedCommitHash)
                   if (!activeCommit) {
@@ -1025,10 +1430,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                           {activeCommit.stat && <span className="mono">{activeCommit.stat}</span>}
                         </div>
                       </div>
-                      {loadingCommitDiff ? (
-                        <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                          正在解析提交改动 Diff...
-                        </div>
+                      {loadingCommitDiff && !commitDiff ? (
+                        <DiffSkeleton label="正在解析提交改动 Diff..." />
                       ) : (
                         <DiffViewer
                           lines={commitDiff?.lines ?? []}

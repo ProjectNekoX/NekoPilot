@@ -792,3 +792,76 @@ body,
   font-size: 12.5px;
   font-weight: 600;
 }
+
+/* Smooth Loading Animations (Zero-flicker Diff & Panel Refresh) */
+@keyframes neko-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@keyframes neko-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.neko-loading-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  z-index: 12;
+  pointer-events: none;
+}
+
+.neko-loading-bar::after {
+  content: '';
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  animation: neko-indeterminate 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.neko-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+:root[data-theme="dark"] .neko-loading-overlay {
+  background: rgba(18, 16, 36, 0.42);
+}
+
+.neko-skeleton-line {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-soft) 25%,
+    var(--accent-soft) 50%,
+    var(--surface-soft) 75%
+  );
+  background-size: 220% 100%;
+  animation: neko-shimmer 1.35s ease-in-out infinite;
+}

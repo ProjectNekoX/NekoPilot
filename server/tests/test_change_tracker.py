@@ -80,10 +80,41 @@ async def test_file_changes_diff_rollback_and_trash_restore(
         assert create_rec["tool"] == "fs_write_file"
         assert create_rec["action"] == "create"
 
-        # 3. Inspect structured Diff for the edit record
+        # 3. Inspect structured Diff for the edit record & verify review / unreview flow
+        assert edit_rec["reviewed"] is False
+        assert create_rec["reviewed"] is False
+
+        r_rev = await admin.post(
+            "/admin/changes/review",
+            headers=headers,
+            json={"id": create_rec["id"], "reviewed": True},
+        )
+        assert r_rev.status_code == 200
+        assert r_rev.json()["reviewed"] is True
+        assert r_rev.json()["record"]["reviewed"] is True
+        assert r_rev.json()["record"]["reviewed_at"]
+
+        r_unrev = await admin.post(
+            "/admin/changes/review",
+            headers=headers,
+            json={"id": create_rec["id"], "reviewed": False},
+        )
+        assert r_unrev.status_code == 200
+        assert r_unrev.json()["reviewed"] is False
+        assert r_unrev.json()["record"]["reviewed_at"] == ""
+
+        r_rev_all = await admin.post(
+            "/admin/changes/review-all",
+            headers=headers,
+            json={},
+        )
+        assert r_rev_all.status_code == 200
+        assert r_rev_all.json()["reviewed_count"] == 2
+
         r_diff = await admin.get(f"/admin/changes/diff?id={edit_rec['id']}", headers=headers)
         assert r_diff.status_code == 200
         diff_body = r_diff.json()
+        assert diff_body["reviewed"] is True
         line_types = [l["type"] for l in diff_body["lines"]]
         assert "del" in line_types
         assert "add" in line_types
@@ -99,6 +130,14 @@ async def test_file_changes_diff_rollback_and_trash_restore(
         assert r_rb.status_code == 200
         assert r_rb.json()["rolled_back"] is True
         assert (ws / "demo.txt").read_text(encoding="utf-8") == "alpha\nbeta\ngamma\n"
+
+        # Rolled-back change cannot be marked reviewed (409)
+        r_rev_rb = await admin.post(
+            "/admin/changes/review",
+            headers=headers,
+            json={"id": edit_rec["id"], "reviewed": True},
+        )
+        assert r_rev_rb.status_code == 409
 
         # Duplicate rollback rejected with 409
         r_rb_dup = await admin.post(

@@ -259,6 +259,8 @@ export interface FileChangeRecord {
   summary: string
   rolled_back: boolean
   rolled_back_at: string
+  reviewed?: boolean
+  reviewed_at?: string
   can_rollback: boolean
 }
 
@@ -272,6 +274,17 @@ export interface RollbackResult {
   rolled_back: boolean
   detail: string
   record: FileChangeRecord
+}
+
+export interface ReviewResult {
+  reviewed: boolean
+  detail: string
+  record: FileChangeRecord
+}
+
+export interface ReviewAllResult {
+  reviewed_count: number
+  detail: string
 }
 
 export interface TrashItem {

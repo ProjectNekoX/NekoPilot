@@ -339,6 +339,52 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         )
         return JSONResponse(res)
 
+    async def changes_review(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        change_id = str(body.get("id", "")).strip()
+        if not change_id:
+            return JSONResponse({"error": "MISSING_CHANGE_ID"}, status_code=400)
+        reviewed = bool(body.get("reviewed", True))
+        try:
+            res = runtime.changes.review_change(change_id, reviewed=reviewed)
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="filesystem",
+            tool="change_review",
+            args={"id": change_id, "path": res["record"].get("path", ""), "reviewed": reviewed},
+            decision="ALLOW",
+            status="REVIEWED" if reviewed else "UNREVIEWED",
+            duration_ms=0.0,
+            message=res.get("detail", ""),
+        )
+        return JSONResponse(res)
+
+    async def changes_review_all(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        res = runtime.changes.review_all_pending()
+        if res.get("reviewed_count", 0) > 0:
+            runtime.audit.record_sync(
+                client_id="admin",
+                module="filesystem",
+                tool="change_review_all",
+                args={"reviewed_count": res["reviewed_count"]},
+                decision="ALLOW",
+                status="REVIEWED_ALL",
+                duration_ms=0.0,
+                message=res.get("detail", ""),
+            )
+        return JSONResponse(res)
+
     async def trash_list(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
@@ -451,6 +497,8 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/changes/recent", changes_recent, methods=["GET"]),
         Route("/admin/changes/diff", changes_diff, methods=["GET"]),
         Route("/admin/changes/rollback", changes_rollback, methods=["POST"]),
+        Route("/admin/changes/review", changes_review, methods=["POST"]),
+        Route("/admin/changes/review-all", changes_review_all, methods=["POST"]),
         Route("/admin/trash/list", trash_list, methods=["GET"]),
         Route("/admin/trash/restore", trash_restore, methods=["POST"]),
     ]

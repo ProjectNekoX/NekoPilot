@@ -157,6 +157,8 @@ class FileChangeRecord:
     summary: str = ""
     rolled_back: bool = False
     rolled_back_at: str = ""
+    reviewed: bool = False
+    reviewed_at: str = ""
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -178,6 +180,8 @@ class FileChangeRecord:
             "summary": self.summary,
             "rolled_back": self.rolled_back,
             "rolled_back_at": self.rolled_back_at,
+            "reviewed": self.reviewed,
+            "reviewed_at": self.reviewed_at,
             "can_rollback": self._can_rollback_hint(),
         }
 
@@ -489,6 +493,45 @@ class ChangeTracker:
                 "lines": lines,
                 "truncated": truncated,
                 "note": "" if lines else "文件内容无行级差异",
+            }
+
+    def review_change(self, change_id: str, *, reviewed: bool = True) -> dict[str, Any]:
+        """Mark or unmark a file change record as reviewed/approved by the user."""
+        with self._lock:
+            rec = self._by_id.get(change_id)
+            if rec is None:
+                raise KeyError(f"Change record '{change_id}' not found.")
+            if rec.rolled_back:
+                raise ValueError("该改动已回滚，无需标记检查通过。")
+            rec.reviewed = bool(reviewed)
+            rec.reviewed_at = _now_iso() if rec.reviewed else ""
+            self._persist_locked()
+            detail = (
+                f"已标记检查通过: {rec.path}"
+                if rec.reviewed
+                else f"已取消检查通过状态: {rec.path}"
+            )
+            return {
+                "reviewed": rec.reviewed,
+                "detail": detail,
+                "record": rec.to_public_dict(),
+            }
+
+    def review_all_pending(self) -> dict[str, Any]:
+        """Mark all non-rolled-back, unreviewed file changes as approved."""
+        with self._lock:
+            now_str = _now_iso()
+            count = 0
+            for rec in self._records:
+                if not rec.rolled_back and not rec.reviewed:
+                    rec.reviewed = True
+                    rec.reviewed_at = now_str
+                    count += 1
+            if count > 0:
+                self._persist_locked()
+            return {
+                "reviewed_count": count,
+                "detail": f"已批量标记 {count} 条改动为检查通过" if count > 0 else "当前没有待检查的改动",
             }
 
     def rollback_change(self, change_id: str) -> dict[str, Any]:
