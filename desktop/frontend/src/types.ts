@@ -233,6 +233,114 @@ export interface AuditEvent {
   message: string
 }
 
+export interface DiffLine {
+  type: 'hunk' | 'add' | 'del' | 'ctx' | 'meta' | string
+  old_line: number | null
+  new_line: number | null
+  text: string
+}
+
+export interface FileChangeRecord {
+  id: string
+  timestamp: string
+  client_id: string
+  tool: string
+  action: 'create' | 'modify' | 'move' | 'delete' | string
+  path: string
+  abs_path: string
+  dst_path: string
+  dst_abs_path: string
+  trash_path: string
+  before_existed: boolean
+  is_binary: boolean
+  snapshot_truncated: boolean
+  lines_added: number
+  lines_removed: number
+  summary: string
+  rolled_back: boolean
+  rolled_back_at: string
+  can_rollback: boolean
+}
+
+export interface FileChangeDiff extends FileChangeRecord {
+  lines: DiffLine[]
+  truncated: boolean
+  note: string
+}
+
+export interface RollbackResult {
+  rolled_back: boolean
+  detail: string
+  record: FileChangeRecord
+}
+
+export interface TrashItem {
+  name: string
+  trash_path: string
+  original_path: string
+  source: string
+  deleted_at: string
+  size_bytes: number
+  is_dir: boolean
+  can_restore: boolean
+}
+
+export interface TrashRestoreResult {
+  restored: boolean
+  original_path: string
+  trash_path: string
+}
+
+export interface GitChangedFile {
+  path: string
+  status: 'M' | 'A' | 'D' | 'R' | '?' | string
+  staged: boolean
+  unstaged: boolean
+  additions: number
+  deletions: number
+}
+
+export interface GitRepoChanges {
+  repo_dir: string
+  is_git_repo: boolean
+  branch: string
+  head_short: string
+  files: GitChangedFile[]
+  error?: string
+}
+
+export interface GitDiffResult {
+  repo_dir: string
+  target: string
+  lines: DiffLine[]
+  truncated: boolean
+  note?: string
+}
+
+export interface ReleaseEntry {
+  version: string
+  date: string
+  title: string
+  highlights: string[]
+}
+
+export interface GitCommitSummary {
+  hash: string
+  short_hash: string
+  date: string
+  author: string
+  subject: string
+  stat: string
+}
+
+export interface AppChangelog {
+  current_version: string
+  repo_dir: string
+  is_git_repo: boolean
+  releases: ReleaseEntry[]
+  commits: GitCommitSummary[]
+}
+
 export interface DiscoveredWindow {
   window_id: number
   title: string

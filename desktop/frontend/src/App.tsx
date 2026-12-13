@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   Globe,
+  History,
   House,
   Laptop,
   Minus,
@@ -37,6 +38,7 @@ import EngineLogs from './pages/EngineLogs'
 import Tunnel from './pages/Tunnel'
 import Settings from './pages/Settings'
 import UsageGuideModal from './components/UsageGuideModal'
+import ChangelogModal from './components/ChangelogModal'
 
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
@@ -60,6 +62,7 @@ export default function App() {
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     return window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1'
   })
+  const [showChangelog, setShowChangelog] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)
   const [desktopIsAdmin, setDesktopIsAdmin] = useState(false)
   const [config, setConfig] = useState<AppConfig | null>(null)
@@ -377,7 +380,16 @@ export default function App() {
             <ShieldAlert className="h-3.5 w-3.5" />
             {isLocked ? '解除锁定' : '一键急停'}
           </button>
-          <div className="neko-sidebar-ver">NekoPilot 0.9.1</div>
+          <button
+            type="button"
+            onClick={() => setShowChangelog(true)}
+            className="neko-sidebar-ver inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1 transition hover:opacity-100 cursor-pointer"
+            style={{ background: 'transparent', border: 'none' }}
+            title="查看版本更新日志与本地提交改动"
+          >
+            <History className="h-3 w-3 opacity-80" />
+            <span>NekoPilot 0.9.1</span>
+          </button>
         </div>
       </header>
 
@@ -532,7 +544,12 @@ export default function App() {
             />
           )}
           {tab === 'audit' && (
-            <AuditLogs events={auditEvents} onReload={refreshAll} />
+            <AuditLogs
+              events={auditEvents}
+              config={config}
+              onReload={refreshAll}
+              onNotify={notify}
+            />
           )}
           {tab === 'logs' && (
             <EngineLogs
@@ -741,6 +758,13 @@ export default function App() {
             }}
             onNavigate={(target) => setTab(target)}
           />,
+          document.body,
+        )}
+
+      {showChangelog &&
+        deviceTrust.pending.length === 0 &&
+        createPortal(
+          <ChangelogModal open={showChangelog} onClose={() => setShowChangelog(false)} />,
           document.body,
         )}
 

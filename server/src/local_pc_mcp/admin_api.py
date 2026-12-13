@@ -290,6 +290,93 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         events = runtime.audit.recent(limit=limit, module=module, decision=decision)
         return JSONResponse({"events": events})
 
+    async def changes_recent(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            limit = int(request.query_params.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        limit = max(1, min(limit, 200))
+        return JSONResponse({"changes": runtime.changes.list_changes(limit=limit)})
+
+    async def changes_diff(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        change_id = str(request.query_params.get("id", "")).strip()
+        if not change_id:
+            return JSONResponse({"error": "MISSING_CHANGE_ID"}, status_code=400)
+        diff_data = runtime.changes.get_diff(change_id)
+        if diff_data is None:
+            return JSONResponse({"error": "CHANGE_NOT_FOUND", "id": change_id}, status_code=404)
+        return JSONResponse(diff_data)
+
+    async def changes_rollback(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        change_id = str(body.get("id", "")).strip()
+        if not change_id:
+            return JSONResponse({"error": "MISSING_CHANGE_ID"}, status_code=400)
+        try:
+            res = runtime.changes.rollback_change(change_id)
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (ValueError, FileNotFoundError, FileExistsError, PermissionError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="filesystem",
+            tool="change_rollback",
+            args={"id": change_id, "path": res["record"].get("path", "")},
+            decision="ALLOW",
+            status="ROLLED_BACK",
+            duration_ms=0.0,
+            message=res.get("detail", f"Rolled back file change {change_id}."),
+        )
+        return JSONResponse(res)
+
+    async def trash_list(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        roots = runtime.config.resolved_allowed_roots()
+        items = runtime.changes.list_trash_items(roots)
+        return JSONResponse({"items": items})
+
+    async def trash_restore(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        trash_path = str(body.get("trash_path", "")).strip()
+        if not trash_path:
+            return JSONResponse({"error": "MISSING_TRASH_PATH"}, status_code=400)
+        roots = runtime.config.resolved_allowed_roots()
+        try:
+            res = runtime.changes.restore_trash_item(trash_path, roots)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (ValueError, FileExistsError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="filesystem",
+            tool="trash_restore",
+            args={"original_path": res["original_path"]},
+            decision="ALLOW",
+            status="RESTORED",
+            duration_ms=0.0,
+            message=f"Restored soft-deleted file to {res['original_path']}.",
+        )
+        return JSONResponse(res)
+
     async def audit_stream(request: Request):
         if err := _auth_guard(request):
             return err
@@ -361,5 +448,10 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/devices/remove", devices_remove, methods=["POST"]),
         Route("/admin/audit/recent", audit_recent, methods=["GET"]),
         Route("/admin/audit/stream", audit_stream, methods=["GET"]),
+        Route("/admin/changes/recent", changes_recent, methods=["GET"]),
+        Route("/admin/changes/diff", changes_diff, methods=["GET"]),
+        Route("/admin/changes/rollback", changes_rollback, methods=["POST"]),
+        Route("/admin/trash/list", trash_list, methods=["GET"]),
+        Route("/admin/trash/restore", trash_restore, methods=["POST"]),
     ]
     return Starlette(routes=routes)

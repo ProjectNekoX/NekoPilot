@@ -1,11 +1,36 @@
-import { useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, RefreshCw, Search } from 'lucide-react'
-import type { AuditEvent } from '../types'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  FileDiff,
+  FolderOpen,
+  GitBranch,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react'
+import type {
+  AppConfig,
+  AuditEvent,
+  FileChangeDiff,
+  FileChangeRecord,
+  GitDiffResult,
+  GitRepoChanges,
+  TrashItem,
+} from '../types'
+import { backend } from '../wailsBridge'
+import DiffViewer from '../components/DiffViewer'
 
 interface Props {
   events: AuditEvent[]
+  config: AppConfig | null
   onReload: () => void
+  onNotify: (type: 'ok' | 'err', text: string) => void
 }
+
+type AuditSubTab = 'stream' | 'changes' | 'trash' | 'git'
 
 function formatLocalTime(iso: string): string {
   const d = new Date(iso)
@@ -36,11 +61,225 @@ function formatLocalDateTime(iso: string): string {
   })
 }
 
-export default function AuditLogs({ events, onReload }: Props) {
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let val = bytes
+  let idx = 0
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`
+}
+
+function actionBadge(action: string): { label: string; bg: string; color: string } {
+  switch (action) {
+    case 'create':
+      return { label: '新建', bg: 'var(--good-soft)', color: 'var(--good)' }
+    case 'modify':
+      return { label: '修改', bg: 'var(--accent-soft)', color: 'var(--accent)' }
+    case 'move':
+      return { label: '移动', bg: 'var(--warn-soft)', color: 'var(--warn)' }
+    case 'delete':
+      return { label: '删除', bg: 'var(--bad-soft)', color: 'var(--bad)' }
+    default:
+      return { label: action, bg: 'var(--surface-soft)', color: 'var(--muted)' }
+  }
+}
+
+function gitStatusBadge(status: string): { label: string; bg: string; color: string } {
+  switch (status) {
+    case 'A':
+    case '?':
+      return { label: status === '?' ? '未跟踪' : '新增', bg: 'var(--good-soft)', color: 'var(--good)' }
+    case 'D':
+      return { label: '删除', bg: 'var(--bad-soft)', color: 'var(--bad)' }
+    case 'R':
+      return { label: '重命名', bg: 'var(--warn-soft)', color: 'var(--warn)' }
+    default:
+      return { label: '修改', bg: 'var(--accent-soft)', color: 'var(--accent)' }
+  }
+}
+
+export default function AuditLogs({ events, config, onReload, onNotify }: Props) {
+  const [subTab, setSubTab] = useState<AuditSubTab>('stream')
+
+  // 1. Audit stream filters
   const [query, setQuery] = useState('')
   const [moduleFilter, setModuleFilter] = useState('all')
   const [decisionFilter, setDecisionFilter] = useState('all')
   const [expandedId, setExpandedId] = useState<string | null>(null)
+
+  // 2. AI File Changes + Diff + Rollback
+  const [changes, setChanges] = useState<FileChangeRecord[]>([])
+  const [loadingChanges, setLoadingChanges] = useState(false)
+  const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null)
+  const [selectedDiff, setSelectedDiff] = useState<FileChangeDiff | null>(null)
+  const [loadingDiff, setLoadingDiff] = useState(false)
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null)
+
+  // 3. Trash items
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([])
+  const [loadingTrash, setLoadingTrash] = useState(false)
+  const [restoringPath, setRestoringPath] = useState<string | null>(null)
+
+  // 4. Workspace Git changes
+  const [repoRoot, setRepoRoot] = useState('')
+  const [gitDir, setGitDir] = useState('')
+  const [gitStatus, setGitStatus] = useState<GitRepoChanges | null>(null)
+  const [loadingGit, setLoadingGit] = useState(false)
+  const [selectedGitFile, setSelectedGitFile] = useState<string | null>(null)
+  const [gitFileDiff, setGitFileDiff] = useState<GitDiffResult | null>(null)
+  const [loadingGitDiff, setLoadingGitDiff] = useState(false)
+
+  const gitDirPresets = useMemo(() => {
+    const list: { label: string; path: string }[] = []
+    if (repoRoot) {
+      list.push({ label: `NekoPilot 项目目录`, path: repoRoot })
+    }
+    const roots = config?.modules?.filesystem?.allowed_roots ?? {}
+    for (const [alias, rootPath] of Object.entries(roots)) {
+      if (rootPath && !list.some((x) => x.path === rootPath)) {
+        list.push({ label: `工作区: ${alias}`, path: rootPath })
+      }
+    }
+    return list
+  }, [repoRoot, config])
+
+  const loadChanges = async () => {
+    if (!backend.isAvailable()) return
+    setLoadingChanges(true)
+    try {
+      const list = await backend.getRecentFileChanges(100)
+      setChanges(list)
+      if (list.length > 0 && (!selectedChangeId || !list.some((c) => c.id === selectedChangeId))) {
+        setSelectedChangeId(list[0].id)
+      }
+    } catch {
+      // Engine may not be running
+    } finally {
+      setLoadingChanges(false)
+    }
+  }
+
+  const loadTrash = async () => {
+    if (!backend.isAvailable()) return
+    setLoadingTrash(true)
+    try {
+      const items = await backend.listTrashItems()
+      setTrashItems(items)
+    } catch {
+      // Engine may not be running
+    } finally {
+      setLoadingTrash(false)
+    }
+  }
+
+  const loadGitStatus = async (targetDir?: string) => {
+    if (!backend.isAvailable()) return
+    const dir = targetDir ?? gitDir
+    setLoadingGit(true)
+    try {
+      const st = await backend.getWorkspaceGitChanges(dir)
+      setGitStatus(st)
+      if (st.files.length > 0) {
+        const nextFile =
+          selectedGitFile && st.files.some((f) => f.path === selectedGitFile)
+            ? selectedGitFile
+            : st.files[0].path
+        setSelectedGitFile(nextFile)
+      } else {
+        setSelectedGitFile(null)
+        setGitFileDiff(null)
+      }
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setLoadingGit(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!backend.isAvailable()) return
+    backend
+      .getRepoRoot()
+      .then((root) => {
+        setRepoRoot(root)
+        setGitDir((prev) => prev || root)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (subTab === 'changes') {
+      loadChanges()
+    } else if (subTab === 'trash') {
+      loadTrash()
+    } else if (subTab === 'git') {
+      loadGitStatus()
+    }
+  }, [subTab, events.length])
+
+  useEffect(() => {
+    if (!selectedChangeId || subTab !== 'changes' || !backend.isAvailable()) return
+    setLoadingDiff(true)
+    backend
+      .getFileChangeDiff(selectedChangeId)
+      .then(setSelectedDiff)
+      .catch(() => setSelectedDiff(null))
+      .finally(() => setLoadingDiff(false))
+  }, [selectedChangeId, subTab, changes])
+
+  useEffect(() => {
+    if (!selectedGitFile || subTab !== 'git' || !backend.isAvailable()) return
+    setLoadingGitDiff(true)
+    backend
+      .getWorkspaceGitFileDiff(gitStatus?.repo_dir || gitDir, selectedGitFile)
+      .then(setGitFileDiff)
+      .catch(() => setGitFileDiff(null))
+      .finally(() => setLoadingGitDiff(false))
+  }, [selectedGitFile, subTab, gitStatus?.repo_dir])
+
+  const handleRollback = async (rec: FileChangeRecord) => {
+    setRollingBackId(rec.id)
+    try {
+      const res = await backend.rollbackFileChange(rec.id)
+      onNotify('ok', res.detail || `已回滚改动: ${rec.path}`)
+      await loadChanges()
+      onReload()
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setRollingBackId(null)
+    }
+  }
+
+  const handleRestoreTrash = async (item: TrashItem) => {
+    setRestoringPath(item.trash_path)
+    try {
+      const res = await backend.restoreTrashItem(item.trash_path)
+      onNotify('ok', `已还原文件至 ${res.original_path}`)
+      await loadTrash()
+      onReload()
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setRestoringPath(null)
+    }
+  }
+
+  const handlePickGitDir = async () => {
+    try {
+      const picked = await backend.pickWorkspaceDirectory()
+      if (!picked) return
+      setGitDir(picked)
+      setSelectedGitFile(null)
+      await loadGitStatus(picked)
+    } catch (e) {
+      onNotify('err', String(e))
+    }
+  }
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -58,174 +297,598 @@ export default function AuditLogs({ events, onReload }: Props) {
     })
   }, [events, query, moduleFilter, decisionFilter])
 
+  const handleRefreshCurrent = () => {
+    onReload()
+    if (subTab === 'changes') loadChanges()
+    else if (subTab === 'trash') loadTrash()
+    else if (subTab === 'git') loadGitStatus()
+  }
+
   return (
     <div className="space-y-3.5 pb-4">
+      {/* Header + Sub-tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="m-0 text-[18px] font-extrabold tracking-tight">实时审计日志流</h1>
+          <h1 className="m-0 text-[18px] font-extrabold tracking-tight">实时审计与改动追踪</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            经本机隔离管理口 (127.0.0.1:8766 SSE) 实时同步每次工具调用与沙箱拦截记录（已自动换算为本地时间）
+            实时监控工具调用、审查 AI 文件改动 Diff、一键回滚/还原回收站及查看工作区 Git 变更
           </p>
         </div>
-        <button onClick={onReload} className="neko-btn neko-btn-soft">
-          <RefreshCw className="h-3.5 w-3.5" /> 刷新
-        </button>
-      </div>
-
-      {/* Filters */}
-      <div className="neko-card flex flex-wrap items-center gap-2 py-2.5 px-3.5">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
-            style={{ color: 'var(--muted)' }}
-          />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索工具名、脱敏参数、违规说明..."
-            className="neko-input neko-input-with-icon w-full"
-          />
-        </div>
-        <select
-          value={moduleFilter}
-          onChange={(e) => setModuleFilter(e.target.value)}
-          className="neko-select"
-        >
-          <option value="all">全部模块</option>
-          <option value="filesystem">filesystem</option>
-          <option value="terminal">terminal</option>
-          <option value="gui">gui</option>
-          <option value="system">system</option>
-          <option value="security">security</option>
-        </select>
-        <div className="neko-modes">
-          {['all', 'ALLOW', 'DENY'].map((d) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="neko-modes">
             <button
-              key={d}
-              aria-pressed={decisionFilter === d}
-              onClick={() => setDecisionFilter(d)}
+              type="button"
+              aria-pressed={subTab === 'stream'}
+              onClick={() => setSubTab('stream')}
             >
-              {d === 'all' ? '全部' : d === 'ALLOW' ? '放行' : '拦截'}
+              <Activity className="mr-1 inline h-3 w-3" /> 审计流水
             </button>
-          ))}
+            <button
+              type="button"
+              aria-pressed={subTab === 'changes'}
+              onClick={() => setSubTab('changes')}
+            >
+              <FileDiff className="mr-1 inline h-3 w-3" /> 文件改动
+              {changes.length > 0 ? ` (${changes.length})` : ''}
+            </button>
+            <button
+              type="button"
+              aria-pressed={subTab === 'trash'}
+              onClick={() => setSubTab('trash')}
+            >
+              <Trash2 className="mr-1 inline h-3 w-3" /> 回收站
+              {trashItems.length > 0 ? ` (${trashItems.length})` : ''}
+            </button>
+            <button
+              type="button"
+              aria-pressed={subTab === 'git'}
+              onClick={() => setSubTab('git')}
+            >
+              <GitBranch className="mr-1 inline h-3 w-3" /> Git 改动
+            </button>
+          </div>
+          <button onClick={handleRefreshCurrent} className="neko-btn neko-btn-soft">
+            <RefreshCw className="h-3.5 w-3.5" /> 刷新
+          </button>
         </div>
       </div>
 
-      {/* Audit Table Card */}
-      <div className="neko-card overflow-hidden p-0">
-        <div
-          className="grid grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
-          style={{
-            background: 'var(--surface-soft)',
-            borderBottom: '1px solid var(--line)',
-            color: 'var(--muted)',
-          }}
-        >
-          <div className="col-span-2">本地时间</div>
-          <div className="col-span-2">判定 / 状态</div>
-          <div className="col-span-2">模块</div>
-          <div className="col-span-3">工具</div>
-          <div className="col-span-2">调用方</div>
-          <div className="col-span-1 text-right">耗时</div>
-        </div>
-
-        <div className="max-h-[58vh] overflow-y-auto">
-          {filtered.length === 0 ? (
-            <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-              暂无匹配的审计记录
+      {/* Sub-tab 1: Live Audit Stream */}
+      {subTab === 'stream' && (
+        <>
+          <div className="neko-card flex flex-wrap items-center gap-2 py-2.5 px-3.5">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
+                style={{ color: 'var(--muted)' }}
+              />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索工具名、脱敏参数、违规说明..."
+                className="neko-input neko-input-with-icon w-full"
+              />
             </div>
-          ) : (
-            filtered.map((ev) => {
-              const expanded = expandedId === ev.id
-              const isDeny = ev.decision === 'DENY'
-              return (
-                <div
-                  key={ev.id}
-                  style={{
-                    borderBottom: '1px solid var(--line)',
-                    background: isDeny ? 'var(--bad-soft)' : 'transparent',
-                  }}
+            <select
+              value={moduleFilter}
+              onChange={(e) => setModuleFilter(e.target.value)}
+              className="neko-select"
+            >
+              <option value="all">全部模块</option>
+              <option value="filesystem">filesystem</option>
+              <option value="terminal">terminal</option>
+              <option value="gui">gui</option>
+              <option value="system">system</option>
+              <option value="security">security</option>
+            </select>
+            <div className="neko-modes">
+              {['all', 'ALLOW', 'DENY'].map((d) => (
+                <button
+                  key={d}
+                  aria-pressed={decisionFilter === d}
+                  onClick={() => setDecisionFilter(d)}
                 >
-                  <button
-                    onClick={() => setExpandedId(expanded ? null : ev.id)}
-                    className="grid w-full grid-cols-12 items-center px-4 py-2.5 text-left text-xs transition hover:opacity-90"
-                  >
+                  {d === 'all' ? '全部' : d === 'ALLOW' ? '放行' : '拦截'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="neko-card overflow-hidden p-0">
+            <div
+              className="grid grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
+              style={{
+                background: 'var(--surface-soft)',
+                borderBottom: '1px solid var(--line)',
+                color: 'var(--muted)',
+              }}
+            >
+              <div className="col-span-2">本地时间</div>
+              <div className="col-span-2">判定 / 状态</div>
+              <div className="col-span-2">模块</div>
+              <div className="col-span-3">工具</div>
+              <div className="col-span-2">调用方</div>
+              <div className="col-span-1 text-right">耗时</div>
+            </div>
+
+            <div className="max-h-[58vh] overflow-y-auto">
+              {filtered.length === 0 ? (
+                <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                  暂无匹配的审计记录
+                </div>
+              ) : (
+                filtered.map((ev) => {
+                  const expanded = expandedId === ev.id
+                  const isDeny = ev.decision === 'DENY'
+                  return (
                     <div
-                      className="col-span-2 flex items-center gap-1.5 mono text-[11px]"
-                      style={{ color: 'var(--muted)' }}
-                      title={formatLocalDateTime(ev.timestamp)}
-                    >
-                      {expanded ? (
-                        <ChevronDown className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <ChevronRight className="h-3 w-3 shrink-0" />
-                      )}
-                      {formatLocalTime(ev.timestamp)}
-                    </div>
-                    <div className="col-span-2 flex items-center gap-1.5">
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                        style={{
-                          background: isDeny ? 'var(--bad-soft)' : 'var(--good-soft)',
-                          color: isDeny ? 'var(--bad)' : 'var(--good)',
-                        }}
-                      >
-                        {ev.decision}
-                      </span>
-                      <span className="truncate text-[11px]" style={{ color: 'var(--muted)' }}>
-                        {ev.status}
-                      </span>
-                    </div>
-                    <div className="col-span-2 mono font-medium">{ev.module}</div>
-                    <div
-                      className="col-span-3 truncate mono font-semibold"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      {ev.tool}
-                    </div>
-                    <div className="col-span-2 truncate" style={{ color: 'var(--muted)' }}>
-                      {ev.client_id}
-                    </div>
-                    <div
-                      className="col-span-1 text-right mono"
-                      style={{ color: 'var(--muted)' }}
-                    >
-                      {ev.duration_ms.toFixed(0)}ms
-                    </div>
-                  </button>
-                  {expanded && (
-                    <div
-                      className="px-6 py-3 text-xs space-y-2"
+                      key={ev.id}
                       style={{
-                        borderTop: '1px solid var(--line)',
-                        background: 'var(--surface-soft)',
+                        borderBottom: '1px solid var(--line)',
+                        background: isDeny ? 'var(--bad-soft)' : 'transparent',
                       }}
                     >
-                      <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                        完整时间: <span className="mono">{formatLocalDateTime(ev.timestamp)}</span>
-                      </div>
-                      {ev.message && (
-                        <div style={{ color: isDeny ? 'var(--bad)' : 'var(--ink)' }}>
-                          <span style={{ color: 'var(--muted)' }}>说明: </span>
-                          {ev.message}
+                      <button
+                        onClick={() => setExpandedId(expanded ? null : ev.id)}
+                        className="grid w-full grid-cols-12 items-center px-4 py-2.5 text-left text-xs transition hover:opacity-90"
+                      >
+                        <div
+                          className="col-span-2 flex items-center gap-1.5 mono text-[11px]"
+                          style={{ color: 'var(--muted)' }}
+                          title={formatLocalDateTime(ev.timestamp)}
+                        >
+                          {expanded ? (
+                            <ChevronDown className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3 shrink-0" />
+                          )}
+                          {formatLocalTime(ev.timestamp)}
+                        </div>
+                        <div className="col-span-2 flex items-center gap-1.5">
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              background: isDeny ? 'var(--bad-soft)' : 'var(--good-soft)',
+                              color: isDeny ? 'var(--bad)' : 'var(--good)',
+                            }}
+                          >
+                            {ev.decision}
+                          </span>
+                          <span className="truncate text-[11px]" style={{ color: 'var(--muted)' }}>
+                            {ev.status}
+                          </span>
+                        </div>
+                        <div className="col-span-2 mono font-medium">{ev.module}</div>
+                        <div
+                          className="col-span-3 truncate mono font-semibold"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          {ev.tool}
+                        </div>
+                        <div className="col-span-2 truncate" style={{ color: 'var(--muted)' }}>
+                          {ev.client_id}
+                        </div>
+                        <div
+                          className="col-span-1 text-right mono"
+                          style={{ color: 'var(--muted)' }}
+                        >
+                          {ev.duration_ms.toFixed(0)}ms
+                        </div>
+                      </button>
+                      {expanded && (
+                        <div
+                          className="px-6 py-3 text-xs space-y-2"
+                          style={{
+                            borderTop: '1px solid var(--line)',
+                            background: 'var(--surface-soft)',
+                          }}
+                        >
+                          <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                            完整时间:{' '}
+                            <span className="mono">{formatLocalDateTime(ev.timestamp)}</span>
+                          </div>
+                          {ev.message && (
+                            <div style={{ color: isDeny ? 'var(--bad)' : 'var(--ink)' }}>
+                              <span style={{ color: 'var(--muted)' }}>说明: </span>
+                              {ev.message}
+                            </div>
+                          )}
+                          <div>
+                            <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>
+                              脱敏入参 (Sanitized Args):
+                            </div>
+                            <pre className="neko-subbox mono m-0 overflow-x-auto p-2.5 text-[11px]">
+                              {JSON.stringify(ev.args, null, 2)}
+                            </pre>
+                          </div>
                         </div>
                       )}
-                      <div>
-                        <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                          脱敏入参 (Sanitized Args):
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Sub-tab 2: AI File Changes + Diff + One-click Rollback */}
+      {subTab === 'changes' && (
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+          {/* Left: Change List */}
+          <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+            <div
+              className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+              style={{
+                background: 'var(--surface-soft)',
+                borderBottom: '1px solid var(--line)',
+                color: 'var(--muted)',
+              }}
+            >
+              <span>AI 文件操作记录 ({changes.length})</span>
+              {loadingChanges && <span>刷新中...</span>}
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto divide-y" style={{ borderColor: 'var(--line)' }}>
+              {changes.length === 0 ? (
+                <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                  暂无通过 fs_* 记录的文件改动；执行写入、编辑、移动或删除后将自动记录快照与 Diff
+                </div>
+              ) : (
+                changes.map((rec) => {
+                  const badge = actionBadge(rec.action)
+                  const active = selectedChangeId === rec.id
+                  return (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => setSelectedChangeId(rec.id)}
+                      className="w-full px-3.5 py-2.5 text-left text-xs transition"
+                      style={{
+                        background: active ? 'var(--accent-soft)' : 'transparent',
+                        borderBottom: '1px solid var(--line)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                            style={{ background: badge.bg, color: badge.color }}
+                          >
+                            {badge.label}
+                          </span>
+                          {rec.rolled_back && (
+                            <span
+                              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                              style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
+                            >
+                              已回滚
+                            </span>
+                          )}
                         </div>
-                        <pre className="neko-subbox mono m-0 overflow-x-auto p-2.5 text-[11px]">
-                          {JSON.stringify(ev.args, null, 2)}
-                        </pre>
+                        <span
+                          className="mono shrink-0 text-[10.5px]"
+                          style={{ color: 'var(--muted)' }}
+                          title={formatLocalDateTime(rec.timestamp)}
+                        >
+                          {formatLocalTime(rec.timestamp)}
+                        </span>
+                      </div>
+                      <div
+                        className="mono mt-1 truncate font-semibold text-[11.5px]"
+                        title={rec.path}
+                      >
+                        {rec.path}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="truncate" style={{ color: 'var(--muted)' }}>
+                          {rec.client_id} · {rec.tool}
+                        </span>
+                        {(rec.lines_added > 0 || rec.lines_removed > 0) && (
+                          <span className="mono shrink-0 font-bold">
+                            <span style={{ color: 'var(--good)' }}>+{rec.lines_added}</span>{' '}
+                            <span style={{ color: 'var(--bad)' }}>-{rec.lines_removed}</span>
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right: Diff Viewer + Rollback */}
+          <div className="neko-card space-y-3 lg:col-span-8">
+            {!selectedDiff && !loadingDiff ? (
+              <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                在左侧选择一条文件改动以查看红删绿增 Diff 与快照回滚操作
+              </div>
+            ) : loadingDiff ? (
+              <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                正在计算文件 Diff...
+              </div>
+            ) : (
+              selectedDiff && (
+                <>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
+                          style={{
+                            background: actionBadge(selectedDiff.action).bg,
+                            color: actionBadge(selectedDiff.action).color,
+                          }}
+                        >
+                          {actionBadge(selectedDiff.action).label}
+                        </span>
+                        <code className="mono text-xs font-bold break-all select-text">
+                          {selectedDiff.path}
+                        </code>
+                        {selectedDiff.rolled_back && (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10.5px] font-bold"
+                            style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                          >
+                            已回滚
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                        {formatLocalDateTime(selectedDiff.timestamp)} · {selectedDiff.client_id} ·{' '}
+                        {selectedDiff.summary}
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={!selectedDiff.can_rollback || rollingBackId === selectedDiff.id}
+                      onClick={() => handleRollback(selectedDiff)}
+                      className="neko-btn neko-btn-soft shrink-0 text-xs"
+                      style={{
+                        color: selectedDiff.can_rollback ? 'var(--warn)' : 'var(--muted)',
+                      }}
+                      title={
+                        selectedDiff.rolled_back
+                          ? '该改动已回滚'
+                          : selectedDiff.can_rollback
+                            ? '将文件恢复至本次 AI 操作前的快照状态'
+                            : '该记录无可用回滚快照'
+                      }
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {rollingBackId === selectedDiff.id
+                        ? '回滚中...'
+                        : selectedDiff.rolled_back
+                          ? '已回滚'
+                          : '一键回滚此改动'}
+                    </button>
+                  </div>
+
+                  <DiffViewer
+                    lines={selectedDiff.lines}
+                    truncated={selectedDiff.truncated}
+                    note={selectedDiff.note}
+                    maxHeightClass="max-h-[50vh]"
+                  />
+                </>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 3: Soft-Deleted Trash Restore */}
+      {subTab === 'trash' && (
+        <div className="neko-card overflow-hidden p-0">
+          <div
+            className="flex items-center justify-between px-4 py-2.5 text-[11px] font-bold"
+            style={{
+              background: 'var(--surface-soft)',
+              borderBottom: '1px solid var(--line)',
+              color: 'var(--muted)',
+            }}
+          >
+            <span>受控回收站条目（工作区 .mcp_trash 与 .cache/trash）</span>
+            <span>{loadingTrash ? '扫描中...' : `共 ${trashItems.length} 项`}</span>
+          </div>
+          <div className="max-h-[60vh] overflow-y-auto">
+            {trashItems.length === 0 ? (
+              <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                回收站为空，所有通过 fs_delete_file 软删除的文件都会保存在这里供随时还原
+              </div>
+            ) : (
+              trashItems.map((item) => (
+                <div
+                  key={item.trash_path}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  style={{ borderBottom: '1px solid var(--line)' }}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        {item.source === 'cache_trash' ? '外部回收站' : item.source}
+                      </span>
+                      <span className="mono font-bold truncate select-text">
+                        {item.original_path || item.name}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--muted)' }}>
+                      <span>删除时间: {formatLocalDateTime(item.deleted_at)}</span>
+                      <span>
+                        大小: {item.is_dir ? '文件夹' : formatBytes(item.size_bytes)}
+                      </span>
+                      <span className="mono truncate max-w-[340px]" title={item.trash_path}>
+                        暂存: {item.name}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!item.can_restore || restoringPath === item.trash_path}
+                    onClick={() => handleRestoreTrash(item)}
+                    className="neko-btn neko-btn-primary py-1.5 px-3 text-xs shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {restoringPath === item.trash_path ? '还原中...' : '一键还原'}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 4: Workspace Git Diff */}
+      {subTab === 'git' && (
+        <div className="space-y-3">
+          <div className="neko-card flex flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
+            <span className="font-semibold shrink-0">检查仓库:</span>
+            {gitDirPresets.length > 0 && (
+              <select
+                value={gitDirPresets.some((p) => p.path === gitDir) ? gitDir : '__custom__'}
+                onChange={(e) => {
+                  if (e.target.value !== '__custom__') {
+                    setGitDir(e.target.value)
+                    setSelectedGitFile(null)
+                    loadGitStatus(e.target.value)
+                  }
+                }}
+                className="neko-select"
+              >
+                {gitDirPresets.map((p) => (
+                  <option key={p.path} value={p.path}>
+                    {p.label}
+                  </option>
+                ))}
+                {!gitDirPresets.some((p) => p.path === gitDir) && (
+                  <option value="__custom__">自定义目录</option>
+                )}
+              </select>
+            )}
+            <code
+              className="mono flex-1 truncate rounded-lg px-2.5 py-1.5 text-[11px] select-text"
+              style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
+              title={gitStatus?.repo_dir || gitDir}
+            >
+              {gitStatus?.repo_dir || gitDir || '未选择目录'}
+            </code>
+            {gitStatus?.is_git_repo && (
+              <span
+                className="mono rounded-full px-2.5 py-0.5 text-[11px] font-bold shrink-0"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {gitStatus.branch} @ {gitStatus.head_short}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handlePickGitDir}
+              className="neko-btn neko-btn-soft py-1.5 px-2.5 text-xs shrink-0"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> 选择目录
+            </button>
+          </div>
+
+          {gitStatus && !gitStatus.is_git_repo ? (
+            <div className="neko-card py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+              {gitStatus.error || '当前选择的目录不是 Git 仓库，可点击上方「选择目录」切换任意本地 Git 项目'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+              <div className="neko-card overflow-hidden p-0 lg:col-span-4">
+                <div
+                  className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+                  style={{
+                    background: 'var(--surface-soft)',
+                    borderBottom: '1px solid var(--line)',
+                    color: 'var(--muted)',
+                  }}
+                >
+                  <span>未提交变动文件 ({gitStatus?.files?.length ?? 0})</span>
+                  {loadingGit && <span>扫描中...</span>}
+                </div>
+                <div className="max-h-[54vh] overflow-y-auto">
+                  {!gitStatus || gitStatus.files.length === 0 ? (
+                    <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                      工作区干净，暂无未提交改动
+                    </div>
+                  ) : (
+                    gitStatus.files.map((f) => {
+                      const badge = gitStatusBadge(f.status)
+                      const active = selectedGitFile === f.path
+                      return (
+                        <button
+                          key={f.path}
+                          type="button"
+                          onClick={() => setSelectedGitFile(f.path)}
+                          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition"
+                          style={{
+                            background: active ? 'var(--accent-soft)' : 'transparent',
+                            borderBottom: '1px solid var(--line)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                              style={{ background: badge.bg, color: badge.color }}
+                            >
+                              {badge.label}
+                            </span>
+                            <span className="mono truncate text-[11.5px]" title={f.path}>
+                              {f.path}
+                            </span>
+                          </div>
+                          {(f.additions > 0 || f.deletions > 0) && (
+                            <span className="mono shrink-0 text-[10.5px] font-bold">
+                              <span style={{ color: 'var(--good)' }}>+{f.additions}</span>{' '}
+                              <span style={{ color: 'var(--bad)' }}>-{f.deletions}</span>
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })
                   )}
                 </div>
-              )
-            })
+              </div>
+
+              <div className="neko-card space-y-2.5 lg:col-span-8">
+                {selectedGitFile ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <code className="mono font-bold break-all select-text">{selectedGitFile}</code>
+                      <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                        工作区对比 HEAD
+                      </span>
+                    </div>
+                    {loadingGitDiff ? (
+                      <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                        正在读取 Git Diff...
+                      </div>
+                    ) : (
+                      <DiffViewer
+                        lines={gitFileDiff?.lines ?? []}
+                        truncated={gitFileDiff?.truncated}
+                        note={gitFileDiff?.note}
+                        maxHeightClass="max-h-[48vh]"
+                      />
+                    )}
+                  </>
+                ) : (
+                  <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                    {gitStatus && gitStatus.files.length === 0
+                      ? '当前 Git 工作区完全干净'
+                      : '在左侧选择变动文件查看实时 Git Diff'}
+                  </div>
+                )}
+              </div>
+            </div>
           )}
         </div>
-      </div>
+      )}
     </div>
   )
 }

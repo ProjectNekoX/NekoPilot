@@ -15,6 +15,7 @@ import (
 
 	"local-pc-mcp-desktop/internal/adminclient"
 	"local-pc-mcp-desktop/internal/configstore"
+	"local-pc-mcp-desktop/internal/gitinfo"
 	"local-pc-mcp-desktop/internal/supervisor"
 	"local-pc-mcp-desktop/internal/tunnelmgr"
 	"local-pc-mcp-desktop/internal/winnative"
@@ -952,4 +953,81 @@ func (a *App) GetConnectionSnippets() map[string]string {
 		"mcp_json":            string(mcpJSON),
 		"sse_json":            string(sseJSON),
 	}
+}
+
+func (a *App) GetRecentFileChanges(limit int) ([]adminclient.FileChangeRecord, error) {
+	if a.admin == nil {
+		return []adminclient.FileChangeRecord{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.admin.RecentChanges(ctx, limit)
+}
+
+func (a *App) GetFileChangeDiff(changeID string) (adminclient.FileChangeDiff, error) {
+	if a.admin == nil {
+		return adminclient.FileChangeDiff{Lines: []adminclient.DiffLine{}}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.GetChangeDiff(ctx, changeID)
+}
+
+func (a *App) RollbackFileChange(changeID string) (adminclient.RollbackResult, error) {
+	if a.admin == nil {
+		return adminclient.RollbackResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.RollbackChange(ctx, changeID)
+}
+
+func (a *App) ListTrashItems() ([]adminclient.TrashItem, error) {
+	if a.admin == nil {
+		return []adminclient.TrashItem{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.ListTrash(ctx)
+}
+
+func (a *App) RestoreTrashItem(trashPath string) (adminclient.TrashRestoreResult, error) {
+	if a.admin == nil {
+		return adminclient.TrashRestoreResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.RestoreTrash(ctx, trashPath)
+}
+
+func (a *App) GetRepoRoot() string {
+	return a.repoRoot
+}
+
+func (a *App) GetWorkspaceGitChanges(dirPath string) gitinfo.GitRepoChanges {
+	target := strings.TrimSpace(dirPath)
+	if target == "" {
+		target = a.repoRoot
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(a.repoRoot, target)
+	}
+	return gitinfo.GetRepoStatus(target)
+}
+
+func (a *App) GetWorkspaceGitFileDiff(dirPath string, filePath string) gitinfo.GitDiffResult {
+	target := strings.TrimSpace(dirPath)
+	if target == "" {
+		target = a.repoRoot
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(a.repoRoot, target)
+	}
+	return gitinfo.GetWorkingFileDiff(target, filePath)
+}
+
+func (a *App) GetAppChangelog(limit int) gitinfo.AppChangelog {
+	return gitinfo.GetAppChangelog(a.repoRoot, limit)
+}
+
+func (a *App) GetCommitDiff(commitHash string) gitinfo.GitDiffResult {
+	return gitinfo.GetCommitDiff(a.repoRoot, commitHash)
 }

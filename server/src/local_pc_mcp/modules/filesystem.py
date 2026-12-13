@@ -18,7 +18,13 @@ from mcp.types import ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
 from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.auth import get_current_principal
 from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+
+
+def _current_client_id() -> str:
+    principal = get_current_principal()
+    return principal.token_id if principal is not None else "local-stdio"
 
 
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
@@ -263,10 +269,29 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             # Re-verify parent after creation
             guard.resolve_and_validate(str(target.parent), allow_root=True)
 
+            before_bytes: bytes | None = None
+            if target.exists() and target.is_file():
+                try:
+                    before_bytes = target.read_bytes()
+                except OSError:
+                    before_bytes = None
+
             _atomic_write_bytes(target, data)
 
+            sandbox_display = guard.format_sandbox_path(alias, target)
+            try:
+                runtime.changes.record_write(
+                    client_id=_current_client_id(),
+                    path=sandbox_display,
+                    abs_path=target,
+                    before_bytes=before_bytes,
+                    after_bytes=data,
+                )
+            except Exception:
+                pass
+
             return {
-                "path": guard.format_sandbox_path(alias, target),
+                "path": sandbox_display,
                 "bytes_written": len(data),
                 "overwritten": overwrite,
             }
@@ -311,9 +336,22 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 )
 
             _atomic_write_bytes(target, encoded)
+            sandbox_display = guard.format_sandbox_path(alias, target)
+            replacements = count if replace_all else 1
+            try:
+                runtime.changes.record_edit(
+                    client_id=_current_client_id(),
+                    path=sandbox_display,
+                    abs_path=target,
+                    before_text=text,
+                    after_text=updated,
+                    replacements=replacements,
+                )
+            except Exception:
+                pass
             return {
-                "path": guard.format_sandbox_path(alias, target),
-                "replacements": count if replace_all else 1,
+                "path": sandbox_display,
+                "replacements": replacements,
                 "bytes_written": len(encoded),
             }
 
@@ -334,9 +372,21 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 raise FileNotFoundError(f"Source not found: {src_path}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
+            src_disp = guard.format_sandbox_path(src_alias, src)
+            dst_disp = guard.format_sandbox_path(dst_alias, dst)
+            try:
+                runtime.changes.record_move(
+                    client_id=_current_client_id(),
+                    src_path=src_disp,
+                    src_abs_path=src,
+                    dst_path=dst_disp,
+                    dst_abs_path=dst,
+                )
+            except Exception:
+                pass
             return {
-                "src": guard.format_sandbox_path(src_alias, src),
-                "dst": guard.format_sandbox_path(dst_alias, dst),
+                "src": src_disp,
+                "dst": dst_disp,
             }
 
     if _enabled("fs_delete_file"):
@@ -355,6 +405,13 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 raise FileNotFoundError(f"Target not found: {path}")
 
             sandbox_display = guard.format_sandbox_path(alias, target)
+            before_bytes: bytes | None = None
+            if target.is_file():
+                try:
+                    before_bytes = target.read_bytes()
+                except OSError:
+                    before_bytes = None
+
             if cfg.soft_delete:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 if alias in guard.roots:
@@ -366,6 +423,31 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         suffix = hashlib.sha256(f"{target}:{stamp}".encode("utf-8")).hexdigest()[:6]
                         trash_dest = trash_dir / f"{stamp}_{suffix}_{target.name}"
                     shutil.move(str(target), str(trash_dest))
+                    meta_path = trash_dir / f"{trash_dest.name}.meta.json"
+                    meta_payload = json.dumps(
+                        {
+                            "original_path": str(target),
+                            "trash_path": str(trash_dest),
+                            "deleted_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ).encode("utf-8")
+                    try:
+                        _atomic_write_bytes(meta_path, meta_payload)
+                    except OSError:
+                        pass
+                    try:
+                        runtime.changes.record_delete(
+                            client_id=_current_client_id(),
+                            path=sandbox_display,
+                            abs_path=target,
+                            soft_deleted=True,
+                            trash_abs_path=str(trash_dest),
+                            before_bytes=before_bytes,
+                        )
+                    except Exception:
+                        pass
                     return {
                         "deleted": sandbox_display,
                         "soft_deleted": True,
@@ -392,6 +474,17 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     indent=2,
                 ).encode("utf-8")
                 _atomic_write_bytes(meta_path, meta_payload)
+                try:
+                    runtime.changes.record_delete(
+                        client_id=_current_client_id(),
+                        path=sandbox_display,
+                        abs_path=target,
+                        soft_deleted=True,
+                        trash_abs_path=str(trash_dest),
+                        before_bytes=before_bytes,
+                    )
+                except Exception:
+                    pass
                 return {
                     "deleted": sandbox_display,
                     "soft_deleted": True,
@@ -402,4 +495,15 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 shutil.rmtree(target)
             else:
                 target.unlink()
+            try:
+                runtime.changes.record_delete(
+                    client_id=_current_client_id(),
+                    path=sandbox_display,
+                    abs_path=target,
+                    soft_deleted=False,
+                    trash_abs_path="",
+                    before_bytes=before_bytes,
+                )
+            except Exception:
+                pass
             return {"deleted": sandbox_display, "soft_deleted": False}

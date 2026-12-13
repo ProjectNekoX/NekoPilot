@@ -418,16 +418,28 @@ body,
 }
 
 .neko-sidebar-ver {
-  padding: 2px 6px;
+  padding: 4px 6px;
   font-size: 10.5px;
   font-weight: 700;
   color: var(--ink);
   text-shadow: 0 1px 6px rgba(255, 255, 255, 0.92);
+  border-radius: 8px;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.neko-sidebar-ver:hover {
+  background: rgba(110, 86, 207, 0.12);
+  color: var(--accent);
 }
 
 :root[data-theme="dark"] .neko-sidebar-ver {
   color: #eee9ff;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+}
+
+:root[data-theme="dark"] .neko-sidebar-ver:hover {
+  background: rgba(167, 139, 250, 0.16);
+  color: #ffffff;
 }
 
 /* ==================== WORKSPACE & TOPBAR ==================== */

@@ -1,0 +1,725 @@
+"""Lightweight file change history, unified diff generation, snapshot rollback, and trash restore."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+MAX_SNAPSHOT_BYTES = 512 * 1024  # 512 KB per snapshot file
+MAX_HISTORY_RECORDS = 200
+MAX_DIFF_LINES = 1200
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".mcp_restore_")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
+
+
+def _is_binary_bytes(raw: bytes) -> bool:
+    return b"\x00" in raw[:4096]
+
+
+def _decode_text(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace")
+
+
+def _compute_line_stats(before_text: str, after_text: str) -> tuple[int, int]:
+    before_lines = before_text.splitlines()
+    after_lines = after_text.splitlines()
+    matcher = difflib.SequenceMatcher(None, before_lines, after_lines)
+    added = 0
+    removed = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            removed += i2 - i1
+            added += j2 - j1
+        elif tag == "delete":
+            removed += i2 - i1
+        elif tag == "insert":
+            added += j2 - j1
+    return added, removed
+
+
+def build_structured_diff(
+    before_text: str,
+    after_text: str,
+    from_label: str = "before",
+    to_label: str = "after",
+    max_lines: int = MAX_DIFF_LINES,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return structured unified diff lines for UI rendering."""
+    before_lines = before_text.splitlines()
+    after_lines = after_text.splitlines()
+    raw_diff = list(
+        difflib.unified_diff(
+            before_lines,
+            after_lines,
+            fromfile=from_label,
+            tofile=to_label,
+            lineterm="",
+            n=3,
+        )
+    )
+    structured: list[dict[str, Any]] = []
+    old_no = 0
+    new_no = 0
+    truncated = False
+
+    for line in raw_diff:
+        if len(structured) >= max_lines:
+            truncated = True
+            break
+        if line.startswith("---") or line.startswith("+++"):
+            continue
+        if line.startswith("@@"):
+            # Parse @@ -a,b +c,d @@
+            try:
+                parts = line.split(" ")
+                old_part = parts[1].lstrip("-")
+                new_part = parts[2].lstrip("+")
+                old_no = int(old_part.split(",")[0])
+                new_no = int(new_part.split(",")[0])
+            except Exception:
+                old_no = 0
+                new_no = 0
+            structured.append(
+                {"type": "hunk", "old_line": None, "new_line": None, "text": line}
+            )
+        elif line.startswith("+"):
+            structured.append(
+                {"type": "add", "old_line": None, "new_line": new_no, "text": line[1:]}
+            )
+            new_no += 1
+        elif line.startswith("-"):
+            structured.append(
+                {"type": "del", "old_line": old_no, "new_line": None, "text": line[1:]}
+            )
+            old_no += 1
+        else:
+            content = line[1:] if line.startswith(" ") else line
+            structured.append(
+                {"type": "ctx", "old_line": old_no, "new_line": new_no, "text": content}
+            )
+            old_no += 1
+            new_no += 1
+
+    return structured, truncated
+
+
+@dataclass
+class FileChangeRecord:
+    id: str
+    timestamp: str
+    client_id: str
+    tool: str
+    action: str  # create | modify | move | delete
+    path: str
+    abs_path: str
+    dst_path: str = ""
+    dst_abs_path: str = ""
+    trash_path: str = ""
+    before_existed: bool = False
+    before_snapshot: str = ""
+    after_snapshot: str = ""
+    is_binary: bool = False
+    snapshot_truncated: bool = False
+    lines_added: int = 0
+    lines_removed: int = 0
+    summary: str = ""
+    rolled_back: bool = False
+    rolled_back_at: str = ""
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "timestamp": self.timestamp,
+            "client_id": self.client_id,
+            "tool": self.tool,
+            "action": self.action,
+            "path": self.path,
+            "abs_path": self.abs_path,
+            "dst_path": self.dst_path,
+            "dst_abs_path": self.dst_abs_path,
+            "trash_path": self.trash_path,
+            "before_existed": self.before_existed,
+            "is_binary": self.is_binary,
+            "snapshot_truncated": self.snapshot_truncated,
+            "lines_added": self.lines_added,
+            "lines_removed": self.lines_removed,
+            "summary": self.summary,
+            "rolled_back": self.rolled_back,
+            "rolled_back_at": self.rolled_back_at,
+            "can_rollback": self._can_rollback_hint(),
+        }
+
+    def _can_rollback_hint(self) -> bool:
+        if self.rolled_back:
+            return False
+        if self.action == "create":
+            return True
+        if self.action == "modify":
+            return bool(self.before_snapshot) and not self.snapshot_truncated
+        if self.action == "move":
+            return bool(self.dst_abs_path) and bool(self.abs_path)
+        if self.action == "delete":
+            return bool(self.trash_path) or (bool(self.before_snapshot) and not self.snapshot_truncated)
+        return False
+
+
+class ChangeTracker:
+    """Thread-safe tracker storing AI file modifications, snapshots, and rollback/trash operations."""
+
+    def __init__(self, snapshots_dir: Path, cache_dir: Path) -> None:
+        self._dir = snapshots_dir
+        self._cache_dir = cache_dir
+        self._index_path = self._dir / "changes.jsonl"
+        self._lock = threading.RLock()
+        self._records: list[FileChangeRecord] = []
+        self._by_id: dict[str, FileChangeRecord] = {}
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._load_existing()
+
+    def _load_existing(self) -> None:
+        if not self._index_path.exists():
+            return
+        try:
+            lines = self._index_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            loaded: list[FileChangeRecord] = []
+            for raw in lines[-MAX_HISTORY_RECORDS:]:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                    rec = FileChangeRecord(**data)
+                    loaded.append(rec)
+                except Exception:
+                    continue
+            self._records = loaded
+            self._by_id = {r.id: r for r in loaded}
+        except Exception:
+            pass
+
+    def _persist_locked(self) -> None:
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            if len(self._records) > MAX_HISTORY_RECORDS:
+                evicted = self._records[:-MAX_HISTORY_RECORDS]
+                self._records = self._records[-MAX_HISTORY_RECORDS:]
+                self._by_id = {r.id: r for r in self._records}
+                for old in evicted:
+                    for snap in (old.before_snapshot, old.after_snapshot):
+                        if snap:
+                            try:
+                                (self._dir / snap).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+            payload = "\n".join(
+                json.dumps(asdict(r), ensure_ascii=False) for r in self._records
+            )
+            if payload:
+                payload += "\n"
+            _atomic_write_bytes(self._index_path, payload.encode("utf-8"))
+        except Exception:
+            pass
+
+    def _save_snapshot_locked(self, change_id: str, tag: str, raw: bytes) -> tuple[str, bool]:
+        if len(raw) > MAX_SNAPSHOT_BYTES:
+            return "", True
+        fname = f"{change_id}_{tag}.snap"
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            (self._dir / fname).write_bytes(raw)
+            return fname, False
+        except OSError:
+            return "", True
+
+    def _append_locked(self, rec: FileChangeRecord) -> FileChangeRecord:
+        self._records.append(rec)
+        self._by_id[rec.id] = rec
+        self._persist_locked()
+        return rec
+
+    def record_write(
+        self,
+        *,
+        client_id: str,
+        path: str,
+        abs_path: Path,
+        before_bytes: bytes | None,
+        after_bytes: bytes,
+    ) -> FileChangeRecord:
+        change_id = uuid.uuid4().hex[:12]
+        existed = before_bytes is not None
+        action = "modify" if existed else "create"
+        is_bin = _is_binary_bytes(after_bytes) or (
+            before_bytes is not None and _is_binary_bytes(before_bytes)
+        )
+
+        with self._lock:
+            before_snap = ""
+            after_snap = ""
+            truncated = False
+            if before_bytes is not None:
+                before_snap, t1 = self._save_snapshot_locked(change_id, "before", before_bytes)
+                truncated = truncated or t1
+            after_snap, t2 = self._save_snapshot_locked(change_id, "after", after_bytes)
+            truncated = truncated or t2
+
+            added = 0
+            removed = 0
+            if not is_bin:
+                b_txt = _decode_text(before_bytes) if before_bytes is not None else ""
+                a_txt = _decode_text(after_bytes)
+                added, removed = _compute_line_stats(b_txt, a_txt)
+
+            if action == "create":
+                summary = f"新建文件 (+{added} 行)" if not is_bin else f"新建文件 ({len(after_bytes)} B)"
+            else:
+                summary = f"覆盖写入 (+{added} / -{removed} 行)" if not is_bin else f"覆盖写入 ({len(after_bytes)} B)"
+
+            rec = FileChangeRecord(
+                id=change_id,
+                timestamp=_now_iso(),
+                client_id=client_id,
+                tool="fs_write_file",
+                action=action,
+                path=path,
+                abs_path=str(abs_path),
+                before_existed=existed,
+                before_snapshot=before_snap,
+                after_snapshot=after_snap,
+                is_binary=is_bin,
+                snapshot_truncated=truncated,
+                lines_added=added,
+                lines_removed=removed,
+                summary=summary,
+            )
+            return self._append_locked(rec)
+
+    def record_edit(
+        self,
+        *,
+        client_id: str,
+        path: str,
+        abs_path: Path,
+        before_text: str,
+        after_text: str,
+        replacements: int,
+    ) -> FileChangeRecord:
+        change_id = uuid.uuid4().hex[:12]
+        before_bytes = before_text.encode("utf-8")
+        after_bytes = after_text.encode("utf-8")
+        added, removed = _compute_line_stats(before_text, after_text)
+
+        with self._lock:
+            before_snap, t1 = self._save_snapshot_locked(change_id, "before", before_bytes)
+            after_snap, t2 = self._save_snapshot_locked(change_id, "after", after_bytes)
+            rec = FileChangeRecord(
+                id=change_id,
+                timestamp=_now_iso(),
+                client_id=client_id,
+                tool="fs_edit_file",
+                action="modify",
+                path=path,
+                abs_path=str(abs_path),
+                before_existed=True,
+                before_snapshot=before_snap,
+                after_snapshot=after_snap,
+                is_binary=False,
+                snapshot_truncated=t1 or t2,
+                lines_added=added,
+                lines_removed=removed,
+                summary=f"局部替换 {replacements} 处 (+{added} / -{removed} 行)",
+            )
+            return self._append_locked(rec)
+
+    def record_move(
+        self,
+        *,
+        client_id: str,
+        src_path: str,
+        src_abs_path: Path,
+        dst_path: str,
+        dst_abs_path: Path,
+    ) -> FileChangeRecord:
+        change_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            rec = FileChangeRecord(
+                id=change_id,
+                timestamp=_now_iso(),
+                client_id=client_id,
+                tool="fs_move_file",
+                action="move",
+                path=src_path,
+                abs_path=str(src_abs_path),
+                dst_path=dst_path,
+                dst_abs_path=str(dst_abs_path),
+                before_existed=True,
+                summary=f"移动/重命名 → {dst_path}",
+            )
+            return self._append_locked(rec)
+
+    def record_delete(
+        self,
+        *,
+        client_id: str,
+        path: str,
+        abs_path: Path,
+        soft_deleted: bool,
+        trash_abs_path: str,
+        before_bytes: bytes | None,
+    ) -> FileChangeRecord:
+        change_id = uuid.uuid4().hex[:12]
+        is_bin = before_bytes is not None and _is_binary_bytes(before_bytes)
+        removed = 0
+        if before_bytes is not None and not is_bin:
+            removed = len(_decode_text(before_bytes).splitlines())
+
+        with self._lock:
+            before_snap = ""
+            truncated = False
+            if before_bytes is not None:
+                before_snap, truncated = self._save_snapshot_locked(change_id, "before", before_bytes)
+            summary = "软删除至回收站" if soft_deleted else "永久删除"
+            if removed > 0:
+                summary += f" (-{removed} 行)"
+            rec = FileChangeRecord(
+                id=change_id,
+                timestamp=_now_iso(),
+                client_id=client_id,
+                tool="fs_delete_file",
+                action="delete",
+                path=path,
+                abs_path=str(abs_path),
+                trash_path=trash_abs_path,
+                before_existed=True,
+                before_snapshot=before_snap,
+                after_snapshot="",
+                is_binary=is_bin,
+                snapshot_truncated=truncated,
+                lines_added=0,
+                lines_removed=removed,
+                summary=summary,
+            )
+            return self._append_locked(rec)
+
+    def list_changes(self, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, MAX_HISTORY_RECORDS))
+        with self._lock:
+            return [r.to_public_dict() for r in reversed(self._records[-limit:])]
+
+    def get_diff(self, change_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            rec = self._by_id.get(change_id)
+            if rec is None:
+                return None
+
+            meta = rec.to_public_dict()
+            if rec.action == "move":
+                return {
+                    **meta,
+                    "lines": [],
+                    "truncated": False,
+                    "note": f"路径从 {rec.path} 移动至 {rec.dst_path}",
+                }
+            if rec.is_binary:
+                return {
+                    **meta,
+                    "lines": [],
+                    "truncated": False,
+                    "note": "二进制文件暂不支持文本行级 Diff 预览",
+                }
+            if rec.snapshot_truncated:
+                return {
+                    **meta,
+                    "lines": [],
+                    "truncated": True,
+                    "note": f"文件体积超过快照上限 ({MAX_SNAPSHOT_BYTES // 1024} KB)，未保存完整文本快照",
+                }
+
+            before_text = ""
+            after_text = ""
+            if rec.before_snapshot:
+                p = self._dir / rec.before_snapshot
+                if p.is_file():
+                    before_text = _decode_text(p.read_bytes())
+            if rec.after_snapshot:
+                p = self._dir / rec.after_snapshot
+                if p.is_file():
+                    after_text = _decode_text(p.read_bytes())
+
+            lines, truncated = build_structured_diff(
+                before_text,
+                after_text,
+                from_label=f"a/{rec.path}",
+                to_label=f"b/{rec.path}",
+            )
+            return {
+                **meta,
+                "lines": lines,
+                "truncated": truncated,
+                "note": "" if lines else "文件内容无行级差异",
+            }
+
+    def rollback_change(self, change_id: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self._by_id.get(change_id)
+            if rec is None:
+                raise KeyError(f"Change record '{change_id}' not found.")
+            if rec.rolled_back:
+                raise ValueError("该改动已回滚，无需重复操作。")
+
+            target = Path(rec.abs_path)
+            if rec.action == "create":
+                if target.exists():
+                    # Move created file into cache trash as an extra safety net instead of hard-deleting
+                    trash_dir = self._cache_dir / "trash"
+                    trash_dir.mkdir(parents=True, exist_ok=True)
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    trash_dest = trash_dir / f"{stamp}_rollback_{target.name}"
+                    shutil.move(str(target), str(trash_dest))
+                    meta_path = trash_dir / f"{trash_dest.name}.meta.json"
+                    meta_payload = json.dumps(
+                        {
+                            "original_path": str(target),
+                            "trash_path": str(trash_dest),
+                            "deleted_at": _now_iso(),
+                            "reason": f"rollback:{rec.id}",
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ).encode("utf-8")
+                    _atomic_write_bytes(meta_path, meta_payload)
+                detail = f"已撤销新建文件并移入回收站: {rec.path}"
+
+            elif rec.action == "modify":
+                if not rec.before_snapshot or rec.snapshot_truncated:
+                    raise ValueError("该改动未保存修改前完整快照，无法自动回滚。")
+                snap_file = self._dir / rec.before_snapshot
+                if not snap_file.is_file():
+                    raise FileNotFoundError("修改前快照文件已被清理，无法回滚。")
+                raw = snap_file.read_bytes()
+                _atomic_write_bytes(target, raw)
+                detail = f"已将文件恢复至修改前快照: {rec.path}"
+
+            elif rec.action == "move":
+                dst = Path(rec.dst_abs_path)
+                if not dst.exists():
+                    raise FileNotFoundError(f"目标路径已不存在，无法移回: {rec.dst_path}")
+                if target.exists():
+                    raise FileExistsError(f"原路径已存在同名文件，取消回滚以免覆盖: {rec.path}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(dst), str(target))
+                detail = f"已将文件从 {rec.dst_path} 移回 {rec.path}"
+
+            elif rec.action == "delete":
+                if target.exists():
+                    raise FileExistsError(f"原路径已存在同名文件，取消恢复以免覆盖: {rec.path}")
+                restored = False
+                if rec.trash_path:
+                    trash_p = Path(rec.trash_path)
+                    if trash_p.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(trash_p), str(target))
+                        meta_p = trash_p.parent / f"{trash_p.name}.meta.json"
+                        if meta_p.is_file():
+                            try:
+                                meta_p.unlink()
+                            except OSError:
+                                pass
+                        restored = True
+                if not restored:
+                    if rec.before_snapshot and not rec.snapshot_truncated:
+                        snap_file = self._dir / rec.before_snapshot
+                        if snap_file.is_file():
+                            _atomic_write_bytes(target, snap_file.read_bytes())
+                            restored = True
+                if not restored:
+                    raise FileNotFoundError("回收站文件与备份快照均不可用，无法恢复。")
+                detail = f"已恢复被删除的文件: {rec.path}"
+            else:
+                raise ValueError(f"Unsupported change action: {rec.action}")
+
+            rec.rolled_back = True
+            rec.rolled_back_at = _now_iso()
+            self._persist_locked()
+            return {
+                "rolled_back": True,
+                "detail": detail,
+                "record": rec.to_public_dict(),
+            }
+
+    def list_trash_items(self, allowed_roots: dict[str, Path]) -> list[dict[str, Any]]:
+        """Scan both centralized .cache/trash and each workspace's .mcp_trash."""
+        items: list[dict[str, Any]] = []
+        scan_dirs: list[tuple[str, Path, Path | None]] = [
+            ("cache_trash", self._cache_dir / "trash", None),
+        ]
+        for alias, root in allowed_roots.items():
+            scan_dirs.append((f"workspace:{alias}", root / ".mcp_trash", root))
+
+        seen_paths: set[str] = set()
+        for source, tdir, ws_root in scan_dirs:
+            if not tdir.exists() or not tdir.is_dir():
+                continue
+            try:
+                children = sorted(
+                    tdir.iterdir(),
+                    key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+                    reverse=True,
+                )
+            except OSError:
+                continue
+            for entry in children:
+                if entry.name.endswith(".meta.json"):
+                    continue
+                resolved_key = str(entry.resolve())
+                if resolved_key in seen_paths:
+                    continue
+                seen_paths.add(resolved_key)
+
+                meta_file = tdir / f"{entry.name}.meta.json"
+                original_path = ""
+                deleted_at = ""
+                if meta_file.is_file():
+                    try:
+                        meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+                        original_path = str(meta.get("original_path") or "")
+                        deleted_at = str(meta.get("deleted_at") or "")
+                    except Exception:
+                        pass
+
+                if not original_path and ws_root is not None:
+                    # Fallback infer name by stripping YYYYMMDDTHHMMSSZ_ prefix
+                    raw_name = entry.name
+                    parts = raw_name.split("_", 1)
+                    inferred = parts[1] if len(parts) == 2 and len(parts[0]) == 16 and parts[0].endswith("Z") else raw_name
+                    original_path = str(ws_root / inferred)
+
+                try:
+                    st = entry.stat()
+                    size_bytes = 0 if entry.is_dir() else st.st_size
+                    if not deleted_at:
+                        deleted_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+                except OSError:
+                    size_bytes = 0
+
+                items.append(
+                    {
+                        "name": entry.name,
+                        "trash_path": str(entry),
+                        "original_path": original_path,
+                        "source": source,
+                        "deleted_at": deleted_at,
+                        "size_bytes": size_bytes,
+                        "is_dir": entry.is_dir(),
+                        "can_restore": bool(original_path),
+                    }
+                )
+
+        items.sort(key=lambda x: x.get("deleted_at", ""), reverse=True)
+        return items
+
+    def restore_trash_item(
+        self, trash_path: str, allowed_roots: dict[str, Path]
+    ) -> dict[str, Any]:
+        candidate = Path(trash_path).resolve()
+        valid_dirs = [
+            (self._cache_dir / "trash").resolve(),
+            *[(root / ".mcp_trash").resolve() for root in allowed_roots.values()],
+        ]
+        matched_root: Path | None = None
+        in_valid_trash = False
+        for idx, tdir in enumerate(valid_dirs):
+            try:
+                candidate.relative_to(tdir)
+                in_valid_trash = True
+                if idx > 0:
+                    matched_root = tdir.parent
+                break
+            except ValueError:
+                continue
+
+        if not in_valid_trash or candidate.name.endswith(".meta.json"):
+            raise PermissionError("仅允许从受控回收站目录 (.mcp_trash 或 .cache/trash) 还原文件。")
+        if not candidate.exists():
+            raise FileNotFoundError("回收站中未找到该文件，可能已被还原或清理。")
+
+        meta_file = candidate.parent / f"{candidate.name}.meta.json"
+        original_path = ""
+        if meta_file.is_file():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+                original_path = str(meta.get("original_path") or "").strip()
+            except Exception:
+                pass
+        if not original_path and matched_root is not None:
+            raw_name = candidate.name
+            parts = raw_name.split("_", 1)
+            inferred = parts[1] if len(parts) == 2 and len(parts[0]) == 16 and parts[0].endswith("Z") else raw_name
+            original_path = str(matched_root / inferred)
+        if not original_path:
+            raise ValueError("缺少原始路径元数据，无法自动还原该回收站条目。")
+
+        dest = Path(original_path)
+        if dest.exists():
+            raise FileExistsError(f"原始位置已存在同名文件，取消还原以免覆盖: {dest}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(candidate), str(dest))
+        if meta_file.is_file():
+            try:
+                meta_file.unlink()
+            except OSError:
+                pass
+
+        # Mark any matching delete record as rolled back
+        with self._lock:
+            changed = False
+            for rec in self._records:
+                if (
+                    rec.action == "delete"
+                    and not rec.rolled_back
+                    and rec.trash_path
+                    and Path(rec.trash_path).resolve() == candidate
+                ):
+                    rec.rolled_back = True
+                    rec.rolled_back_at = _now_iso()
+                    changed = True
+            if changed:
+                self._persist_locked()
+
+        return {
+            "restored": True,
+            "original_path": str(dest),
+            "trash_path": str(candidate),
+        }

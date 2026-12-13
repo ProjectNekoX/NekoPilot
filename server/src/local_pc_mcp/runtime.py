@@ -18,6 +18,7 @@ import psutil
 
 from local_pc_mcp.config import AppConfig
 from local_pc_mcp.security.audit import AuditLogger
+from local_pc_mcp.security.change_tracker import ChangeTracker
 from local_pc_mcp.security.device_trust import DeviceTrustManager
 from local_pc_mcp.security.oauth import OAuthManager
 
@@ -59,6 +60,7 @@ class RuntimeState:
         os.environ["XDG_CACHE_HOME"] = str(self.cache_dir)
         tempfile.tempdir = str(self.tmp_dir)
         self.audit = AuditLogger(config.resolved_audit_log_path())
+        self.changes = ChangeTracker(self.cache_dir / "snapshots", self.cache_dir)
         self.oauth = OAuthManager(config)
         self.device_trust = DeviceTrustManager(config)
         self.started_at = time.time()

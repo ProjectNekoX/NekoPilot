@@ -1,4 +1,5 @@
 import type {
+  AppChangelog,
   AppConfig,
   AuditEvent,
   CacheCleanResult,
@@ -7,8 +8,15 @@ import type {
   DeviceTrustState,
   DiscoveredWindow,
   EngineState,
+  FileChangeDiff,
+  FileChangeRecord,
+  GitDiffResult,
+  GitRepoChanges,
   HealthSnapshot,
   OAuthState,
+  RollbackResult,
+  TrashItem,
+  TrashRestoreResult,
   TunnelStatus,
 } from './types'
 
@@ -44,6 +52,16 @@ interface WailsAppBinding {
   TriggerPanic(reason: string): Promise<void>
   ResumeFromPanic(): Promise<void>
   GetRecentAudit(limit: number, module: string, decision: string): Promise<AuditEvent[]>
+  GetRecentFileChanges(limit: number): Promise<FileChangeRecord[]>
+  GetFileChangeDiff(changeID: string): Promise<FileChangeDiff>
+  RollbackFileChange(changeID: string): Promise<RollbackResult>
+  ListTrashItems(): Promise<TrashItem[]>
+  RestoreTrashItem(trashPath: string): Promise<TrashRestoreResult>
+  GetRepoRoot(): Promise<string>
+  GetWorkspaceGitChanges(dirPath: string): Promise<GitRepoChanges>
+  GetWorkspaceGitFileDiff(dirPath: string, filePath: string): Promise<GitDiffResult>
+  GetAppChangelog(limit: number): Promise<AppChangelog>
+  GetCommitDiff(commitHash: string): Promise<GitDiffResult>
   DiscoverWindows(): Promise<DiscoveredWindow[]>
   GetOAuthState(): Promise<OAuthState>
   RevokeOAuthSession(tokenID: string): Promise<void>
@@ -116,6 +134,17 @@ export const backend = {
   resumeFromPanic: () => getApp().ResumeFromPanic(),
   getRecentAudit: (limit = 150, module = '', decision = '') =>
     getApp().GetRecentAudit(limit, module, decision),
+  getRecentFileChanges: (limit = 100) => getApp().GetRecentFileChanges(limit),
+  getFileChangeDiff: (changeID: string) => getApp().GetFileChangeDiff(changeID),
+  rollbackFileChange: (changeID: string) => getApp().RollbackFileChange(changeID),
+  listTrashItems: () => getApp().ListTrashItems(),
+  restoreTrashItem: (trashPath: string) => getApp().RestoreTrashItem(trashPath),
+  getRepoRoot: () => getApp().GetRepoRoot(),
+  getWorkspaceGitChanges: (dirPath = '') => getApp().GetWorkspaceGitChanges(dirPath),
+  getWorkspaceGitFileDiff: (dirPath: string, filePath: string) =>
+    getApp().GetWorkspaceGitFileDiff(dirPath, filePath),
+  getAppChangelog: (limit = 25) => getApp().GetAppChangelog(limit),
+  getCommitDiff: (commitHash: string) => getApp().GetCommitDiff(commitHash),
   discoverWindows: () => getApp().DiscoverWindows(),
   getOAuthState: () => getApp().GetOAuthState(),
   revokeOAuthSession: (tokenID: string) => getApp().RevokeOAuthSession(tokenID),

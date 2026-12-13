@@ -228,7 +228,8 @@ cd desktop
 
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
-- **误删恢复**：开启 `soft_delete: true`（默认）时，工作区内删除的文件位于 `sandbox_workspace/.mcp_trash/`；Turbo 模式删除的外部文件位于 `.cache/trash/`，并附带同名的 `.meta.json` 记录原始路径。
+- **改动审查、一键回滚与回收站还原**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并一键还原误删文件；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时 `git status` / `git diff`。
+- **版本更新日志与本地提交**：点击左侧栏底部的 **`NekoPilot 0.9.1`** 版本号即可弹出更新日志窗口，浏览版本特性迭代与本地 Git 提交记录（点击单条提交可展开行级 Diff）。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
@@ -258,8 +259,8 @@ NekoPilot/
 │   │   ├── server.py            # 双端口装配、无状态 HTTP 与日志分流
 │   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
 │   │   ├── modules/             # filesystem / terminal / gui / system 工具实现
-│   │   └── security/            # auth / oauth / device_trust / audit / guards
-│   └── tests/                   # 41 项安全、沙箱、OAuth 与模块单元测试
+│   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / guards
+│   └── tests/                   # 46 项安全、沙箱、OAuth、改动追踪与模块单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
     ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
     ├── build.ps1                # 一键构建脚本
@@ -268,6 +269,7 @@ NekoPilot/
     │   ├── supervisor/          # Python 子进程守护与 server.log 5MB 轮转
     │   ├── tunnelmgr/           # Cloudflare / FRP 隧道托管与域名提取
     │   ├── adminclient/         # 本地管理面 API 客户端
+    │   └── gitinfo/             # 本地 Git 状态、Diff 与版本更新日志解析
     │   └── winnative/           # Windows 全局热键与窗口原语
     └── frontend/                # React 18 + TypeScript + TailwindCSS + Vite UI
 ```

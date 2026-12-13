@@ -45,6 +45,65 @@ type AuditEvent struct {
 	Message    string                 `json:"message"`
 }
 
+type DiffLine struct {
+	Type    string `json:"type"`
+	OldLine *int   `json:"old_line"`
+	NewLine *int   `json:"new_line"`
+	Text    string `json:"text"`
+}
+
+type FileChangeRecord struct {
+	ID                string `json:"id"`
+	Timestamp         string `json:"timestamp"`
+	ClientID          string `json:"client_id"`
+	Tool              string `json:"tool"`
+	Action            string `json:"action"`
+	Path              string `json:"path"`
+	AbsPath           string `json:"abs_path"`
+	DstPath           string `json:"dst_path"`
+	DstAbsPath        string `json:"dst_abs_path"`
+	TrashPath         string `json:"trash_path"`
+	BeforeExisted     bool   `json:"before_existed"`
+	IsBinary          bool   `json:"is_binary"`
+	SnapshotTruncated bool   `json:"snapshot_truncated"`
+	LinesAdded        int    `json:"lines_added"`
+	LinesRemoved      int    `json:"lines_removed"`
+	Summary           string `json:"summary"`
+	RolledBack        bool   `json:"rolled_back"`
+	RolledBackAt      string `json:"rolled_back_at"`
+	CanRollback       bool   `json:"can_rollback"`
+}
+
+type FileChangeDiff struct {
+	FileChangeRecord
+	Lines     []DiffLine `json:"lines"`
+	Truncated bool       `json:"truncated"`
+	Note      string     `json:"note"`
+}
+
+type RollbackResult struct {
+	RolledBack bool             `json:"rolled_back"`
+	Detail     string           `json:"detail"`
+	Record     FileChangeRecord `json:"record"`
+}
+
+type TrashItem struct {
+	Name         string `json:"name"`
+	TrashPath    string `json:"trash_path"`
+	OriginalPath string `json:"original_path"`
+	Source       string `json:"source"`
+	DeletedAt    string `json:"deleted_at"`
+	SizeBytes    int64  `json:"size_bytes"`
+	IsDir        bool   `json:"is_dir"`
+	CanRestore   bool   `json:"can_restore"`
+}
+
+type TrashRestoreResult struct {
+	Restored     bool   `json:"restored"`
+	OriginalPath string `json:"original_path"`
+	TrashPath    string `json:"trash_path"`
+}
+
 type DiscoveredWindow struct {
 	WindowID    int    `json:"window_id"`
 	Title       string `json:"title"`
@@ -286,6 +345,55 @@ func (c *Client) RecentAudit(ctx context.Context, limit int, module, decision st
 	}
 	err := c.doJSON(ctx, http.MethodGet, "/admin/audit/recent?"+q.Encode(), nil, &resp)
 	return resp.Events, err
+}
+
+func (c *Client) RecentChanges(ctx context.Context, limit int) ([]FileChangeRecord, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	var resp struct {
+		Changes []FileChangeRecord `json:"changes"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/changes/recent?"+q.Encode(), nil, &resp)
+	if resp.Changes == nil {
+		resp.Changes = []FileChangeRecord{}
+	}
+	return resp.Changes, err
+}
+
+func (c *Client) GetChangeDiff(ctx context.Context, changeID string) (FileChangeDiff, error) {
+	q := url.Values{}
+	q.Set("id", changeID)
+	var diff FileChangeDiff
+	err := c.doJSON(ctx, http.MethodGet, "/admin/changes/diff?"+q.Encode(), nil, &diff)
+	if diff.Lines == nil {
+		diff.Lines = []DiffLine{}
+	}
+	return diff, err
+}
+
+func (c *Client) RollbackChange(ctx context.Context, changeID string) (RollbackResult, error) {
+	var res RollbackResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/changes/rollback", map[string]string{"id": changeID}, &res)
+	return res, err
+}
+
+func (c *Client) ListTrash(ctx context.Context) ([]TrashItem, error) {
+	var resp struct {
+		Items []TrashItem `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/trash/list", nil, &resp)
+	if resp.Items == nil {
+		resp.Items = []TrashItem{}
+	}
+	return resp.Items, err
+}
+
+func (c *Client) RestoreTrash(ctx context.Context, trashPath string) (TrashRestoreResult, error) {
+	var res TrashRestoreResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/trash/restore", map[string]string{"trash_path": trashPath}, &res)
+	return res, err
 }
 
 func (c *Client) StreamAudit(
