@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
 import os
 import subprocess
@@ -21,6 +22,17 @@ from local_pc_mcp.security.device_trust import DeviceTrustManager
 from local_pc_mcp.security.oauth import OAuthManager
 
 logger = logging.getLogger("local_pc_mcp.runtime")
+
+
+def is_process_elevated() -> bool:
+    """Return True if the current process holds administrator/root privileges."""
+    if os.name == "nt":
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    geteuid = getattr(os, "geteuid", None)
+    return bool(geteuid is not None and geteuid() == 0)
 
 
 @dataclass
@@ -257,5 +269,6 @@ class RuntimeState:
                 "managed_process_count": len(self.list_managed_pids()),
                 "oauth_enabled": self.oauth.enabled,
                 "turbo_mode": self.config.server.turbo_mode,
+                "is_admin": is_process_elevated(),
                 "config_path": str(self.config_path) if self.config_path else "",
             }

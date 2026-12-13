@@ -211,6 +211,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               [alias]: {
                 executable: exe,
                 allow_args: false,
+                allow_elevate: false,
                 description: alias,
               },
             },
@@ -643,28 +644,79 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           />
         </div>
 
+        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-semibold">允许远程提权启动应用 (allow_elevated_launch)</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              开启后允许 Agent 调用 sys_launch_app(..., elevate=true)：NekoPilot 处于管理员模式时静默无弹窗直开并追踪 PID，普通权限下回退为弹本机 UAC 框
+            </div>
+          </div>
+          <PillSwitch
+            label="允许远程提权启动应用"
+            checked={Boolean(draft.modules.system.allow_elevated_launch)}
+            onChange={(checked) =>
+              setDraft({
+                ...draft,
+                modules: {
+                  ...draft.modules,
+                  system: { ...draft.modules.system, allow_elevated_launch: checked },
+                },
+              })
+            }
+          />
+        </div>
+
         <div className="space-y-1.5">
           {Object.entries(draft.modules.system.allowed_apps).map(([alias, app]) => (
             <div
               key={alias}
-              className="neko-subbox flex items-center justify-between px-3 py-2 text-xs"
+              className="neko-subbox flex items-center justify-between gap-2 px-3 py-2 text-xs"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
-                  className="mono rounded-md px-2 py-0.5 font-bold"
+                  className="mono rounded-md px-2 py-0.5 font-bold shrink-0"
                   style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
                 >
                   {alias}
                 </span>
                 <span className="mono truncate">{app.executable}</span>
               </div>
-              <button
-                onClick={() => removeAppAlias(alias)}
-                className="p-1 opacity-60 hover:opacity-100"
-                style={{ color: 'var(--bad)' }}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      modules: {
+                        ...draft.modules,
+                        system: {
+                          ...draft.modules.system,
+                          allowed_apps: {
+                            ...draft.modules.system.allowed_apps,
+                            [alias]: { ...app, allow_elevate: !app.allow_elevate },
+                          },
+                        },
+                      },
+                    })
+                  }
+                  className="rounded-full px-2 py-0.5 text-[10.5px] font-bold transition"
+                  style={{
+                    background: app.allow_elevate ? 'var(--accent-soft)' : 'var(--surface-soft)',
+                    color: app.allow_elevate ? 'var(--accent)' : 'var(--muted)',
+                    border: '1px solid var(--line)',
+                  }}
+                  title="仅允许此应用在 elevate=true 时提权启动，无需开启全局提权开关"
+                >
+                  {app.allow_elevate ? '已允许提权' : '禁止提权'}
+                </button>
+                <button
+                  onClick={() => removeAppAlias(alias)}
+                  className="p-1 opacity-60 hover:opacity-100"
+                  style={{ color: 'var(--bad)' }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ))}
         </div>

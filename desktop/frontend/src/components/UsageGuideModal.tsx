@@ -497,8 +497,8 @@ export default function UsageGuideModal({
                     >
                       启动常驻应用请使用 <code className="mono text-[13px]">sys_launch_app</code>
                       （临时 PowerShell 退出会回收子进程）；网页端无法显示截图时优先使用{' '}
-                      <code className="mono text-[13px]">gui_ocr_window</code> / UI 树；需 UAC 提权的应用可传{' '}
-                      <code className="mono text-[13px]">elevate=true</code> 由本机手动确认。
+                      <code className="mono text-[13px]">gui_ocr_window</code> / UI 树；需管理员权限的应用请在「沙箱策略」开启{' '}
+                      <code className="mono text-[13px]">allow_elevated_launch</code>（或单应用提权），并在「设置」启用管理员模式即可免 UAC 静默直开。
                     </p>
                   </div>
                 </div>

@@ -14,7 +14,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.runtime import RuntimeState, is_process_elevated
 from local_pc_mcp.security.audit import redact_secrets_in_text
 from local_pc_mcp.security.path_guard import SandboxViolationError
 
@@ -120,6 +120,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "memory_percent": vm.percent,
                 "workspace_disks": disks,
                 "managed_process_count": len(runtime.list_managed_pids()),
+                "is_admin": is_process_elevated(),
             }
 
     if _enabled("sys_list_processes"):
@@ -180,7 +181,9 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             description=(
                 "Launch a persistent desktop application (independent of temporary shell sessions) "
                 "by configured alias (or executable path in Turbo Mode) and track its PID. "
-                "Set elevate=true on Windows to trigger a local UAC elevation prompt for admin-required apps."
+                "Set elevate=true on Windows (requires modules.system.allow_elevated_launch or per-app allow_elevate) "
+                "to launch admin-required apps: launches silently without a UAC prompt if NekoPilot is already running as admin, "
+                "otherwise triggers a local UAC confirmation prompt."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False
@@ -193,8 +196,8 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             elevate: bool = False,
         ) -> dict[str, Any]:
             clean_args: list[str] = []
-            if app_alias in cfg.allowed_apps:
-                app_rule = cfg.allowed_apps[app_alias]
+            app_rule = cfg.allowed_apps.get(app_alias)
+            if app_rule is not None:
                 exe_str = str(Path(app_rule.executable))
                 if not Path(exe_str).exists():
                     raise FileNotFoundError(f"Configured executable for '{app_alias}' was not found.")
@@ -217,9 +220,32 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     f"Application alias '{app_alias}' is not in system.allowed_apps.",
                 )
 
+            popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
             if elevate:
+                allow_elev = bool(cfg.allow_elevated_launch) or bool(
+                    app_rule is not None and app_rule.allow_elevate
+                )
+                if not allow_elev:
+                    raise SandboxViolationError(
+                        "ELEVATION_NOT_ALLOWED",
+                        "Elevated app launch is disabled. Enable modules.system.allow_elevated_launch "
+                        "(or per-app allow_elevate) in Sandbox Config.",
+                    )
                 if os.name != "nt":
                     raise NotImplementedError("UAC elevation (elevate=True) is only supported on Windows.")
+                if is_process_elevated():
+                    proc = subprocess.Popen([exe_str, *clean_args], **popen_kwargs)
+                    mp = runtime.track_managed_process(proc.pid, app_alias, exe_str)
+                    return {
+                        "app_alias": app_alias,
+                        "pid": mp.pid,
+                        "launched": True,
+                        "elevated": True,
+                        "uac_prompted": False,
+                    }
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
                 rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_str, params, None, 1))
                 if rc <= 32:
@@ -234,20 +260,19 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     "uac_prompted": True,
                     "note": (
                         "Triggered local Windows UAC 'runas' prompt. Note: elevated windows cannot "
-                        "receive GUI input from a non-admin NekoPilot engine due to Windows UIPI."
+                        "receive GUI input from a non-admin NekoPilot engine due to Windows UIPI. "
+                        "Enable Administrator Mode in NekoPilot Settings for silent elevated launches."
                     ),
                 }
 
-            popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             try:
                 proc = subprocess.Popen([exe_str, *clean_args], **popen_kwargs)
             except OSError as exc:
                 if getattr(exc, "winerror", None) == 740:
                     raise PermissionError(
                         f"'{exe_str}' requires administrator elevation (WinError 740). "
-                        "Retry sys_launch_app with elevate=True to trigger a local Windows UAC confirmation prompt."
+                        "Enable modules.system.allow_elevated_launch and retry sys_launch_app with elevate=True, "
+                        "or run NekoPilot in Administrator Mode for silent elevation."
                     ) from exc
                 raise
 

@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, HardDrive, Monitor, Moon, Power, RefreshCw, Save, Sun, Trash2 } from 'lucide-react'
+import {
+  FolderOpen,
+  HardDrive,
+  Monitor,
+  Moon,
+  Power,
+  RefreshCw,
+  Save,
+  Shield,
+  ShieldCheck,
+  Sun,
+  Trash2,
+} from 'lucide-react'
 import type { CacheStats, DesktopSettings } from '../types'
 import { backend } from '../wailsBridge'
 
@@ -50,11 +62,14 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
     close_action: 'tray',
     start_minimized: false,
     auto_start: false,
+    run_as_admin: false,
+    is_admin: false,
     tray_ready: true,
     cache_dir: './.cache',
     config_path: './config.yaml',
   })
   const [saving, setSaving] = useState(false)
+  const [relaunching, setRelaunching] = useState(false)
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cleaningScope, setCleaningScope] = useState<string>('')
 
@@ -103,14 +118,31 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
         settings.close_action,
         settings.start_minimized,
         settings.auto_start,
+        settings.run_as_admin,
       )
       setSettings(updated)
-      onNotify('ok', '桌面与系统设置已保存并立即生效')
+      onNotify(
+        'ok',
+        updated.auto_start && updated.run_as_admin
+          ? '已保存并配置管理员静默开机自启计划任务'
+          : '桌面与系统设置已保存并立即生效',
+      )
       window.setTimeout(onRefresh, 600)
     } catch (e) {
       onNotify('err', String(e))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleRelaunchAsAdmin = async () => {
+    setRelaunching(true)
+    try {
+      await backend.relaunchAsAdmin()
+      onNotify('ok', '正在以管理员身份重新启动 NekoPilot...')
+    } catch (e) {
+      onNotify('err', String(e))
+      setRelaunching(false)
     }
   }
 
@@ -150,7 +182,9 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           <div>
             <div className="font-semibold">Windows 开机自动启动</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              写入当前用户启动项 (HKCU\...\Run\NekoPilot)，登录后自动拉起 NekoPilot 与 MCP 引擎
+              {settings.run_as_admin
+                ? '使用 Windows 任务计划程序 (HighestAvailable) 静默提权自启，开机登录后免 UAC 弹窗'
+                : '写入当前用户启动项 (HKCU\\...\\Run\\NekoPilot)，登录后自动拉起 NekoPilot 与 MCP 引擎'}
             </div>
           </div>
           <PillSwitch
@@ -158,6 +192,60 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
             checked={settings.auto_start}
             onChange={(checked) => setSettings({ ...settings, auto_start: checked })}
           />
+        </div>
+
+        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">管理员权限开机自启（免 UAC 弹窗）</span>
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                style={{
+                  background: settings.is_admin ? 'var(--good-soft)' : 'var(--surface-soft)',
+                  color: settings.is_admin ? 'var(--good)' : 'var(--muted)',
+                }}
+              >
+                {settings.is_admin ? '当前：管理员权限' : '当前：普通用户权限'}
+              </span>
+            </div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+              开启并保存时仅弹 1 次 UAC 注册最高权限计划任务；以管理员运行时可免弹窗打开 BetterGI 等提权应用并解除 UIPI 窗口操控隔离
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!settings.is_admin && (
+              <button
+                type="button"
+                disabled={relaunching}
+                onClick={handleRelaunchAsAdmin}
+                className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+                style={{ color: 'var(--accent)' }}
+                title="立即触发一次 UAC，以管理员身份重启 NekoPilot"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {relaunching ? '重启中...' : '立即以管理员重启'}
+              </button>
+            )}
+            {settings.is_admin && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold"
+                style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> 已提权
+              </span>
+            )}
+            <PillSwitch
+              label="管理员权限开机自启"
+              checked={settings.run_as_admin}
+              onChange={(checked) =>
+                setSettings({
+                  ...settings,
+                  run_as_admin: checked,
+                  auto_start: checked ? true : settings.auto_start,
+                })
+              }
+            />
+          </div>
         </div>
 
         <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">

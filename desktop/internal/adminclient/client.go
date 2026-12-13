@@ -28,6 +28,7 @@ type HealthSnapshot struct {
 	ManagedProcessCount int      `json:"managed_process_count"`
 	OAuthEnabled        bool     `json:"oauth_enabled"`
 	TurboMode           bool     `json:"turbo_mode"`
+	IsAdmin             bool     `json:"is_admin"`
 	ConfigPath          string   `json:"config_path"`
 }
 

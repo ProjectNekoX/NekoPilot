@@ -22,7 +22,9 @@ interface WailsAppBinding {
     closeAction: string,
     startMinimized: boolean,
     autoStart: boolean,
+    runAsAdmin: boolean,
   ): Promise<DesktopSettings>
+  RelaunchAsAdmin(): Promise<void>
   OpenCacheFolder(): Promise<void>
   OpenConfigFolder(): Promise<void>
   GetCacheStats(): Promise<CacheStats>
@@ -91,7 +93,9 @@ export const backend = {
     closeAction: string,
     startMinimized: boolean,
     autoStart: boolean,
-  ) => getApp().SaveDesktopSettings(closeAction, startMinimized, autoStart),
+    runAsAdmin: boolean,
+  ) => getApp().SaveDesktopSettings(closeAction, startMinimized, autoStart, runAsAdmin),
+  relaunchAsAdmin: () => getApp().RelaunchAsAdmin(),
   openCacheFolder: () => getApp().OpenCacheFolder(),
   openConfigFolder: () => getApp().OpenConfigFolder(),
   getCacheStats: () => getApp().GetCacheStats(),

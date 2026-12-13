@@ -115,11 +115,13 @@ modules:
   system:
     enabled: true
     expose_process_cmdline: false
+    allow_elevated_launch: false
     disabled_tools: []
     allowed_apps:
       notepad:
         executable: "C:/Windows/System32/notepad.exe"
         allow_args: false
+        allow_elevate: false
         description: "Windows 记事本"
 
 tunnel:

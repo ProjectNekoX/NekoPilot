@@ -185,12 +185,14 @@ class GuiModuleConfig(BaseModel):
 class AppAliasConfig(BaseModel):
     executable: str = Field(min_length=1)
     allow_args: bool = False
+    allow_elevate: bool = False
     description: str = ""
 
 
 class SystemModuleConfig(BaseModel):
     enabled: bool = True
     expose_process_cmdline: bool = False
+    allow_elevated_launch: bool = False
     disabled_tools: list[str] = Field(default_factory=list)
     allowed_apps: dict[str, AppAliasConfig] = Field(default_factory=dict)
 

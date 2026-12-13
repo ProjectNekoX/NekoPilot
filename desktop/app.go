@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type DesktopSettings struct {
 	CloseAction    string `json:"close_action"`
 	StartMinimized bool   `json:"start_minimized"`
 	AutoStart      bool   `json:"auto_start"`
+	RunAsAdmin     bool   `json:"run_as_admin"`
+	IsAdmin        bool   `json:"is_admin"`
 	TrayReady      bool   `json:"tray_ready"`
 	CacheDir       string `json:"cache_dir"`
 	ConfigPath     string `json:"config_path"`
@@ -124,8 +127,8 @@ func (a *App) startup(ctx context.Context) {
 		a.cfg = cfg
 	}
 
-	// Self-heal stale HKCU Run autostart path if the install folder was moved or renamed
-	_ = winnative.SyncAutoStartIfEnabled(a.cfg.Desktop.StartMinimized)
+	// Self-heal stale autostart path (HKCU Run or elevated Task Scheduler) if the install folder was moved or renamed
+	_ = winnative.SyncAutoStartIfEnabled(a.cfg.Desktop.StartMinimized, a.cfg.Desktop.RunAsAdmin)
 
 	a.admin = adminclient.New(a.cfg.Server.AdminHost, a.cfg.Server.AdminPort, a.adminSecret)
 	a.sup = supervisor.New(
@@ -161,8 +164,14 @@ func (a *App) startup(ctx context.Context) {
 	// Start Windows System Tray
 	a.startTray()
 
-	// Auto-start Python MCP engine on desktop launch
+	// Auto-start Python MCP engine on desktop launch (delay briefly if replacing a non-admin instance so ports release cleanly)
 	go func() {
+		for _, arg := range os.Args[1:] {
+			if strings.EqualFold(strings.TrimSpace(arg), "--elevated-relaunch") {
+				time.Sleep(750 * time.Millisecond)
+				break
+			}
+		}
 		_ = a.sup.Start()
 	}()
 
@@ -292,23 +301,26 @@ func (a *App) GetDesktopSettings() DesktopSettings {
 		CloseAction:    closeAction,
 		StartMinimized: cfg.Desktop.StartMinimized,
 		AutoStart:      winnative.IsAutoStartEnabled(),
+		RunAsAdmin:     cfg.Desktop.RunAsAdmin || winnative.IsElevatedAutoStartEnabled(),
+		IsAdmin:        winnative.IsRunningAsAdmin(),
 		TrayReady:      a.tray.ready.Load(),
 		CacheDir:       a.CacheDir(),
 		ConfigPath:     a.configPath,
 	}
 }
 
-func (a *App) SaveDesktopSettings(closeAction string, startMinimized bool, autoStart bool) (DesktopSettings, error) {
+func (a *App) SaveDesktopSettings(closeAction string, startMinimized bool, autoStart bool, runAsAdmin bool) (DesktopSettings, error) {
 	if closeAction != "tray" && closeAction != "exit" {
 		return a.GetDesktopSettings(), fmt.Errorf("无效的窗口关闭行为: %s", closeAction)
 	}
-	if err := winnative.SetAutoStart(autoStart, startMinimized); err != nil {
+	if err := winnative.ConfigureAutoStart(autoStart, startMinimized, runAsAdmin); err != nil {
 		return a.GetDesktopSettings(), err
 	}
 
 	a.mu.Lock()
 	a.cfg.Desktop.CloseAction = closeAction
 	a.cfg.Desktop.StartMinimized = startMinimized
+	a.cfg.Desktop.RunAsAdmin = runAsAdmin
 	cfgCopy := a.cfg
 	a.mu.Unlock()
 
@@ -316,6 +328,30 @@ func (a *App) SaveDesktopSettings(closeAction string, startMinimized bool, autoS
 		return a.GetDesktopSettings(), err
 	}
 	return a.GetDesktopSettings(), nil
+}
+
+func (a *App) RelaunchAsAdmin() error {
+	if winnative.IsRunningAsAdmin() {
+		return nil
+	}
+	if err := winnative.RelaunchAsAdmin("--elevated-relaunch"); err != nil {
+		return err
+	}
+	// Release ports and exit current non-admin instance asynchronously so the frontend call returns cleanly
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		if a.tunnel != nil {
+			_ = a.tunnel.Stop()
+		}
+		if a.sup != nil {
+			_ = a.sup.Stop()
+		}
+		a.tray.quitting.Store(true)
+		if a.ctx != nil {
+			wailsRuntime.Quit(a.ctx)
+		}
+	}()
+	return nil
 }
 
 func (a *App) OpenCacheFolder() {

@@ -67,12 +67,14 @@ export interface GuiModuleConfig {
 export interface AppAliasConfig {
   executable: string
   allow_args: boolean
+  allow_elevate?: boolean
   description: string
 }
 
 export interface SystemModuleConfig {
   enabled: boolean
   expose_process_cmdline: boolean
+  allow_elevated_launch?: boolean
   disabled_tools: string[]
   allowed_apps: Record<string, AppAliasConfig>
 }
@@ -209,6 +211,7 @@ export interface HealthSnapshot {
   managed_process_count: number
   oauth_enabled?: boolean
   turbo_mode?: boolean
+  is_admin?: boolean
   config_path: string
 }
 
@@ -238,6 +241,8 @@ export interface DesktopSettings {
   close_action: 'tray' | 'exit' | string
   start_minimized: boolean
   auto_start: boolean
+  run_as_admin: boolean
+  is_admin: boolean
   tray_ready: boolean
   cache_dir: string
   config_path: string

@@ -28,6 +28,7 @@ def _make_system_server(
     *,
     turbo: bool = False,
     expose_cmdline: bool = False,
+    allow_elevated_launch: bool = False,
     allowed_apps: dict[str, AppAliasConfig] | None = None,
 ):
     ws = tmp_path / "sandbox"
@@ -43,6 +44,7 @@ def _make_system_server(
             system=SystemModuleConfig(
                 enabled=True,
                 expose_process_cmdline=expose_cmdline,
+                allow_elevated_launch=allow_elevated_launch,
                 allowed_apps=allowed_apps or {},
             ),
         ),
@@ -63,6 +65,7 @@ async def test_sys_get_status_returns_sanitized_telemetry(tmp_path: Path) -> Non
     assert data["memory_total_gb"] > 0
     assert "workspace" in data["workspace_disks"]
     assert data["managed_process_count"] == 0
+    assert isinstance(data["is_admin"], bool)
 
 
 @pytest.mark.asyncio
@@ -210,7 +213,7 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
     assert runtime.get_managed_process(43210) is not None
     assert launched_cmds == [[str(dummy_exe), "--hello"]]
 
-    # 4b. WinError 740 surfaces clear UAC hint; elevate=True invokes ShellExecuteW("runas")
+    # 4b. WinError 740 surfaces clear UAC hint; elevate=True requires allow_elevated_launch
     def _fake_popen_740(cmd: list[str], **kwargs):
         err = OSError("elevation required")
         err.winerror = 740  # type: ignore[attr-defined]
@@ -222,7 +225,23 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
     assert "WinError 740" in str(exc_740.value.__cause__)
     assert "elevate=True" in str(exc_740.value.__cause__)
 
+    # Blocked when allow_elevated_launch=False and per-app allow_elevate=False
+    with pytest.raises(Exception) as exc_elev_denied:
+        await mcp.call_tool("sys_launch_app", {"app_alias": "demo_args", "elevate": True})
+    assert "ELEVATION_NOT_ALLOWED" in str(exc_elev_denied.value.__cause__)
+
+    # Allowed when allow_elevated_launch=True
+    rt_elev, mcp_elev = _make_system_server(
+        tmp_path,
+        turbo=False,
+        allow_elevated_launch=True,
+        allowed_apps={
+            "demo_args": AppAliasConfig(executable=str(dummy_exe), allow_args=True),
+        },
+    )
     if os.name == "nt":
+        # Non-admin engine falls back to ShellExecuteW("runas")
+        monkeypatch.setattr(sys_mod, "is_process_elevated", lambda: False)
         uac_calls: list[tuple] = []
         fake_shell32 = SimpleNamespace(
             ShellExecuteW=lambda hwnd, verb, exe, params, wd, show: (
@@ -230,7 +249,7 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
             )
         )
         monkeypatch.setattr(sys_mod.ctypes, "windll", SimpleNamespace(shell32=fake_shell32))
-        res_uac = await mcp.call_tool(
+        res_uac = await mcp_elev.call_tool(
             "sys_launch_app",
             {"app_alias": "demo_args", "args": ["--admin"], "elevate": True},
         )
@@ -238,6 +257,50 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
         assert uac_data["elevated"] is True
         assert uac_data["uac_prompted"] is True
         assert uac_calls == [("runas", str(dummy_exe), "--admin")]
+
+        # Already-admin engine launches silently via Popen without UAC prompt and tracks real PID
+        monkeypatch.setattr(sys_mod, "is_process_elevated", lambda: True)
+        silent_cmds: list[list[str]] = []
+
+        def _fake_popen_admin(cmd: list[str], shell: bool = False, **kwargs):
+            assert shell is False
+            silent_cmds.append(cmd)
+            return SimpleNamespace(pid=54321)
+
+        monkeypatch.setattr(sys_mod.subprocess, "Popen", _fake_popen_admin)
+        res_silent = await mcp_elev.call_tool(
+            "sys_launch_app",
+            {"app_alias": "demo_args", "args": ["--silent-admin"], "elevate": True},
+        )
+        silent_data = json.loads(res_silent.content[0].text)
+        assert silent_data == {
+            "app_alias": "demo_args",
+            "pid": 54321,
+            "launched": True,
+            "elevated": True,
+            "uac_prompted": False,
+        }
+        assert rt_elev.get_managed_process(54321) is not None
+        assert silent_cmds == [[str(dummy_exe), "--silent-admin"]]
+
+        # Per-app allow_elevate=True also works when global allow_elevated_launch=False
+        _, mcp_per_app = _make_system_server(
+            tmp_path,
+            turbo=False,
+            allow_elevated_launch=False,
+            allowed_apps={
+                "admin_only_app": AppAliasConfig(
+                    executable=str(dummy_exe), allow_args=False, allow_elevate=True
+                ),
+            },
+        )
+        res_per_app = await mcp_per_app.call_tool(
+            "sys_launch_app", {"app_alias": "admin_only_app", "elevate": True}
+        )
+        per_app_data = json.loads(res_per_app.content[0].text)
+        assert per_app_data["elevated"] is True
+        assert per_app_data["uac_prompted"] is False
+        assert per_app_data["pid"] == 54321
 
     # 5. Closing system PID or self PID blocked
     with pytest.raises(Exception) as exc_sys:

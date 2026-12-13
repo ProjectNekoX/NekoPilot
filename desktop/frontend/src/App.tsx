@@ -61,6 +61,7 @@ export default function App() {
     return window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1'
   })
   const [isMaximized, setIsMaximized] = useState(false)
+  const [desktopIsAdmin, setDesktopIsAdmin] = useState(false)
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [configPath, setConfigPath] = useState('')
   const [engineState, setEngineState] = useState<EngineState>({
@@ -145,18 +146,20 @@ export default function App() {
   const refreshAll = async () => {
     if (!backend.isAvailable()) return
     try {
-      const [cfg, cfgPath, st, logs, tSt] = await Promise.all([
+      const [cfg, cfgPath, st, logs, tSt, dSet] = await Promise.all([
         backend.getConfig(),
         backend.getConfigPath(),
         backend.getEngineState(),
         backend.getEngineLogs(),
         backend.getTunnelStatus(),
+        backend.getDesktopSettings(),
       ])
       setConfig(cfg)
       setConfigPath(cfgPath)
       setEngineState(st)
       setEngineLogs(logs)
       setTunnelStatus(tSt)
+      setDesktopIsAdmin(Boolean(dSet?.is_admin))
 
       await syncRuntimeData()
     } catch (e) {
@@ -282,6 +285,7 @@ export default function App() {
 
   const isLocked = Boolean(health?.locked_down)
   const isTurbo = Boolean(health?.turbo_mode ?? config?.server?.turbo_mode)
+  const isAdmin = Boolean(desktopIsAdmin || health?.is_admin)
 
   const handlePanicToggle = async () => {
     try {
@@ -383,6 +387,20 @@ export default function App() {
         <div className="neko-topbar">
           <div className="flex items-center gap-2.5">
             <span className="neko-topbar-crumb">{TAB_LABELS[tab]}</span>
+            {isAdmin && !isLocked && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                style={{
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  border: '1px solid var(--line-strong)',
+                }}
+                title="当前以 Windows 管理员权限运行：可免 UAC 静默启动需提权应用并操作高权限窗口"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                管理员模式
+              </span>
+            )}
             {isTurbo && !isLocked && (
               <span
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold"

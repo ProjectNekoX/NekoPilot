@@ -95,8 +95,11 @@ func GetAutoStartCommand() (string, bool) {
 	return cmd, true
 }
 
-// IsAutoStartEnabled returns true only if the registry Run entry exists and points to the current executable.
+// IsAutoStartEnabled returns true if either the HKCU Run entry or the elevated Task Scheduler entry points to the current executable.
 func IsAutoStartEnabled() bool {
+	if IsElevatedAutoStartEnabled() {
+		return true
+	}
 	cmd, ok := GetAutoStartCommand()
 	if !ok {
 		return false
@@ -109,15 +112,59 @@ func IsAutoStartEnabled() bool {
 	return sameWindowsPath(regExe, currExe)
 }
 
-// SyncAutoStartIfEnabled heals stale Run entries (e.g. after moving or renaming the install folder).
-func SyncAutoStartIfEnabled(startMinimized bool) error {
-	cmd, ok := GetAutoStartCommand()
-	if !ok {
+// ConfigureAutoStart reconciles normal HKCU Run and elevated Task Scheduler entries so they never duplicate.
+func ConfigureAutoStart(enabled bool, startMinimized bool, runAsAdmin bool) error {
+	if !enabled {
+		regErr := SetAutoStart(false, startMinimized)
+		taskErr := SetElevatedAutoStart(false, startMinimized)
+		if taskErr != nil {
+			return taskErr
+		}
+		return regErr
+	}
+	if runAsAdmin {
+		if err := SetElevatedAutoStart(true, startMinimized); err != nil {
+			return err
+		}
+		// Remove normal HKCU Run entry so Windows does not launch a second non-admin instance on logon
+		_ = SetAutoStart(false, startMinimized)
 		return nil
 	}
+	if err := SetAutoStart(true, startMinimized); err != nil {
+		return err
+	}
+	// Best-effort cleanup of elevated task when switching back to standard user autostart
+	if _, _, exists := QueryElevatedAutoStartTask(); exists {
+		if err := SetElevatedAutoStart(false, startMinimized); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SyncAutoStartIfEnabled heals stale Run or elevated task entries (e.g. after moving or renaming the install folder).
+func SyncAutoStartIfEnabled(startMinimized bool, runAsAdmin bool) error {
 	currExe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if runAsAdmin {
+		taskExe, taskArgs, exists := QueryElevatedAutoStartTask()
+		if exists && IsRunningAsAdmin() {
+			wantArgs := ""
+			if startMinimized {
+				wantArgs = "--minimized"
+			}
+			if !sameWindowsPath(taskExe, currExe) || !strings.EqualFold(taskArgs, wantArgs) {
+				return SetElevatedAutoStart(true, startMinimized)
+			}
+		}
+		return nil
+	}
+
+	cmd, ok := GetAutoStartCommand()
+	if !ok {
+		return nil
 	}
 	expected := expectedAutoStartCommand(currExe, startMinimized)
 	if strings.EqualFold(strings.TrimSpace(cmd), expected) {

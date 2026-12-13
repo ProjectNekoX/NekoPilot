@@ -236,10 +236,11 @@ cd desktop
 ### 已知限制与实用建议
 - **Web 网页端 Agent 无法查看截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下，建议让 Agent 优先调用 `gui_ocr_window`（返回纯文本与窗口相对点击坐标）或 `gui_inspect_ui_tree`，亦可使用 `gui_screenshot(..., include_ocr=True)` 读取文字坐标。
 - **临时终端启动的应用随命令退出而关闭**：`term_exec` 与 `term_run_shell` 为防止僵尸进程均绑定了 Windows Job Object，命令结束时会自动回收其子进程树。如需启动常驻 GUI 或后台程序，请直接调用 **`sys_launch_app`**（独立进程组且自动纳入受管 PID 列表）。
-- **需要 UAC 管理员确认的应用**：
-  - 普通权限下直接启动需管理员权限的应用会触发 `WinError 740`，可在调用 `sys_launch_app(..., elevate=True)` 时拉起本机 Windows UAC 弹窗，由用户在桌面手动确认放行。
-  - 受 Windows 安全桌面与 UIPI（用户界面特权隔离）机制限制，非管理员运行的引擎无法点击 UAC 弹窗，也无法向高权限窗口注入鼠标/键盘事件。
-- **开机自启路径自动校准**：移动或重命名安装目录后，再次启动 `NekoPilot.exe` 会自动修正 `HKCU\...\Run\NekoPilot` 指向当前可执行文件，避免开机自启因旧路径失效。
+- **需要 UAC 管理员确认的应用（双层权限开关）**：
+  - **沙箱策略开关**：默认拦截远程 `elevate=True` 调用（`ELEVATION_NOT_ALLOWED`）。可在「沙箱策略 → System」按需开启全局 `allow_elevated_launch` 或针对单个白名单应用开启 `allow_elevate`。
+  - **免 UAC 静默启动（管理员模式）**：在「设置 → 启动与托盘窗口行为」中点击「立即以管理员重启」或开启「管理员权限开机自启（基于 Windows 任务计划程序 `HighestAvailable`，仅注册时弹 1 次 UAC）」。以管理员运行时，`sys_launch_app(..., elevate=True)` 会免弹窗直接启动目标程序、追踪真实 PID，并解除 Windows UIPI 隔离以便正常操控高权限窗口。
+  - **普通权限回退**：当 NekoPilot 以普通用户权限运行且开启提权开关时，`elevate=True` 会触发本机 Windows UAC 弹窗由用户手动放行（此时受安全桌面与 UIPI 限制，无法自动点击 UAC 框或向提权窗口注入键鼠事件）。
+- **开机自启路径自动校准**：移动或重命名安装目录后，再次启动 `NekoPilot.exe` 会自动修正 `HKCU\...\Run\NekoPilot`（或管理员模式下的计划任务）指向当前可执行文件，避免开机自启因旧路径失效。
 
 ---
 

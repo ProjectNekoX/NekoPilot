@@ -112,14 +112,16 @@ type GuiModuleConfig struct {
 }
 
 type AppAliasConfig struct {
-	Executable  string `yaml:"executable" json:"executable"`
-	AllowArgs   bool   `yaml:"allow_args" json:"allow_args"`
-	Description string `yaml:"description" json:"description"`
+	Executable   string `yaml:"executable" json:"executable"`
+	AllowArgs    bool   `yaml:"allow_args" json:"allow_args"`
+	AllowElevate bool   `yaml:"allow_elevate,omitempty" json:"allow_elevate,omitempty"`
+	Description  string `yaml:"description" json:"description"`
 }
 
 type SystemModuleConfig struct {
 	Enabled              bool                      `yaml:"enabled" json:"enabled"`
 	ExposeProcessCmdline bool                      `yaml:"expose_process_cmdline" json:"expose_process_cmdline"`
+	AllowElevatedLaunch  bool                      `yaml:"allow_elevated_launch" json:"allow_elevated_launch"`
 	DisabledTools        []string                  `yaml:"disabled_tools" json:"disabled_tools"`
 	AllowedApps          map[string]AppAliasConfig `yaml:"allowed_apps" json:"allowed_apps"`
 }
@@ -152,6 +154,7 @@ type TunnelConfig struct {
 type DesktopConfig struct {
 	CloseAction    string `yaml:"close_action" json:"close_action"`
 	StartMinimized bool   `yaml:"start_minimized" json:"start_minimized"`
+	RunAsAdmin     bool   `yaml:"run_as_admin,omitempty" json:"run_as_admin,omitempty"`
 }
 
 type AppConfig struct {
