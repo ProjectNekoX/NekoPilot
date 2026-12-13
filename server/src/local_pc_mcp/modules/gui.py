@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -731,13 +732,268 @@ def _resolve_child_window_at(hwnd: int, abs_x: int, abs_y: int) -> tuple[int, in
     return cur, int(pt.x), int(pt.y)
 
 
+_GWL_STYLE = -16
+_ES_READONLY = 0x0800
+_EXTENDED_VKS = frozenset({0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E})
+
+_NATIVE_EDIT_CLASSES = frozenset(
+    {
+        "edit",
+        "richedit",
+        "richedit20w",
+        "richedit20a",
+        "richedit50w",
+        "richeditd2dpt",
+        "scintilla",
+        "txguifoundation",
+    }
+)
+_FRAMEWORK_INPUT_CLASSES = frozenset(
+    {
+        "chrome_renderwidgethosthwnd",
+        "windows.ui.core.corewindow",
+        "internet explorer_server",
+        "directuihwnd",
+    }
+)
+
+_BG_TARGET_LOCK = threading.Lock()
+_LAST_BG_TARGET_BY_WINDOW: dict[int, int] = {}
+_LAST_POST_ERROR_TLS = threading.local()
+
+
+def _remember_bg_target(top_hwnd: int, child_hwnd: int) -> None:
+    if not top_hwnd or not child_hwnd or int(top_hwnd) == int(child_hwnd):
+        return
+    with _BG_TARGET_LOCK:
+        if len(_LAST_BG_TARGET_BY_WINDOW) >= 256:
+            _LAST_BG_TARGET_BY_WINDOW.clear()
+        _LAST_BG_TARGET_BY_WINDOW[int(top_hwnd)] = int(child_hwnd)
+
+
+def _get_remembered_bg_target(top_hwnd: int) -> int:
+    with _BG_TARGET_LOCK:
+        return int(_LAST_BG_TARGET_BY_WINDOW.get(int(top_hwnd), 0))
+
+
+def _get_user32_with_last_error() -> Any:
+    return ctypes.WinDLL("user32", use_last_error=True)
+
+
+def _get_hwnd_class_name(hwnd: int) -> str:
+    if os.name != "nt" or not hwnd:
+        return ""
+    try:
+        from ctypes import wintypes
+
+        buf = ctypes.create_unicode_buffer(256)
+        fn = ctypes.windll.user32.GetClassNameW
+        fn.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        fn.restype = ctypes.c_int
+        length = int(fn(int(hwnd), buf, 256))
+        return buf.value[:length] if length > 0 else ""
+    except Exception:
+        return ""
+
+
+def _is_valid_child_of(top_hwnd: int, candidate_hwnd: int) -> bool:
+    if os.name != "nt" or not top_hwnd or not candidate_hwnd:
+        return False
+    if int(candidate_hwnd) == int(top_hwnd):
+        return False
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        for name in ("IsWindow", "IsWindowVisible", "IsWindowEnabled"):
+            fn = getattr(user32, name)
+            fn.argtypes = [wintypes.HWND]
+            fn.restype = wintypes.BOOL
+            if not fn(int(candidate_hwnd)):
+                return False
+        is_child = user32.IsChild
+        is_child.argtypes = [wintypes.HWND, wintypes.HWND]
+        is_child.restype = wintypes.BOOL
+        return bool(is_child(int(top_hwnd), int(candidate_hwnd)))
+    except Exception:
+        return False
+
+
+def _get_gui_thread_focus_targets(top_hwnd: int) -> tuple[int, int]:
+    """Query GetGUIThreadInfo on the target window's thread and return (hwndFocus, hwndCaret)."""
+    if os.name != "nt" or not top_hwnd:
+        return 0, 0
+    try:
+        from ctypes import wintypes
+
+        class _GUITHREADINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND),
+                ("hwndCapture", wintypes.HWND),
+                ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND),
+                ("hwndCaret", wintypes.HWND),
+                ("rcCaret", wintypes.RECT),
+            ]
+
+        user32 = ctypes.windll.user32
+        get_tid = user32.GetWindowThreadProcessId
+        get_tid.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        get_tid.restype = wintypes.DWORD
+        tid = int(get_tid(int(top_hwnd), None))
+        if not tid:
+            return 0, 0
+
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        get_gui = user32.GetGUIThreadInfo
+        get_gui.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+        get_gui.restype = wintypes.BOOL
+        if not get_gui(tid, ctypes.byref(info)):
+            return 0, 0
+        return int(info.hwndFocus or 0), int(info.hwndCaret or 0)
+    except Exception:
+        return 0, 0
+
+
+def _find_editable_child_hwnd(top_hwnd: int) -> tuple[int, str]:
+    """Enumerate visible enabled child controls and pick the best standard editable input fallback."""
+    if os.name != "nt" or not top_hwnd:
+        return 0, ""
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        enum_children = user32.EnumChildWindows
+        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        enum_children.argtypes = [wintypes.HWND, enum_proc_type, wintypes.LPARAM]
+        enum_children.restype = wintypes.BOOL
+
+        is_visible = user32.IsWindowVisible
+        is_visible.argtypes = [wintypes.HWND]
+        is_visible.restype = wintypes.BOOL
+
+        is_enabled = user32.IsWindowEnabled
+        is_enabled.argtypes = [wintypes.HWND]
+        is_enabled.restype = wintypes.BOOL
+
+        get_style = user32.GetWindowLongW
+        get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_style.restype = wintypes.LONG
+
+        tier1: list[tuple[int, str]] = []
+        tier2: list[tuple[int, str]] = []
+
+        @enum_proc_type
+        def _callback(child_hwnd: int, _lparam: int) -> bool:
+            ch = int(child_hwnd or 0)
+            if not ch or not is_visible(ch) or not is_enabled(ch):
+                return True
+            cls = _get_hwnd_class_name(ch)
+            cls_lower = cls.lower()
+            if cls_lower in _NATIVE_EDIT_CLASSES or "richedit" in cls_lower:
+                style = int(get_style(ch, _GWL_STYLE))
+                if (style & _ES_READONLY) == 0:
+                    tier1.append((ch, cls))
+            elif cls_lower in _FRAMEWORK_INPUT_CLASSES:
+                tier2.append((ch, cls))
+            return True
+
+        enum_children(int(top_hwnd), _callback, 0)
+        if tier1:
+            return tier1[0]
+        if tier2:
+            return tier2[0]
+        return 0, ""
+    except Exception:
+        return 0, ""
+
+
+def _resolve_bg_keyboard_target(top_hwnd: int) -> tuple[int, str, str]:
+    """Resolve the best child control HWND to receive background keyboard messages.
+
+    Returns (target_hwnd, target_class, resolution_source).
+    """
+    hwnd_focus, hwnd_caret = _get_gui_thread_focus_targets(top_hwnd)
+    if hwnd_focus and _is_valid_child_of(top_hwnd, hwnd_focus):
+        return hwnd_focus, _get_hwnd_class_name(hwnd_focus), "gui_thread_focus"
+    if hwnd_caret and _is_valid_child_of(top_hwnd, hwnd_caret):
+        return hwnd_caret, _get_hwnd_class_name(hwnd_caret), "gui_thread_caret"
+
+    remembered = _get_remembered_bg_target(top_hwnd)
+    if remembered and _is_valid_child_of(top_hwnd, remembered):
+        return remembered, _get_hwnd_class_name(remembered), "last_clicked_child"
+
+    editable_hwnd, editable_cls = _find_editable_child_hwnd(top_hwnd)
+    if editable_hwnd:
+        return editable_hwnd, editable_cls, "editable_child_fallback"
+
+    return int(top_hwnd), _get_hwnd_class_name(top_hwnd), "top_window"
+
+
+def _build_key_lparam(vk: int, *, key_up: bool = False) -> int:
+    scan = 0
+    if os.name == "nt" and vk:
+        try:
+            from ctypes import wintypes
+
+            map_vk = ctypes.windll.user32.MapVirtualKeyW
+            map_vk.argtypes = [wintypes.UINT, wintypes.UINT]
+            map_vk.restype = wintypes.UINT
+            scan = int(map_vk(int(vk), 0)) & 0xFF
+        except Exception:
+            scan = 0
+    lparam = 1 | (scan << 16)
+    if vk in _EXTENDED_VKS:
+        lparam |= 1 << 24
+    if key_up:
+        lparam |= (1 << 30) | (1 << 31)
+    return lparam
+
+
 def _post_win_msg(hwnd: int, msg: int, wparam: int, lparam: int) -> bool:
     from ctypes import wintypes
 
-    post = ctypes.windll.user32.PostMessageW
+    user32 = _get_user32_with_last_error()
+    post = user32.PostMessageW
     post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     post.restype = wintypes.BOOL
-    return bool(post(int(hwnd), int(msg), int(wparam), int(lparam)))
+    ctypes.set_last_error(0)
+    ok = bool(post(int(hwnd), int(msg), int(wparam), int(lparam)))
+    _LAST_POST_ERROR_TLS.code = 0 if ok else int(ctypes.get_last_error())
+    return ok
+
+
+def _require_post_win_msg(
+    hwnd: int,
+    msg: int,
+    wparam: int,
+    lparam: int,
+    *,
+    action_desc: str,
+) -> None:
+    _LAST_POST_ERROR_TLS.code = 0
+    ok = _post_win_msg(hwnd, msg, wparam, lparam)
+    if ok:
+        return
+    err_code = int(getattr(_LAST_POST_ERROR_TLS, "code", 0))
+    if err_code == 5:
+        hint = "Win32 error 5 (ERROR_ACCESS_DENIED): blocked by Windows UIPI; run NekoPilot as Administrator or use background=False."
+    elif err_code == 1400:
+        hint = "Win32 error 1400 (ERROR_INVALID_WINDOW_HANDLE): target window/control handle is no longer valid."
+    elif err_code == 1816:
+        hint = "Win32 error 1816 (ERROR_NOT_ENOUGH_QUOTA): target window message queue is full."
+    elif err_code:
+        hint = f"Win32 PostMessageW failed with error code {err_code}."
+    else:
+        hint = "PostMessageW returned False (message was rejected or target handle is invalid)."
+    raise SandboxViolationError(
+        "GUI_BG_POST_FAILED",
+        f"Background {action_desc} failed on hwnd={hwnd} (msg=0x{msg:04X}): {hint}",
+    )
 
 
 def _bg_mouse_action(
@@ -751,44 +1007,56 @@ def _bg_mouse_action(
 ) -> dict[str, Any]:
     """Send silent background mouse messages to the target window without moving the host cursor or focusing."""
     target_hwnd, client_x, client_y = _resolve_child_window_at(win.hwnd, abs_x, abs_y)
+    target_class = _get_hwnd_class_name(target_hwnd)
     lparam = _make_lparam(client_x, client_y)
+    posted = 0
+
+    def _send(msg: int, wp: int, lp: int) -> None:
+        nonlocal posted
+        _require_post_win_msg(target_hwnd, msg, wp, lp, action_desc=f"mouse '{action}'")
+        posted += 1
 
     if action == "move":
-        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
+        _send(_WM_MOUSEMOVE, 0, lparam)
     elif action == "click":
-        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
-        _post_win_msg(target_hwnd, _WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
+        _send(_WM_MOUSEMOVE, 0, lparam)
+        _send(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
         time.sleep(0.02)
-        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+        _send(_WM_LBUTTONUP, 0, lparam)
+        _remember_bg_target(win.hwnd, target_hwnd)
     elif action == "double_click":
-        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
-        _post_win_msg(target_hwnd, _WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
+        _send(_WM_MOUSEMOVE, 0, lparam)
+        _send(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam)
         time.sleep(0.015)
-        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+        _send(_WM_LBUTTONUP, 0, lparam)
         time.sleep(0.02)
-        _post_win_msg(target_hwnd, _WM_LBUTTONDBLCLK, _MK_LBUTTON, lparam)
+        _send(_WM_LBUTTONDBLCLK, _MK_LBUTTON, lparam)
         time.sleep(0.015)
-        _post_win_msg(target_hwnd, _WM_LBUTTONUP, 0, lparam)
+        _send(_WM_LBUTTONUP, 0, lparam)
+        _remember_bg_target(win.hwnd, target_hwnd)
     elif action == "right_click":
-        _post_win_msg(target_hwnd, _WM_MOUSEMOVE, 0, lparam)
-        _post_win_msg(target_hwnd, _WM_RBUTTONDOWN, _MK_RBUTTON, lparam)
+        _send(_WM_MOUSEMOVE, 0, lparam)
+        _send(_WM_RBUTTONDOWN, _MK_RBUTTON, lparam)
         time.sleep(0.02)
-        _post_win_msg(target_hwnd, _WM_RBUTTONUP, 0, lparam)
+        _send(_WM_RBUTTONUP, 0, lparam)
+        _remember_bg_target(win.hwnd, target_hwnd)
     elif action == "scroll":
         # WM_MOUSEWHEEL expects screen coordinates in lParam and signed wheel delta in high word of wParam
         delta_units = int(scroll_delta) if abs(int(scroll_delta)) >= 120 else int(scroll_delta) * 120
         wparam = (delta_units & 0xFFFF) << 16
         screen_lparam = _make_lparam(abs_x, abs_y)
-        _post_win_msg(target_hwnd, _WM_MOUSEWHEEL, wparam, screen_lparam)
+        _send(_WM_MOUSEWHEEL, wparam, screen_lparam)
 
     return {
         "window_id": win.hwnd,
         "target_hwnd": target_hwnd,
+        "target_class": target_class,
         "action": action,
         "rel_x": rel_x,
         "rel_y": rel_y,
         "client_x": client_x,
         "client_y": client_y,
+        "messages_posted": posted,
         "background": True,
         "cursor_moved": False,
     }
@@ -800,33 +1068,49 @@ def _bg_keyboard_input(
     text: str = "",
     keys: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Send silent background keyboard messages (WM_CHAR / WM_KEYDOWN+WM_KEYUP) without stealing focus."""
+    """Send silent background keyboard messages to the resolved focused/editable child control."""
     if os.name != "nt":
         raise SandboxViolationError("UNSUPPORTED_OS", "Background GUI input requires Windows.")
-    target_hwnd = int(win.hwnd)
+    target_hwnd, target_class, resolution = _resolve_bg_keyboard_target(win.hwnd)
+    posted = 0
+
+    def _send(msg: int, wp: int, lp: int, desc: str) -> None:
+        nonlocal posted
+        _require_post_win_msg(target_hwnd, msg, wp, lp, action_desc=desc)
+        posted += 1
+
     if keys:
         vks = [_map_key_to_vk(k) for k in keys]
         for vk in vks:
-            _post_win_msg(target_hwnd, _WM_KEYDOWN, vk, 0)
+            _send(_WM_KEYDOWN, vk, _build_key_lparam(vk, key_up=False), "keyboard keydown")
         time.sleep(0.02)
         for vk in reversed(vks):
-            _post_win_msg(target_hwnd, _WM_KEYUP, vk, 0)
+            _send(_WM_KEYUP, vk, _build_key_lparam(vk, key_up=True), "keyboard keyup")
         return {
             "window_id": win.hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": target_class,
+            "target_resolution": resolution,
             "keys_sent": list(keys),
+            "messages_posted": posted,
             "background": True,
             "focus_changed": False,
         }
 
     for ch in text:
+        if ch == "\r":
+            continue
         if ch == "\n":
-            _post_win_msg(target_hwnd, _WM_KEYDOWN, 0x0D, 0)
-            _post_win_msg(target_hwnd, _WM_KEYUP, 0x0D, 0)
+            _send(_WM_CHAR, 0x0D, 1, "keyboard newline")
         else:
-            _post_win_msg(target_hwnd, _WM_CHAR, ord(ch), 0)
+            _send(_WM_CHAR, ord(ch), 1, "keyboard char")
     return {
         "window_id": win.hwnd,
+        "target_hwnd": target_hwnd,
+        "target_class": target_class,
+        "target_resolution": resolution,
         "chars_typed": len(text),
+        "messages_posted": posted,
         "background": True,
         "focus_changed": False,
     }
