@@ -886,19 +886,37 @@ def _restore_foreground_if_stolen(prev_fg: int, target_hwnd: int) -> bool:
         get_tid = ctypes.windll.kernel32.GetCurrentThreadId
         get_tid.restype = wintypes.DWORD
         cur_tid = int(get_tid())
-        fg_tid = int(win32process.GetWindowThreadProcessId(cur_fg)[0]) if cur_fg else 0
-        if fg_tid and fg_tid != cur_tid:
-            attach = ctypes.windll.user32.AttachThreadInput
-            attach.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
-            attach.restype = wintypes.BOOL
-            attached = bool(attach(cur_tid, fg_tid, True))
+        attach = ctypes.windll.user32.AttachThreadInput
+        attach.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        attach.restype = wintypes.BOOL
+
+        # Share the input queue with both the window that stole focus and the
+        # original foreground window. Attaching only to the current foreground
+        # thread can still leave SetForegroundWindow blocked for another app.
+        attached_tids: list[int] = []
+        for hwnd in (cur_fg, prev_fg):
             try:
-                win32gui.SetForegroundWindow(prev_fg)
+                thread_id = int(win32process.GetWindowThreadProcessId(hwnd)[0]) if hwnd else 0
+                if thread_id and thread_id != cur_tid and thread_id not in attached_tids:
+                    if bool(attach(cur_tid, thread_id, True)):
+                        attached_tids.append(thread_id)
             except Exception:
-                pass
-            finally:
-                if attached:
-                    attach(cur_tid, fg_tid, False)
+                continue
+
+        try:
+            win32gui.BringWindowToTop(prev_fg)
+            win32gui.SetForegroundWindow(prev_fg)
+            if _get_foreground_hwnd() != prev_fg:
+                win32gui.SetActiveWindow(prev_fg)
+                win32gui.SetFocus(prev_fg)
+        except Exception:
+            pass
+        finally:
+            for thread_id in reversed(attached_tids):
+                try:
+                    attach(cur_tid, thread_id, False)
+                except Exception:
+                    pass
     except Exception:
         pass
     return _get_foreground_hwnd() == prev_fg

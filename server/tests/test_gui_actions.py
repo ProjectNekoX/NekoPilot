@@ -775,12 +775,17 @@ $app.Run($win) | Out-Null
         assert res_btn["uia_control_type"] == "Button"
         assert res_btn["focus_changed"] is False
         assert res_btn["cursor_moved"] is False
+        if fg_before and win32gui.IsWindow(fg_before) and not win32gui.IsIconic(fg_before):
+            assert win32gui.GetForegroundWindow() == fg_before
 
         # 2. Background click on WPF CheckBox -> toggles via UIA TogglePattern without focusing
         cx, cy = coords["SilentOpt"]
         res_chk = gui_mod._bg_mouse_action(win, "click", win.left + cx, win.top + cy, cx, cy)
         assert res_chk["method"] == "uia_toggle"
         assert res_chk["uia_control_type"] == "CheckBox"
+        assert res_chk["focus_changed"] is False
+        if fg_before and win32gui.IsWindow(fg_before) and not win32gui.IsIconic(fg_before):
+            assert win32gui.GetForegroundWindow() == fg_before
 
         # 3. Background click on Box2 (locks UIA focus target without WM_LBUTTONDOWN) + text input via ValuePattern
         tx, ty = coords["Box2"]
@@ -792,6 +797,9 @@ $app.Run($win) | Out-Null
         assert res_txt["method"] == "uia_value_pattern"
         assert res_txt["target_resolution"] == "uia_last_clicked"
         assert res_txt["uia_automation_id"] == "Box2"
+        assert res_txt["focus_changed"] is False
+        if fg_before and win32gui.IsWindow(fg_before) and not win32gui.IsIconic(fg_before):
+            assert win32gui.GetForegroundWindow() == fg_before
 
         time.sleep(0.15)
         st = json.loads(state_file.read_text(encoding="utf-8-sig"))
@@ -799,10 +807,10 @@ $app.Run($win) | Out-Null
         assert st["checked"] is True
         assert st["box1"] == ""
         assert st["box2"] == "WPF-BG-OK"
-        # Target WPF window must not remain foreground (focus is either untouched or immediately restored)
+        # The WPF target must not remain foreground. A separate desktop app
+        # may legitimately receive focus asynchronously during this wait;
+        # exact previous-focus restoration is asserted synchronously per action above.
         assert win32gui.GetForegroundWindow() != hwnd
-        if fg_before and win32gui.IsWindow(fg_before) and not win32gui.IsIconic(fg_before):
-            assert win32gui.GetForegroundWindow() == fg_before
     finally:
         proc.terminate()
         try:
