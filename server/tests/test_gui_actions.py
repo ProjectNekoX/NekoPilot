@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image as PILImage
+
+_RUN_LIVE_GUI_TESTS = os.environ.get("NEKOPILOT_LIVE_GUI_TESTS", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
 
 from local_pc_mcp.config import (
     AppConfig,
@@ -397,7 +404,10 @@ def test_bg_keyboard_target_resolution_priority_and_post_failure(
     assert exc_ms.value.code == "GUI_BG_POST_FAILED"
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Real Win32 EDIT test requires Windows")
+@pytest.mark.skipif(
+    sys.platform != "win32" or not _RUN_LIVE_GUI_TESTS,
+    reason="Interactive Win32 EDIT window test is opt-in (set NEKOPILOT_LIVE_GUI_TESTS=1 to run)",
+)
 def test_bg_keyboard_input_real_win32_edit_controls() -> None:
     import threading
     import time
@@ -626,7 +636,10 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
     assert len(posted) == 2
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Real WPF UIA test requires Windows")
+@pytest.mark.skipif(
+    sys.platform != "win32" or not _RUN_LIVE_GUI_TESTS,
+    reason="Interactive WPF UIA window test is opt-in (set NEKOPILOT_LIVE_GUI_TESTS=1 to run)",
+)
 def test_bg_uia_real_wpf_window_button_checkbox_and_textbox(tmp_path: Path) -> None:
     import subprocess
     import time
