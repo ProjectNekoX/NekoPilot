@@ -132,7 +132,7 @@ export default function Tunnel({ config, tunnelStatus, onSaveConfig, onNotify }:
         <div>
           <h2 className="m-0 text-[13.5px] font-bold">外部隧道公网地址（适配 cpolar / ngrok / 自建反代）</h2>
           <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--muted)' }}>
-            使用 cpolar 等外部内网穿透时，在此填写公网 HTTPS 根地址（不要带 /mcp），OAuth 自动发现与授权回调将自动使用该域名并放行 Host 校验。
+            使用外部内网穿透或反向代理时，可在此填写公网 HTTPS 根地址（不要带 /mcp），OAuth 自动发现与授权回调将固定使用该域名并放行 Host 校验；留空时仅在收到外部请求时按 Host / 代理头动态识别（不会主动扫描本机隧道进程）。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -144,7 +144,7 @@ export default function Tunnel({ config, tunnelStatus, onSaveConfig, onNotify }:
                 server: { ...draft.server, public_base_url: e.target.value.trim() },
               })
             }
-            placeholder="例如 https://19f1bfd2.r10.cpolar.top（留空则自动探测）"
+            placeholder="例如 https://your-tunnel.example.com（留空则按请求头动态识别）"
             className="neko-input mono flex-1 min-w-[260px]"
           />
           <button disabled={busy} onClick={handleSave} className="neko-btn neko-btn-primary">

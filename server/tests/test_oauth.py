@@ -278,8 +278,8 @@ async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: P
             host="127.0.0.1",
             port=18865,
             admin_port=18866,
-            public_base_url="https://19f1bfd2.r10.cpolar.top",
-            allowed_hosts=["127.0.0.1:18865", "*.cpolar.top"],
+            public_base_url="https://demo.tunnel.example",
+            allowed_hosts=["127.0.0.1:18865", "*.tunnel.example"],
             audit_log_path=str(tmp_path / "audit.jsonl"),
         ),
         auth=AuthConfig(
@@ -303,7 +303,7 @@ async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: P
         transport=httpx.ASGITransport(app=data_app),
         base_url="http://127.0.0.1:18865",
     ) as client:
-        # Even when cpolar rewrites Host to 127.0.0.1:18865, all ChatGPT discovery URLs emit https public_base_url
+        # Even when a reverse proxy rewrites Host to 127.0.0.1:18865, all discovery URLs emit https public_base_url
         for path in (
             "/.well-known/oauth-authorization-server",
             "/mcp/.well-known/oauth-authorization-server",
@@ -314,16 +314,16 @@ async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: P
             r = await client.get(path, headers={"Host": "127.0.0.1:18865"})
             assert r.status_code == 200, f"{path} failed: {r.status_code}"
             body = r.json()
-            assert body["issuer"] == "https://19f1bfd2.r10.cpolar.top"
-            assert body["registration_endpoint"] == "https://19f1bfd2.r10.cpolar.top/oauth/register"
+            assert body["issuer"] == "https://demo.tunnel.example"
+            assert body["registration_endpoint"] == "https://demo.tunnel.example/oauth/register"
 
-        # Wildcard *.cpolar.top Host also allowed
+        # Wildcard *.tunnel.example Host also allowed
         r_wc = await client.get(
             "/.well-known/oauth-protected-resource",
-            headers={"Host": "other.r10.cpolar.top"},
+            headers={"Host": "other.tunnel.example"},
         )
         assert r_wc.status_code == 200
-        assert r_wc.json()["resource"] == "https://19f1bfd2.r10.cpolar.top/mcp"
+        assert r_wc.json()["resource"] == "https://demo.tunnel.example/mcp"
 
         # OAuth static branding asset allowlist works & rejects arbitrary filenames
         r_mark = await client.get("/oauth/assets/mark.png", headers={"Host": "127.0.0.1:18865"})

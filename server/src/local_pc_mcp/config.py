@@ -17,7 +17,7 @@ class ServerConfig(BaseModel):
     port: int = Field(default=8765, ge=1024, le=65535)
     admin_host: str = "127.0.0.1"
     admin_port: int = Field(default=8766, ge=1024, le=65535)
-    # Optional external HTTPS base URL for third-party tunnels (cpolar/ngrok/FRP), e.g. https://xxx.cpolar.top
+    # Optional external HTTPS base URL for third-party tunnels (cpolar/ngrok/FRP), e.g. https://your-tunnel.example.com
     public_base_url: str = ""
     # High-risk unrestricted mode: bypasses sandbox allowlists & enables arbitrary shell/path/GUI access
     turbo_mode: bool = False
