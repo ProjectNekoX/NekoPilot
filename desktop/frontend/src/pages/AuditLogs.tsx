@@ -29,6 +29,7 @@ import type {
 } from '../types'
 import { backend } from '../wailsBridge'
 import DiffViewer from '../components/DiffViewer'
+import NekoSelect from '../components/NekoSelect'
 
 interface Props {
   events: AuditEvent[]
@@ -765,52 +766,56 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 className="neko-input neko-input-with-icon w-full"
               />
             </div>
-            <div className="relative inline-flex items-center">
-              <Calendar
-                className="pointer-events-none absolute left-2.5 h-3.5 w-3.5"
-                style={{ color: isViewingToday ? 'var(--accent)' : 'var(--warn)' }}
-              />
-              <select
-                value={effectiveAuditDate}
-                onChange={(e) => setSelectedAuditDate(e.target.value)}
-                className="neko-select neko-select-with-icon"
-                title={
-                  selectedDateMeta
-                    ? `日志文件: ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
-                    : '按日期切换本地审计日志文件'
-                }
-              >
-                {auditDates.length === 0 ? (
-                  <option value={auditToday}>今天 ({auditToday})</option>
-                ) : (
-                  auditDates.map((d) => {
-                    const displayCount = d.is_today ? Math.max(d.count, events.length) : d.count
-                    const label = d.is_today
-                      ? `今天 ${d.date} (${displayCount})`
-                      : d.is_legacy
-                        ? `历史归档 ${d.filename} (${d.count})`
-                        : `${d.date} (${d.count})`
-                    return (
-                      <option key={d.date} value={d.date}>
-                        {label}
-                      </option>
-                    )
-                  })
-                )}
-              </select>
-            </div>
-            <select
+            <NekoSelect<string>
+              value={effectiveAuditDate}
+              onChange={(val) => setSelectedAuditDate(val)}
+              ariaLabel="按日期切换审计日志"
+              icon={
+                <Calendar
+                  className="h-3.5 w-3.5"
+                  style={{ color: isViewingToday ? 'var(--accent)' : 'var(--warn)' }}
+                />
+              }
+              title={
+                selectedDateMeta
+                  ? `日志文件: ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
+                  : '按日期切换本地审计日志文件'
+              }
+              style={{ minWidth: 184 }}
+              options={
+                auditDates.length === 0
+                  ? [{ value: auditToday, label: `今天 (${auditToday})` }]
+                  : auditDates.map((d) => {
+                      const displayCount = d.is_today
+                        ? Math.max(d.count, events.length)
+                        : d.count
+                      const label = d.is_today
+                        ? `${d.date} (${displayCount})`
+                        : d.is_legacy
+                          ? `${d.filename} (${d.count})`
+                          : `${d.date} (${d.count})`
+                      return {
+                        value: d.date,
+                        label,
+                        badge: d.is_today ? '今天' : d.is_legacy ? '历史归档' : undefined,
+                      }
+                    })
+              }
+            />
+            <NekoSelect<string>
               value={moduleFilter}
-              onChange={(e) => setModuleFilter(e.target.value)}
-              className="neko-select"
-            >
-              <option value="all">全部模块</option>
-              <option value="filesystem">filesystem</option>
-              <option value="terminal">terminal</option>
-              <option value="gui">gui</option>
-              <option value="system">system</option>
-              <option value="security">security</option>
-            </select>
+              onChange={(val) => setModuleFilter(val)}
+              ariaLabel="按模块筛选审计日志"
+              style={{ minWidth: 124 }}
+              options={[
+                { value: 'all', label: '全部模块' },
+                { value: 'filesystem', label: 'filesystem' },
+                { value: 'terminal', label: 'terminal' },
+                { value: 'gui', label: 'gui' },
+                { value: 'system', label: 'system' },
+                { value: 'security', label: 'security' },
+              ]}
+            />
             <div className="neko-modes">
               {['all', 'ALLOW', 'DENY'].map((d) => (
                 <button
@@ -1337,29 +1342,27 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
           <div className="neko-card flex flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
             <span className="font-semibold shrink-0">检查仓库:</span>
             {gitDirPresets.length > 0 && (
-              <select
+              <NekoSelect<string>
                 value={gitDirPresets.some((p) => p.path === gitDir) ? gitDir : '__custom__'}
-                onChange={(e) => {
-                  if (e.target.value !== '__custom__') {
-                    setGitDir(e.target.value)
+                onChange={(val) => {
+                  if (val !== '__custom__') {
+                    setGitDir(val)
                     setSelectedGitFile(null)
                     setSelectedCommitHash(null)
                     setGitFileDiff(null)
                     setCommitDiff(null)
-                    loadGitStatus(e.target.value)
+                    loadGitStatus(val)
                   }
                 }}
-                className="neko-select"
-              >
-                {gitDirPresets.map((p) => (
-                  <option key={p.path} value={p.path}>
-                    {p.label}
-                  </option>
-                ))}
-                {!gitDirPresets.some((p) => p.path === gitDir) && (
-                  <option value="__custom__">自定义目录</option>
-                )}
-              </select>
+                ariaLabel="选择检查的 Git 仓库"
+                style={{ minWidth: 168 }}
+                options={[
+                  ...gitDirPresets.map((p) => ({ value: p.path, label: p.label })),
+                  ...(!gitDirPresets.some((p) => p.path === gitDir)
+                    ? [{ value: '__custom__', label: '自定义目录' }]
+                    : []),
+                ]}
+              />
             )}
             <code
               className="mono flex-1 truncate rounded-lg px-2.5 py-1.5 text-[11px] select-text"

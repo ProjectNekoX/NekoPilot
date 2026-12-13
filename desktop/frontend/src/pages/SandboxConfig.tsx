@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import type { AppConfig, DiscoveredWindow } from '../types'
 import { backend } from '../wailsBridge'
+import NekoSelect from '../components/NekoSelect'
 
 interface Props {
   config: AppConfig
@@ -998,29 +999,30 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           </div>
           <div className="flex items-center gap-2.5">
             <span style={{ color: 'var(--muted)' }}>授权确认码自动刷新</span>
-            <select
+            <NekoSelect<number>
               value={draft.auth.oauth?.passcode_refresh_interval_sec ?? 60}
-              onChange={(e) =>
+              onChange={(val) =>
                 setDraft({
                   ...draft,
                   auth: {
                     ...draft.auth,
                     oauth: {
                       ...draft.auth.oauth,
-                      passcode_refresh_interval_sec: Number(e.target.value),
+                      passcode_refresh_interval_sec: val,
                     },
                   },
                 })
               }
-              className="neko-input py-1 px-2 text-xs"
-              style={{ width: 'auto' }}
-            >
-              <option value={30}>每 30 秒刷新（用后即焚）</option>
-              <option value={60}>每 60 秒刷新（推荐）</option>
-              <option value={120}>每 2 分钟刷新</option>
-              <option value={300}>每 5 分钟刷新</option>
-              <option value={0}>关闭自动刷新（静态码）</option>
-            </select>
+              ariaLabel="授权确认码自动刷新周期"
+              style={{ minWidth: 196 }}
+              options={[
+                { value: 30, label: '每 30 秒刷新', badge: '高频' },
+                { value: 60, label: '每 60 秒刷新', badge: '推荐' },
+                { value: 120, label: '每 2 分钟刷新' },
+                { value: 300, label: '每 5 分钟刷新' },
+                { value: 0, label: '关闭自动刷新', badge: '静态码' },
+              ]}
+            />
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">

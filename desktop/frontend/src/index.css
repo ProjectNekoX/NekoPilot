@@ -178,6 +178,215 @@ body,
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+/* ==================== CUSTOM NEKO SELECT ==================== */
+.neko-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  padding: 5px 10px;
+  min-height: 32px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.neko-select-trigger.is-sm {
+  min-height: 29px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+:root[data-theme="dark"] .neko-select-trigger {
+  background: rgba(16, 13, 38, 0.86);
+}
+
+.neko-select-trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.neko-select-trigger:focus-visible,
+.neko-select-trigger.is-open {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.neko-select-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.neko-select-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.neko-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.neko-select-caret {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s ease;
+}
+
+.neko-select-caret.is-open {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.neko-select-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.neko-select-badge.is-selected {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+@keyframes neko-select-pop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes neko-select-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.neko-select-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 13px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: var(--shadow-lg), inset 0 1px var(--glint);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.neko-select-menu.is-bottom {
+  transform-origin: top center;
+  animation: neko-select-pop-down 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.neko-select-menu.is-top {
+  transform-origin: bottom center;
+  animation: neko-select-pop-up 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] .neko-select-menu {
+  background: rgba(24, 20, 52, 0.95);
+  border-color: rgba(167, 139, 250, 0.38);
+}
+
+.neko-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.neko-select-option:hover:not(:disabled),
+.neko-select-option.is-highlighted:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.neko-select-option.is-selected {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(109, 92, 231, 0.24);
+}
+
+.neko-select-option.is-selected:hover:not(:disabled),
+.neko-select-option.is-selected.is-highlighted:not(:disabled) {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #ffffff;
+}
+
+.neko-select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.neko-select-option-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.neko-select-option.is-selected .neko-select-option-desc {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.neko-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #ffffff;
+}
+
 .neko-btn {
   display: inline-flex;
   align-items: center;

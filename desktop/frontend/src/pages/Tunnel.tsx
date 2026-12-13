@@ -25,6 +25,7 @@ import type {
   TunnelStatus,
 } from '../types'
 import { backend } from '../wailsBridge'
+import NekoSelect from '../components/NekoSelect'
 
 function isLikelyLocalIP(ip: string): boolean {
   const c = ip.trim().toLowerCase()
@@ -966,22 +967,34 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
               <label className="mb-1 block text-xs font-semibold" style={{ color: 'var(--muted)' }}>
                 隧道模式
               </label>
-              <select
+              <NekoSelect<string>
                 value={draft.tunnel.cloudflare.mode}
-                onChange={(e) =>
+                onChange={(val) =>
                   setDraft({
                     ...draft,
                     tunnel: {
                       ...draft.tunnel,
-                      cloudflare: { ...draft.tunnel.cloudflare, mode: e.target.value },
+                      cloudflare: { ...draft.tunnel.cloudflare, mode: val },
                     },
                   })
                 }
-                className="neko-select w-full"
-              >
-                <option value="quick">Quick Tunnel (免登录临时域名)</option>
-                <option value="named">Named Tunnel (固定自有域名)</option>
-              </select>
+                ariaLabel="Cloudflare 隧道模式"
+                className="w-full"
+                options={[
+                  {
+                    value: 'quick',
+                    label: 'Quick Tunnel',
+                    badge: '免登录',
+                    description: '自动分配临时 trycloudflare.com 公网域名',
+                  },
+                  {
+                    value: 'named',
+                    label: 'Named Tunnel',
+                    badge: '固定域名',
+                    description: '绑定自有域名与持久化 Cloudflare Tunnel',
+                  },
+                ]}
+              />
             </div>
             {draft.tunnel.cloudflare.mode === 'named' && (
               <>
