@@ -124,8 +124,10 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
       onNotify(
         'ok',
         updated.auto_start && updated.run_as_admin
-          ? '已保存并配置管理员静默开机自启计划任务'
-          : '桌面与系统设置已保存并立即生效',
+          ? '已保存，已配置管理员静默开机自启计划任务，后续启动将默认以管理员权限运行'
+          : updated.run_as_admin
+            ? '已保存，下次启动应用将默认以管理员权限运行'
+            : '桌面与系统设置已保存并立即生效',
       )
       window.setTimeout(onRefresh, 600)
     } catch (e) {
@@ -197,7 +199,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
         <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-semibold">管理员权限开机自启（免 UAC 弹窗）</span>
+              <span className="font-semibold">默认以管理员权限运行（管理员模式）</span>
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-bold"
                 style={{
@@ -209,7 +211,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
               </span>
             </div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开启并保存时仅弹 1 次 UAC 注册最高权限计划任务；以管理员运行时可免弹窗打开 BetterGI 等提权应用并解除 UIPI 窗口操控隔离
+              开启后下次启动应用将默认以管理员身份运行（配合开机自启可免 UAC 弹窗静默提权）；以管理员运行时可免弹窗打开需提权应用并解除 UIPI 窗口操控隔离
             </div>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
@@ -235,15 +237,9 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
               </span>
             )}
             <PillSwitch
-              label="管理员权限开机自启"
+              label="默认以管理员权限运行"
               checked={settings.run_as_admin}
-              onChange={(checked) =>
-                setSettings({
-                  ...settings,
-                  run_as_admin: checked,
-                  auto_start: checked ? true : settings.auto_start,
-                })
-              }
+              onChange={(checked) => setSettings({ ...settings, run_as_admin: checked })}
             />
           </div>
         </div>

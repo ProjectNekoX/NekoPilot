@@ -83,6 +83,14 @@ func NewApp() *App {
 	}
 }
 
+// ShouldAutoElevateOnLaunch reports whether NekoPilot should elevate itself before initializing the UI/engine.
+func (a *App) ShouldAutoElevateOnLaunch(args []string) bool {
+	a.mu.Lock()
+	runAsAdmin := a.cfg.Desktop.RunAsAdmin
+	a.mu.Unlock()
+	return winnative.ShouldAutoElevate(runAsAdmin, winnative.IsRunningAsAdmin(), args)
+}
+
 // CacheDir resolves the unified root cache directory (defaulting to <repoRoot>/.cache, never C:\Users).
 func (a *App) CacheDir() string {
 	raw := a.cfg.Server.CacheDir

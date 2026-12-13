@@ -56,6 +56,30 @@ func IsRunningAsAdmin() bool {
 	return r1 != 0
 }
 
+// ShouldAutoElevate reports whether the app should automatically relaunch as administrator on cold startup.
+func ShouldAutoElevate(runAsAdmin bool, isAdmin bool, args []string) bool {
+	if !runAsAdmin || isAdmin {
+		return false
+	}
+	for _, arg := range args {
+		t := strings.TrimSpace(arg)
+		if strings.EqualFold(t, "--auto-elevated") ||
+			strings.EqualFold(t, "--elevated-relaunch") ||
+			strings.EqualFold(t, "--no-auto-elevate") {
+			return false
+		}
+	}
+	return true
+}
+
+// BuildAutoElevateArgs prepends the loop-guard flag while preserving original startup arguments.
+func BuildAutoElevateArgs(args []string) []string {
+	out := make([]string, 0, len(args)+1)
+	out = append(out, "--auto-elevated")
+	out = append(out, args...)
+	return out
+}
+
 func joinWindowsArgs(args []string) string {
 	escaped := make([]string, 0, len(args))
 	for _, a := range args {

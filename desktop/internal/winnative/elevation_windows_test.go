@@ -38,3 +38,28 @@ func TestBuildAndParseElevatedTaskXML(t *testing.T) {
 		t.Fatalf("expected empty args when startMinimized=false, got %q", argsNoMin)
 	}
 }
+
+func TestShouldAutoElevateAndArgs(t *testing.T) {
+	if ShouldAutoElevate(false, false, nil) {
+		t.Fatalf("should not auto-elevate when runAsAdmin is false")
+	}
+	if ShouldAutoElevate(true, true, nil) {
+		t.Fatalf("should not auto-elevate when already running as admin")
+	}
+	if !ShouldAutoElevate(true, false, nil) {
+		t.Fatalf("should auto-elevate when runAsAdmin=true and not admin")
+	}
+	if !ShouldAutoElevate(true, false, []string{"--minimized"}) {
+		t.Fatalf("should auto-elevate when runAsAdmin=true with --minimized")
+	}
+	for _, guard := range []string{"--auto-elevated", "--AUTO-ELEVATED", "--elevated-relaunch", "--no-auto-elevate"} {
+		if ShouldAutoElevate(true, false, []string{guard}) {
+			t.Fatalf("should not auto-elevate when guard flag %q is present", guard)
+		}
+	}
+
+	gotArgs := BuildAutoElevateArgs([]string{"--minimized"})
+	if len(gotArgs) != 2 || gotArgs[0] != "--auto-elevated" || gotArgs[1] != "--minimized" {
+		t.Fatalf("unexpected auto-elevate args: %#v", gotArgs)
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+
+	"local-pc-mcp-desktop/internal/winnative"
 )
 
 //go:embed all:frontend/dist
@@ -27,6 +29,12 @@ func hasFlag(flag string) bool {
 
 func main() {
 	app := NewApp()
+	if app.ShouldAutoElevateOnLaunch(os.Args[1:]) {
+		elevArgs := winnative.BuildAutoElevateArgs(os.Args[1:])
+		if err := winnative.RelaunchAsAdmin(elevArgs...); err == nil {
+			return
+		}
+	}
 	webviewCacheDir := filepath.Join(app.CacheDir(), "webview2")
 	_ = os.MkdirAll(webviewCacheDir, 0o755)
 	startHidden := hasFlag("--minimized")
