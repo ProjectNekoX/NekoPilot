@@ -5,6 +5,7 @@ package winnative
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -28,20 +29,101 @@ const (
 	appRunValueName = "NekoPilot"
 )
 
-func IsAutoStartEnabled() bool {
+func expectedAutoStartCommand(exePath string, startMinimized bool) string {
+	cmd := fmt.Sprintf(`"%s"`, filepath.Clean(strings.TrimSpace(exePath)))
+	if startMinimized {
+		cmd += " --minimized"
+	}
+	return cmd
+}
+
+func parseAutoStartExePath(cmd string) string {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		rest := trimmed[1:]
+		if end := strings.IndexByte(rest, '"'); end >= 0 {
+			return filepath.Clean(strings.TrimSpace(rest[:end]))
+		}
+		return filepath.Clean(strings.TrimSpace(rest))
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return ""
+	}
+	return filepath.Clean(fields[0])
+}
+
+func sameWindowsPath(a, b string) bool {
+	ca := strings.TrimSpace(a)
+	cb := strings.TrimSpace(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	return strings.EqualFold(filepath.Clean(ca), filepath.Clean(cb))
+}
+
+// GetAutoStartCommand reads the raw HKCU Run command for NekoPilot if present.
+func GetAutoStartCommand() (string, bool) {
 	subKey, _ := syscall.UTF16PtrFromString(runSubKey)
 	valName, _ := syscall.UTF16PtrFromString(appRunValueName)
 	var hKey uintptr
 	r1, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
 	if r1 != 0 {
-		return false
+		return "", false
 	}
 	defer procRegCloseKey.Call(hKey)
 
 	var valType uint32
 	var dataLen uint32
 	r2, _, _ := procRegQueryValueEx.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&valType)), 0, uintptr(unsafe.Pointer(&dataLen)))
-	return r2 == 0 && dataLen > 2
+	if r2 != 0 || dataLen < 2 {
+		return "", false
+	}
+
+	buf := make([]uint16, dataLen/2+1)
+	r3, _, _ := procRegQueryValueEx.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&valType)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&dataLen)))
+	if r3 != 0 {
+		return "", false
+	}
+	cmd := strings.TrimSpace(syscall.UTF16ToString(buf))
+	if cmd == "" {
+		return "", false
+	}
+	return cmd, true
+}
+
+// IsAutoStartEnabled returns true only if the registry Run entry exists and points to the current executable.
+func IsAutoStartEnabled() bool {
+	cmd, ok := GetAutoStartCommand()
+	if !ok {
+		return false
+	}
+	regExe := parseAutoStartExePath(cmd)
+	currExe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return sameWindowsPath(regExe, currExe)
+}
+
+// SyncAutoStartIfEnabled heals stale Run entries (e.g. after moving or renaming the install folder).
+func SyncAutoStartIfEnabled(startMinimized bool) error {
+	cmd, ok := GetAutoStartCommand()
+	if !ok {
+		return nil
+	}
+	currExe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	expected := expectedAutoStartCommand(currExe, startMinimized)
+	if strings.EqualFold(strings.TrimSpace(cmd), expected) {
+		return nil
+	}
+	return SetAutoStart(true, startMinimized)
 }
 
 func SetAutoStart(enabled bool, startMinimized bool) error {
@@ -67,10 +149,7 @@ func SetAutoStart(enabled bool, startMinimized bool) error {
 	if err != nil {
 		return err
 	}
-	cmd := fmt.Sprintf(`"%s"`, strings.TrimSpace(exePath))
-	if startMinimized {
-		cmd += " --minimized"
-	}
+	cmd := expectedAutoStartCommand(exePath, startMinimized)
 	utf16Cmd, err := syscall.UTF16FromString(cmd)
 	if err != nil {
 		return err

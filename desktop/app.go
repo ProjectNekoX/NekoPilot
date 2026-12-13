@@ -124,6 +124,9 @@ func (a *App) startup(ctx context.Context) {
 		a.cfg = cfg
 	}
 
+	// Self-heal stale HKCU Run autostart path if the install folder was moved or renamed
+	_ = winnative.SyncAutoStartIfEnabled(a.cfg.Desktop.StartMinimized)
+
 	a.admin = adminclient.New(a.cfg.Server.AdminHost, a.cfg.Server.AdminPort, a.adminSecret)
 	a.sup = supervisor.New(
 		a.repoRoot,
@@ -247,10 +250,19 @@ func (a *App) WindowMinimize() {
 	}
 }
 
-func (a *App) WindowToggleMaximize() {
-	if a.ctx != nil {
-		wailsRuntime.WindowToggleMaximise(a.ctx)
+func (a *App) WindowToggleMaximize() bool {
+	if a.ctx == nil {
+		return false
 	}
+	wailsRuntime.WindowToggleMaximise(a.ctx)
+	return wailsRuntime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) WindowIsMaximised() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return wailsRuntime.WindowIsMaximised(a.ctx)
 }
 
 func (a *App) WindowClose() {

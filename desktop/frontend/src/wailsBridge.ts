@@ -14,7 +14,8 @@ import type {
 
 interface WailsAppBinding {
   WindowMinimize(): Promise<void>
-  WindowToggleMaximize(): Promise<void>
+  WindowToggleMaximize(): Promise<boolean>
+  WindowIsMaximised(): Promise<boolean>
   WindowClose(): Promise<void>
   GetDesktopSettings(): Promise<DesktopSettings>
   SaveDesktopSettings(
@@ -83,6 +84,7 @@ export const backend = {
   isAvailable: () => Boolean(window.go?.main?.App),
   windowMinimize: () => getApp().WindowMinimize(),
   windowToggleMaximize: () => getApp().WindowToggleMaximize(),
+  windowIsMaximised: () => getApp().WindowIsMaximised(),
   windowClose: () => getApp().WindowClose(),
   getDesktopSettings: () => getApp().GetDesktopSettings(),
   saveDesktopSettings: (

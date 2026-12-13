@@ -202,6 +202,7 @@ class CmdGuard:
         timeout_sec: int,
         max_bytes: int,
         on_chunk: Callable[[str, str], None] | None = None,
+        allow_breakaway: bool = False,
     ) -> CommandResult:
         started = time.perf_counter()
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -219,7 +220,7 @@ class CmdGuard:
             creationflags=creation_flags,
         )
         if os.name == "nt":
-            hjob = _attach_windows_job_object(proc)
+            hjob = _attach_windows_job_object(proc, allow_breakaway=allow_breakaway)
 
         self._runtime.register_subprocess(proc, hjob)
 
@@ -350,6 +351,7 @@ class CmdGuard:
             timeout_sec=effective_timeout,
             max_bytes=max_bytes,
             on_chunk=on_chunk,
+            allow_breakaway=True,
         )
 
     def execute(
@@ -385,7 +387,7 @@ class CmdGuard:
         )
 
 
-def _attach_windows_job_object(proc: subprocess.Popen[Any]) -> Any:
+def _attach_windows_job_object(proc: subprocess.Popen[Any], *, allow_breakaway: bool = False) -> Any:
     try:
         import win32api  # type: ignore
         import win32con  # type: ignore
@@ -395,9 +397,10 @@ def _attach_windows_job_object(proc: subprocess.Popen[Any]) -> Any:
         info = win32job.QueryInformationJobObject(
             hjob, win32job.JobObjectExtendedLimitInformation
         )
-        info["BasicLimitInformation"]["LimitFlags"] |= (
-            win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        )
+        flags = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if allow_breakaway:
+            flags |= win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        info["BasicLimitInformation"]["LimitFlags"] |= flags
         win32job.SetInformationJobObject(
             hjob, win32job.JobObjectExtendedLimitInformation, info
         )

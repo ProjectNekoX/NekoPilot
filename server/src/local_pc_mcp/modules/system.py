@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import subprocess
@@ -176,7 +177,11 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
         @mcp.tool(
             name="sys_launch_app",
-            description="Launch an allowlisted desktop application by its configured alias and track its PID.",
+            description=(
+                "Launch a persistent desktop application (independent of temporary shell sessions) "
+                "by configured alias (or executable path in Turbo Mode) and track its PID. "
+                "Set elevate=true on Windows to trigger a local UAC elevation prompt for admin-required apps."
+            ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False
             ),
@@ -185,6 +190,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         def sys_launch_app(
             app_alias: str,
             args: list[str] | None = None,
+            elevate: bool = False,
         ) -> dict[str, Any]:
             clean_args: list[str] = []
             if app_alias in cfg.allowed_apps:
@@ -211,7 +217,40 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     f"Application alias '{app_alias}' is not in system.allowed_apps.",
                 )
 
-            proc = subprocess.Popen([exe_str, *clean_args], shell=False)
+            if elevate:
+                if os.name != "nt":
+                    raise NotImplementedError("UAC elevation (elevate=True) is only supported on Windows.")
+                params = subprocess.list2cmdline(clean_args) if clean_args else None
+                rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_str, params, None, 1))
+                if rc <= 32:
+                    raise PermissionError(
+                        f"UAC elevation failed or was cancelled on the local desktop (ShellExecuteW code={rc})."
+                    )
+                return {
+                    "app_alias": app_alias,
+                    "pid": 0,
+                    "launched": True,
+                    "elevated": True,
+                    "uac_prompted": True,
+                    "note": (
+                        "Triggered local Windows UAC 'runas' prompt. Note: elevated windows cannot "
+                        "receive GUI input from a non-admin NekoPilot engine due to Windows UIPI."
+                    ),
+                }
+
+            popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            try:
+                proc = subprocess.Popen([exe_str, *clean_args], **popen_kwargs)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 740:
+                    raise PermissionError(
+                        f"'{exe_str}' requires administrator elevation (WinError 740). "
+                        "Retry sys_launch_app with elevate=True to trigger a local Windows UAC confirmation prompt."
+                    ) from exc
+                raise
+
             mp = runtime.track_managed_process(proc.pid, app_alias, exe_str)
             return {
                 "app_alias": app_alias,

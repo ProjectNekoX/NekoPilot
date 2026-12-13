@@ -568,7 +568,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="gui_screenshot",
             description=(
                 "Capture a screenshot of a window by window_id (pass window_id=0 for fullscreen capture when enabled / in Turbo Mode). "
-                "Set include_ocr=true to also attach local OCR text lines with window-relative click coordinates in the text metadata."
+                "Set include_ocr=true to also attach local OCR text lines with window-relative click coordinates in the text metadata. "
+                "Note: some web MCP hosts filter binary image blocks; in those environments prefer gui_ocr_window or gui_inspect_ui_tree."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False

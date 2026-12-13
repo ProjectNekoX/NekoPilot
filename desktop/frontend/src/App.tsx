@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Activity,
+  BookOpen,
   CheckCircle2,
   Globe,
   House,
@@ -35,6 +36,9 @@ import AuditLogs from './pages/AuditLogs'
 import EngineLogs from './pages/EngineLogs'
 import Tunnel from './pages/Tunnel'
 import Settings from './pages/Settings'
+import UsageGuideModal from './components/UsageGuideModal'
+
+const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
 type TabKey = 'dashboard' | 'sandbox' | 'audit' | 'logs' | 'tunnel' | 'settings'
 
@@ -53,6 +57,10 @@ export default function App() {
     const saved = window.localStorage.getItem('nekopilot_theme')
     return saved === 'dark' ? 'dark' : 'light'
   })
+  const [showGuide, setShowGuide] = useState<boolean>(() => {
+    return window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1'
+  })
+  const [isMaximized, setIsMaximized] = useState(false)
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [configPath, setConfigPath] = useState('')
   const [engineState, setEngineState] = useState<EngineState>({
@@ -88,6 +96,19 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme)
     window.localStorage.setItem('nekopilot_theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    if (!backend.isAvailable()) return
+    const syncMaximized = () => {
+      backend
+        .windowIsMaximised()
+        .then((v) => setIsMaximized(Boolean(v)))
+        .catch(() => {})
+    }
+    syncMaximized()
+    window.addEventListener('resize', syncMaximized)
+    return () => window.removeEventListener('resize', syncMaximized)
+  }, [])
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setToast({ type, text })
@@ -393,6 +414,14 @@ export default function App() {
           <div className="neko-window-tools">
             <button
               type="button"
+              onClick={() => setShowGuide(true)}
+              title="使用引导"
+              aria-label="打开使用引导"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
               title={theme === 'light' ? '切换为深色星夜模式' : '切换为浅色晴空模式'}
               aria-label="切换明暗主题"
@@ -414,11 +443,33 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => backend.isAvailable() && backend.windowToggleMaximize()}
-              title="最大化/还原"
-              aria-label="最大化"
+              onClick={() => {
+                if (!backend.isAvailable()) return
+                backend
+                  .windowToggleMaximize()
+                  .then((v) => setIsMaximized(Boolean(v)))
+                  .catch(() => {})
+              }}
+              title={isMaximized ? '向下还原' : '最大化'}
+              aria-label={isMaximized ? '向下还原' : '最大化'}
             >
-              <Square className="h-3 w-3" />
+              {isMaximized ? (
+                <svg
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2.5" y="5" width="8.5" height="8.5" rx="1.5" />
+                  <path d="M5.5 5V3.5A1.5 1.5 0 0 1 7 2h5.5A1.5 1.5 0 0 1 14 3.5V9a1.5 1.5 0 0 1-1.5 1.5H11" />
+                </svg>
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
             </button>
             <button
               type="button"
@@ -652,6 +703,26 @@ export default function App() {
               </div>
             )
           })(),
+          document.body,
+        )}
+
+      {showGuide &&
+        deviceTrust.pending.length === 0 &&
+        createPortal(
+          <UsageGuideModal
+            open={showGuide}
+            config={config}
+            engineState={engineState}
+            health={health}
+            tunnelStatus={tunnelStatus}
+            onClose={(markSeen = true) => {
+              if (markSeen) {
+                window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
+              }
+              setShowGuide(false)
+            }}
+            onNavigate={(target) => setTab(target)}
+          />,
           document.body,
         )}
 

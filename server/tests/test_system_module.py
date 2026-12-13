@@ -196,7 +196,7 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
 
     monkeypatch.setattr(psutil, "Process", _FakeProcDispatch)
 
-    def _fake_popen(cmd: list[str], shell: bool = False):
+    def _fake_popen(cmd: list[str], shell: bool = False, **kwargs):
         assert shell is False
         launched_cmds.append(cmd)
         return SimpleNamespace(pid=43210)
@@ -209,6 +209,35 @@ async def test_sys_launch_and_close_app_guards_and_lifecycle(
     assert launch_data == {"app_alias": "demo_args", "pid": 43210, "launched": True}
     assert runtime.get_managed_process(43210) is not None
     assert launched_cmds == [[str(dummy_exe), "--hello"]]
+
+    # 4b. WinError 740 surfaces clear UAC hint; elevate=True invokes ShellExecuteW("runas")
+    def _fake_popen_740(cmd: list[str], **kwargs):
+        err = OSError("elevation required")
+        err.winerror = 740  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(sys_mod.subprocess, "Popen", _fake_popen_740)
+    with pytest.raises(Exception) as exc_740:
+        await mcp.call_tool("sys_launch_app", {"app_alias": "demo_args"})
+    assert "WinError 740" in str(exc_740.value.__cause__)
+    assert "elevate=True" in str(exc_740.value.__cause__)
+
+    if os.name == "nt":
+        uac_calls: list[tuple] = []
+        fake_shell32 = SimpleNamespace(
+            ShellExecuteW=lambda hwnd, verb, exe, params, wd, show: (
+                uac_calls.append((verb, exe, params)) or 42
+            )
+        )
+        monkeypatch.setattr(sys_mod.ctypes, "windll", SimpleNamespace(shell32=fake_shell32))
+        res_uac = await mcp.call_tool(
+            "sys_launch_app",
+            {"app_alias": "demo_args", "args": ["--admin"], "elevate": True},
+        )
+        uac_data = json.loads(res_uac.content[0].text)
+        assert uac_data["elevated"] is True
+        assert uac_data["uac_prompted"] is True
+        assert uac_calls == [("runas", str(dummy_exe), "--admin")]
 
     # 5. Closing system PID or self PID blocked
     with pytest.raises(Exception) as exc_sys:

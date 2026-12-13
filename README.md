@@ -199,11 +199,47 @@ cd desktop
 
 ---
 
-## 接入 Web 智能体
+## 使用引导
 
-1. **公网穿透**：在桌面端「公网隧道」页启用 Cloudflare Quick/Named Tunnel 或 FRP（亦可使用 cpolar 等外部隧道将 `127.0.0.1:8765` 映射为公网 HTTPS 地址，并在设置中填写 `public_base_url`）。**切勿暴露管理端口 `8766`。**
-2. **OAuth 2.1 接入（推荐）**：在支持 MCP OAuth 的 Web 智能体中直接填入公网 `/mcp` 地址，客户端会自动发现 `/.well-known/oauth-protected-resource` 并跳转至本地授权页，输入桌面端显示的 6 位确认码即可完成绑定。
-3. **静态 Bearer Token 接入**：在请求头附加 `Authorization: Bearer <LOCAL_PC_MCP_TOKEN>`；开启设备信任 2FA 后，新设备首次请求会在桌面端弹出审批提示，批准后放行。
+首次启动桌面端时会自动弹出 **4 步交互式使用引导**（后续可随时点击右上角书本图标重新打开）。完整接入流程如下：
+
+### 第 1 步：确认引擎运行与沙箱策略
+1. 启动 `NekoPilot.exe` 后，左侧状态栏显示「沙箱运行中 :8765」即表示 Python 核心引擎已就绪。
+2. 前往「**沙箱策略**」按需启用能力模块：
+   - 日常文件协作：保持默认的 `filesystem`（限定在 `sandbox_workspace` 目录）与 `system`。
+   - 需要执行命令行或操控桌面窗口：按需开启 `terminal` / `gui`，并添加允许的命令模板或目标窗口白名单。
+   - 如需全盘读写、执行任意 PowerShell/CMD（`term_run_shell`）或全屏截屏/OCR，再通过二次确认开启 **Turbo 无限制模式**。
+
+### 第 2 步：选择本地直连或公网隧道
+- **本地 MCP 客户端**：直接连接本机数据面 `127.0.0.1:8765/mcp`（兼容 `/sse`），无需隧道。
+- **云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）**：
+  1. 前往「**公网隧道**」启动内置的 Cloudflare Tunnel 或 FRP；也可使用 cpolar 等外部穿透工具将 `127.0.0.1:8765` 映射为 HTTPS 公网地址。
+  2. 若使用外部隧道，请在「**设置**」中将生成的公网域名填入 `public_base_url` 并保存重启引擎。
+  3. **安全红线**：仅映射数据面端口 `8765`，**切勿将管理端口 `8766` 暴露到公网**。
+
+### 第 3 步：完成 OAuth 2.1 授权或 Bearer Token 绑定
+- **方式 A · OAuth 2.1 自动发现（推荐）**：
+  1. 在 Web 智能体的自定义 MCP 配置中直接填入公网 `/mcp` 地址。
+  2. 客户端会自动发现 `/.well-known/oauth-protected-resource` 并跳转至本机授权确认页。
+  3. 输入桌面端「**总览**」页展示的 **6 位确认码**，并在桌面端弹出的新设备 2FA 弹窗中点击「允许并加入信任名单」。
+- **方式 B · 静态 Bearer Token**：
+  1. 在「**总览**」页复制主 Bearer Token，以请求头 `Authorization: Bearer <LOCAL_PC_MCP_TOKEN>` 传入。
+  2. 首次来自新设备的请求会触发桌面端 2FA 审批弹窗，批准后自动加入本机信任名单，后续免重复确认。
+
+### 第 4 步：日常监控、急停与故障排查
+- **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
+- **误删恢复**：开启 `soft_delete: true`（默认）时，工作区内删除的文件位于 `sandbox_workspace/.mcp_trash/`；Turbo 模式删除的外部文件位于 `.cache/trash/`，并附带同名的 `.meta.json` 记录原始路径。
+- **排障定位**：
+  - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
+  - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
+
+### 已知限制与实用建议
+- **Web 网页端 Agent 无法查看截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下，建议让 Agent 优先调用 `gui_ocr_window`（返回纯文本与窗口相对点击坐标）或 `gui_inspect_ui_tree`，亦可使用 `gui_screenshot(..., include_ocr=True)` 读取文字坐标。
+- **临时终端启动的应用随命令退出而关闭**：`term_exec` 与 `term_run_shell` 为防止僵尸进程均绑定了 Windows Job Object，命令结束时会自动回收其子进程树。如需启动常驻 GUI 或后台程序，请直接调用 **`sys_launch_app`**（独立进程组且自动纳入受管 PID 列表）。
+- **需要 UAC 管理员确认的应用**：
+  - 普通权限下直接启动需管理员权限的应用会触发 `WinError 740`，可在调用 `sys_launch_app(..., elevate=True)` 时拉起本机 Windows UAC 弹窗，由用户在桌面手动确认放行。
+  - 受 Windows 安全桌面与 UIPI（用户界面特权隔离）机制限制，非管理员运行的引擎无法点击 UAC 弹窗，也无法向高权限窗口注入鼠标/键盘事件。
+- **开机自启路径自动校准**：移动或重命名安装目录后，再次启动 `NekoPilot.exe` 会自动修正 `HKCU\...\Run\NekoPilot` 指向当前可执行文件，避免开机自启因旧路径失效。
 
 ---
 

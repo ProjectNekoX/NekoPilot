@@ -131,7 +131,9 @@ def register_terminal_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="term_run_shell",
             description=(
                 "[TURBO MODE] Execute an arbitrary PowerShell or CMD command anywhere on the local PC. "
-                "Streams live output to MCP clients and returns executed_command, transcript, stdout, and stderr."
+                "Streams live output to MCP clients and returns executed_command, transcript, stdout, and stderr. "
+                "Note: child processes spawned inside this temporary shell terminate when the command exits (Windows Job Object); "
+                "to launch persistent GUI or background apps, use sys_launch_app instead."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
