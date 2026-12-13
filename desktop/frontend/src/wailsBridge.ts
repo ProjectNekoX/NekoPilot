@@ -20,6 +20,7 @@ import type {
   RollbackResult,
   TrashItem,
   TrashRestoreResult,
+  TunnelDiscoveryResult,
   TunnelStatus,
 } from './types'
 
@@ -80,6 +81,8 @@ interface WailsAppBinding {
   StartTunnel(): Promise<void>
   StopTunnel(): Promise<void>
   GetTunnelStatus(): Promise<TunnelStatus>
+  DiscoverExternalTunnels(): Promise<TunnelDiscoveryResult>
+  OpenExternalURL(rawURL: string): Promise<void>
   GetConnectionSnippets(): Promise<Record<string, string>>
 }
 
@@ -170,6 +173,8 @@ export const backend = {
   startTunnel: () => getApp().StartTunnel(),
   stopTunnel: () => getApp().StopTunnel(),
   getTunnelStatus: () => getApp().GetTunnelStatus(),
+  discoverExternalTunnels: () => getApp().DiscoverExternalTunnels(),
+  openExternalURL: (rawURL: string) => getApp().OpenExternalURL(rawURL),
   getConnectionSnippets: () => getApp().GetConnectionSnippets(),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {

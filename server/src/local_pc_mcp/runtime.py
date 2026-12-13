@@ -84,6 +84,9 @@ class RuntimeState:
         # Optional dynamic host additions (e.g. cloudflare quick tunnel hostname)
         self._dynamic_allowed_hosts: set[str] = set()
 
+        # Passively observed external public base URLs from incoming requests (url -> metadata)
+        self._observed_public_urls: dict[str, dict[str, Any]] = {}
+
         # Async semaphore rebuilt when config reloads
         self.concurrency_semaphore = asyncio.Semaphore(config.server.max_concurrency)
 
@@ -232,6 +235,49 @@ class RuntimeState:
             with self._lock:
                 self._dynamic_allowed_hosts.add(cleaned)
 
+    def record_observed_public_url(
+        self,
+        base_url: str,
+        *,
+        host: str = "",
+        source: str = "request_header",
+    ) -> None:
+        cleaned = base_url.strip().rstrip("/")
+        if not cleaned or not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+            return
+        host_clean = host.strip().lower()
+        if not host_clean or host_clean in ("127.0.0.1", "localhost", "::1"):
+            return
+        now = time.time()
+        with self._lock:
+            existing = self._observed_public_urls.get(cleaned)
+            if existing is not None:
+                existing["last_seen_at"] = now
+                existing["hits"] = int(existing.get("hits", 0)) + 1
+                if source == "host_header":
+                    existing["source"] = source
+            else:
+                self._observed_public_urls[cleaned] = {
+                    "url": cleaned,
+                    "host": host_clean,
+                    "source": source,
+                    "first_seen_at": now,
+                    "last_seen_at": now,
+                    "hits": 1,
+                }
+                if len(self._observed_public_urls) > 16:
+                    oldest_key = min(
+                        self._observed_public_urls,
+                        key=lambda k: float(self._observed_public_urls[k].get("last_seen_at", 0.0)),
+                    )
+                    self._observed_public_urls.pop(oldest_key, None)
+
+    def list_observed_public_urls(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [dict(v) for v in self._observed_public_urls.values()]
+        items.sort(key=lambda x: float(x.get("last_seen_at", 0.0)), reverse=True)
+        return items
+
     def effective_allowed_hosts(self) -> set[str]:
         hosts = self.config.effective_allowed_hosts()
         with self._lock:
@@ -273,4 +319,5 @@ class RuntimeState:
                 "turbo_mode": self.config.server.turbo_mode,
                 "is_admin": is_process_elevated(),
                 "config_path": str(self.config_path) if self.config_path else "",
+                "observed_public_urls": self.list_observed_public_urls(),
             }

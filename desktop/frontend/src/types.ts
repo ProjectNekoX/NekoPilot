@@ -201,6 +201,33 @@ export interface EngineState {
   python_exe: string
 }
 
+export interface ObservedPublicURL {
+  url: string
+  host: string
+  source: string
+  first_seen_at: number
+  last_seen_at: number
+  hits: number
+}
+
+export interface DiscoveredTunnel {
+  provider: 'ngrok' | 'cloudflared' | 'frpc' | 'cpolar' | 'observed' | 'builtin' | string
+  name: string
+  public_url: string
+  target_addr: string
+  matches_port: boolean
+  source: string
+  status: 'ready' | 'needs_login' | 'running_no_url' | string
+  dashboard_url: string
+  detail: string
+}
+
+export interface TunnelDiscoveryResult {
+  target_port: number
+  scanned_at: string
+  items: DiscoveredTunnel[]
+}
+
 export interface HealthSnapshot {
   status: string
   locked_down: boolean
@@ -218,6 +245,7 @@ export interface HealthSnapshot {
   turbo_mode?: boolean
   is_admin?: boolean
   config_path: string
+  observed_public_urls?: ObservedPublicURL[]
 }
 
 export interface AuditEvent {

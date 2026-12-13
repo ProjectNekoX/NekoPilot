@@ -13,23 +13,33 @@ import (
 	"time"
 )
 
+type ObservedPublicURL struct {
+	URL         string  `json:"url"`
+	Host        string  `json:"host"`
+	Source      string  `json:"source"`
+	FirstSeenAt float64 `json:"first_seen_at"`
+	LastSeenAt  float64 `json:"last_seen_at"`
+	Hits        int     `json:"hits"`
+}
+
 type HealthSnapshot struct {
-	Status              string   `json:"status"`
-	LockedDown          bool     `json:"locked_down"`
-	LockdownReason      string   `json:"lockdown_reason"`
-	UptimeSec           float64  `json:"uptime_sec"`
-	Host                string   `json:"host"`
-	Port                int      `json:"port"`
-	AdminPort           int      `json:"admin_port"`
-	ActiveRequests      int      `json:"active_requests"`
-	TotalAllowed        int      `json:"total_allowed"`
-	TotalDenied         int      `json:"total_denied"`
-	EnabledModules      []string `json:"enabled_modules"`
-	ManagedProcessCount int      `json:"managed_process_count"`
-	OAuthEnabled        bool     `json:"oauth_enabled"`
-	TurboMode           bool     `json:"turbo_mode"`
-	IsAdmin             bool     `json:"is_admin"`
-	ConfigPath          string   `json:"config_path"`
+	Status              string              `json:"status"`
+	LockedDown          bool                `json:"locked_down"`
+	LockdownReason      string              `json:"lockdown_reason"`
+	UptimeSec           float64             `json:"uptime_sec"`
+	Host                string              `json:"host"`
+	Port                int                 `json:"port"`
+	AdminPort           int                 `json:"admin_port"`
+	ActiveRequests      int                 `json:"active_requests"`
+	TotalAllowed        int                 `json:"total_allowed"`
+	TotalDenied         int                 `json:"total_denied"`
+	EnabledModules      []string            `json:"enabled_modules"`
+	ManagedProcessCount int                 `json:"managed_process_count"`
+	OAuthEnabled        bool                `json:"oauth_enabled"`
+	TurboMode           bool                `json:"turbo_mode"`
+	IsAdmin             bool                `json:"is_admin"`
+	ConfigPath          string              `json:"config_path"`
+	ObservedPublicURLs  []ObservedPublicURL `json:"observed_public_urls"`
 }
 
 type AuditEvent struct {

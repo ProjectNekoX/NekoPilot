@@ -421,3 +421,65 @@ async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
         ok_during_lock, lock_reason = oauth.verify_passcode_detailed(oauth.approval_passcode)
         assert ok_during_lock is False
         assert lock_reason.startswith("locked:")
+
+
+@pytest.mark.asyncio
+async def test_middleware_passively_captures_external_public_url_in_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "obs-admin-sec")
+    runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
+    local_scheme = "http" + "://"
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=data_app),
+            base_url=f"{local_scheme}127.0.0.1:18865",
+        ) as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admin_app),
+            base_url=f"{local_scheme}127.0.0.1:18866",
+        ) as admin,
+    ):
+        # 1. Loopback requests must NOT be recorded as external public URLs
+        await client.get("/.well-known/oauth-authorization-server", headers={"Host": "127.0.0.1:18865"})
+        h0 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
+        assert h0["observed_public_urls"] == []
+
+        # 2. Rejected external Host must NOT be recorded
+        r_forbid = await client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "evil.untrusted.example"},
+        )
+        assert r_forbid.status_code == 403
+        h1 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
+        assert h1["observed_public_urls"] == []
+
+        # 3. Allowlisted external Host IS passively captured and exposed via /admin/health
+        r_ok = await client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "mcp.tunnel.example", "X-Forwarded-Proto": "https"},
+        )
+        assert r_ok.status_code == 200
+        h2 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
+        obs = h2["observed_public_urls"]
+        assert len(obs) == 1
+        assert obs[0]["url"] == "https://mcp.tunnel.example"
+        assert obs[0]["host"] == "mcp.tunnel.example"
+        assert obs[0]["source"] == "host_header"
+        assert obs[0]["hits"] == 1
+
+        # 4. Forwarded header from local reverse proxy is also captured
+        r_xf = await client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={
+                "Host": "127.0.0.1:18865",
+                "X-Forwarded-Host": "proxy.demo.example",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        assert r_xf.status_code == 200
+        h3 = (await admin.get("/admin/health", headers={"X-Admin-Secret": "obs-admin-sec"})).json()
+        urls = [x["url"] for x in h3["observed_public_urls"]]
+        assert "https://proxy.demo.example" in urls
+        assert "https://mcp.tunnel.example" in urls

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -894,6 +895,82 @@ func (a *App) GetTunnelStatus() tunnelmgr.TunnelStatus {
 		return tunnelmgr.TunnelStatus{}
 	}
 	return a.tunnel.Status()
+}
+
+func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
+	a.mu.Lock()
+	port := a.cfg.Server.Port
+	frpCfg := a.cfg.Tunnel.Frp.ConfigPath
+	a.mu.Unlock()
+
+	res := tunnelmgr.DiscoverLocalTunnels(port, a.repoRoot, frpCfg)
+	items := append([]tunnelmgr.DiscoveredTunnel(nil), res.Items...)
+
+	// Include active built-in managed tunnel if running
+	if a.tunnel != nil {
+		if st := a.tunnel.Status(); st.Running && strings.TrimSpace(st.PublicURL) != "" {
+			items = append(items, tunnelmgr.DiscoveredTunnel{
+				Provider:    "builtin",
+				Name:        fmt.Sprintf("NekoPilot 内置隧道 (%s)", st.Provider),
+				PublicURL:   st.PublicURL,
+				TargetAddr:  fmt.Sprintf("127.0.0.1:%d", port),
+				MatchesPort: true,
+				Source:      "builtin",
+				Status:      "ready",
+				Detail:      "由 NekoPilot 内置托管的活跃公网隧道",
+			})
+		}
+	}
+
+	// Include passively captured external public URLs observed by the MCP server
+	if a.admin != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		snap, err := a.admin.Health(ctx)
+		cancel()
+		if err == nil {
+			for _, obs := range snap.ObservedPublicURLs {
+				if strings.TrimSpace(obs.URL) == "" {
+					continue
+				}
+				srcLabel := "Host 请求头"
+				if obs.Source == "forwarded_header" {
+					srcLabel = "反向代理转发头"
+				}
+				items = append(items, tunnelmgr.DiscoveredTunnel{
+					Provider:    "observed",
+					Name:        fmt.Sprintf("已捕获外部入口 (%s)", obs.Host),
+					PublicURL:   obs.URL,
+					TargetAddr:  fmt.Sprintf("127.0.0.1:%d", port),
+					MatchesPort: true,
+					Source:      obs.Source,
+					Status:      "ready",
+					Detail:      fmt.Sprintf("通过近期外部访问请求的 %s 自动捕获（累计 %d 次请求），可直接一键回填", srcLabel, obs.Hits),
+				})
+			}
+		}
+	}
+
+	res.Items = tunnelmgr.MergeAndSortDiscovered(items)
+	return res
+}
+
+func (a *App) OpenExternalURL(rawURL string) error {
+	cleaned := strings.TrimSpace(rawURL)
+	u, err := url.Parse(cleaned)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	allowed := scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost"))
+	if !allowed {
+		return fmt.Errorf("only https:// or local 127.0.0.1/localhost URLs can be opened")
+	}
+	if a.ctx != nil {
+		wailsRuntime.BrowserOpenURL(a.ctx, cleaned)
+		return nil
+	}
+	return fmt.Errorf("desktop runtime not ready")
 }
 
 func (a *App) GetConnectionSnippets() map[string]string {

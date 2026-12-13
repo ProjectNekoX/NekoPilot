@@ -563,6 +563,7 @@ export default function App() {
           {tab === 'tunnel' && config && (
             <Tunnel
               config={config}
+              health={health}
               tunnelStatus={tunnelStatus}
               onSaveConfig={async (updated) => {
                 await backend.saveConfigAndRestart(updated)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -38,6 +39,34 @@ _OAUTH_PUBLIC_PREFIXES = (
     "/oauth/revoke",
     "/oauth/assets",
 )
+
+
+_SAFE_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?$")
+
+
+def _extract_observed_external_url(headers: dict[str, str], host: str) -> tuple[str, str, str]:
+    """Return (base_url, host_only, source) for non-loopback external requests, or ('', '', '')."""
+    xf_host = headers.get("x-forwarded-host", "").split(",")[0].strip().lower()
+    xo_host = headers.get("x-original-host", "").split(",")[0].strip().lower()
+    if xf_host:
+        cand, source = xf_host, "forwarded_header"
+    elif xo_host:
+        cand, source = xo_host, "forwarded_header"
+    else:
+        cand, source = host.strip().lower(), "host_header"
+
+    if not cand or not _SAFE_HOST_RE.match(cand):
+        return "", "", ""
+    host_only = cand.split(":", 1)[0]
+    if host_only in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        return "", "", ""
+
+    xf_proto = (
+        headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or headers.get("x-forwarded-scheme", "").split(",")[0].strip().lower()
+    )
+    scheme = xf_proto if xf_proto in ("http", "https") else "https"
+    return f"{scheme}://{cand}", host_only, source
 
 
 def _host_matches(host: str, host_without_port: str, allowed_hosts: set[str]) -> bool:
@@ -103,6 +132,11 @@ class McpSecurityMiddleware:
             )
             await resp(scope, receive, send)
             return
+
+        # Passively remember external public base URL from validated incoming requests
+        obs_url, obs_host, obs_source = _extract_observed_external_url(headers, host)
+        if obs_url:
+            self.runtime.record_observed_public_url(obs_url, host=obs_host, source=obs_source)
 
         # 2. CORS + Private Network Access (PNA) preflight validation
         cors_headers = self._build_cors_headers(origin, headers, allow_oauth_origin=is_self_authed)
