@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import logging
 import os
@@ -116,14 +117,132 @@ def configure_server_logging(*, split_streams: bool = True) -> None:
     uv_access.propagate = False
 
 
+def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
+    """Build full capability snapshot and operational guidelines for Web & local MCP agents."""
+    cfg = runtime.config
+    turbo = cfg.server.turbo_mode
+    now_local = datetime.now().astimezone()
+    today_str = now_local.strftime("%Y-%m-%d")
+    now_str = now_local.strftime("%Y-%m-%d %H:%M:%S")
+    aliases = list(cfg.modules.filesystem.allowed_roots.keys())
+    primary_alias = aliases[0] if aliases else "workspace"
+    suggested_dir = f"{primary_alias}/{today_str}"
+    vision_configured = bool(resolve_vision_bridge_config()["configured"])
+
+    guidelines: list[dict[str, str]] = [
+        {
+            "id": "workspace_daily_subdir",
+            "title": "在工作区按当天日期建立子目录后再开始工作",
+            "rule": (
+                f"不要直接在 '{primary_alias}' 根目录散落创建文件或项目；请先按当天本地日期建立子目录"
+                f"（推荐 '{suggested_dir}/<任务或项目名>'，fs_write_file 会自动创建父目录），"
+                "所有新建、编辑、测试输出与临时文件均收敛在该日期子目录下。"
+                "同时避免在工作区内安装 node_modules、.venv 等海量依赖目录，防止文件审计与 Git Diff 扫描过载。"
+            ),
+        },
+        {
+            "id": "ephemeral_shell_lifecycle",
+            "title": "临时终端生命周期隔离：禁止用终端启动长驻应用",
+            "rule": (
+                "term_exec 与 term_run_shell 运行在临时子 Shell 及其绑定的 Windows Job Object 中；"
+                "一旦命令结束或超时退出，该 Shell 内拉起的所有子进程（包括 Start-Process、cmd /c start、"
+                "后台守护服务或桌面 GUI 程序）都会随 Job Object 自动销毁。"
+                "启动常驻桌面应用或独立长期进程必须调用 sys_launch_app（脱离 Job Object 并追踪受管 PID）；"
+                "执行耗时命令时请设置合理的 timeout_sec（单次上限 600s）或拆分为多个短步骤，避免阻塞超时。"
+            ),
+        },
+        {
+            "id": "gui_and_vision_host_compat",
+            "title": "Web 宿主纯文本视觉回退与后台静默 GUI 操控",
+            "rule": (
+                "部分网页端 MCP 宿主会过滤二进制 ImageContent 块；若无法直接看到 gui_screenshot 或 fs_read_image 图片，"
+                + (
+                    "优先调用 gui_analyze_image（已配置 Vision Bridge，可直接返回纯文本画面理解与 OCR）、"
+                    if vision_configured
+                    else "优先调用 gui_analyze_image（自动回退本地 WinRT OCR）、"
+                )
+                + "gui_ocr_window 或 gui_inspect_ui_tree 获取文字与窗口相对点击坐标 (rel_x, rel_y)。"
+                "执行鼠标/键盘操作时默认优先使用 background=true 后台静默派发（不抢用户鼠标和前台焦点）；"
+                "若目标窗口为管理员提权窗口（Windows UIPI 隔离）或 DirectInput/自绘界面导致后台无响应，"
+                "再开启 NekoPilot 管理员模式或改用 background=false，并在每步操作后重新读取界面确认状态。"
+            ),
+        },
+        {
+            "id": "safe_file_editing_and_deletion",
+            "title": "优先精确局部编辑与软删除保护",
+            "rule": (
+                "修改已有文本文件时，先用 fs_read_file 核对精确行内容，再用 fs_edit_file 做最小范围查找替换，"
+                "避免整文件覆写导致误改与大面积 Diff。删除文件或目录请调用 fs_delete_file（默认软删除移入 "
+                ".mcp_trash / .cache/trash 并保留还原元数据），切勿使用终端 rm -rf / del 绕过回收站。"
+            ),
+        },
+        {
+            "id": "security_and_transparency",
+            "title": "安全边界与操作结果透明回显",
+            "rule": (
+                "严禁读取或修改 .env、*.key、*.pem 等凭据文件，严禁尝试终止 NekoPilot 自身进程树或访问 "
+                "127.0.0.1:8766 管理接口。每次执行本地命令或改动文件后，在回复中向用户清晰展示执行的命令、"
+                "目标路径及关键输出摘要。"
+            ),
+        },
+    ]
+
+    return {
+        "version": __version__,
+        "sandbox_mode": "turbo" if turbo else "strict",
+        "turbo_mode": turbo,
+        "server_time": {
+            "local_date": today_str,
+            "local_datetime": now_str,
+            "suggested_workspace_dir": suggested_dir,
+        },
+        "enabled_modules": cfg.modules.enabled_module_names(),
+        "filesystem": {
+            "enabled": cfg.modules.filesystem.enabled,
+            "workspace_aliases": aliases,
+            "soft_delete": cfg.modules.filesystem.soft_delete,
+            "max_file_size_bytes": cfg.modules.filesystem.max_file_size_bytes,
+        },
+        "terminal": {
+            "enabled": cfg.modules.terminal.enabled,
+            "block_dangerous_commands": cfg.modules.terminal.block_dangerous_commands,
+            "custom_blocked_patterns_count": len(cfg.modules.terminal.custom_blocked_patterns),
+            "allowed_command_ids": list(cfg.modules.terminal.commands.keys()),
+        },
+        "gui": {
+            "enabled": cfg.modules.gui.enabled,
+            "window_scoped_only": not cfg.modules.gui.allow_fullscreen_capture,
+            "clipboard_enabled": cfg.modules.gui.allow_clipboard,
+            "default_background_mode": cfg.modules.gui.default_background_mode,
+            "show_control_indicator": cfg.modules.gui.show_control_indicator,
+            "vision_bridge_configured": vision_configured,
+            "allowed_window_rules": [
+                {"process_name": r.process_name, "title_regex": r.title_regex}
+                for r in cfg.modules.gui.allowed_windows
+            ],
+        },
+        "system": {
+            "enabled": cfg.modules.system.enabled,
+            "allow_elevated_launch": cfg.modules.system.allow_elevated_launch,
+            "allow_engine_restart": cfg.modules.system.allow_engine_restart,
+            "allowed_app_aliases": list(cfg.modules.system.allowed_apps.keys()),
+        },
+        "usage_guidelines": guidelines,
+    }
+
+
 def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     """Create MCPServer and dynamically register only enabled modules & tools."""
     cfg = runtime.config
     enabled = cfg.modules.enabled_module_names()
     turbo = cfg.server.turbo_mode
-    echo_hint = (
-        "When executing local commands or modifying files, always show the user the executed command "
-        "and key stdout/stderr output clearly in your response."
+    operational_rules = (
+        "CRITICAL OPERATIONAL RULES: "
+        "(1) Call 'sys_get_capabilities' (or read 'sandbox://capabilities') first to inspect active permissions, today's date, and rules. "
+        "(2) Do NOT create files directly in the 'workspace' root; always create a dated subfolder 'workspace/YYYY-MM-DD/<task>' first and work inside it. "
+        "(3) 'term_exec' and 'term_run_shell' run inside an ephemeral Windows Job Object that kills all spawned child processes when the command exits — NEVER use shell commands (Start-Process, cmd /c start, etc.) to launch persistent GUI/background apps; ALWAYS use 'sys_launch_app' instead. "
+        "(4) In Web MCP hosts that strip binary images, prefer 'gui_analyze_image', 'gui_ocr_window', or 'gui_inspect_ui_tree', and default to 'background=true' for non-intrusive GUI actions. "
+        "(5) Always show the user the executed command, modified paths, and key stdout/stderr output clearly in your response."
     )
     if turbo:
         instructions = (
@@ -131,14 +250,13 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
             f"Enabled modules: {', '.join(enabled) if enabled else 'none'}. "
             "All filesystem paths, arbitrary PowerShell/CMD commands (term_run_shell), all desktop windows & "
             "fullscreen screenshots (window_id=0), clipboard, and arbitrary app launch/close are permitted. "
-            f"{echo_hint} Read resource 'sandbox://capabilities' to inspect active capabilities."
+            f"{operational_rules}"
         )
     else:
         instructions = (
             "You are connected to NekoPilot running in STRICT SANDBOX MODE. "
             f"Enabled modules: {', '.join(enabled) if enabled else 'none'}. "
-            f"{echo_hint} Read resource 'sandbox://capabilities' first to inspect allowed workspace roots, "
-            "terminal command rules, GUI allowed windows, and app aliases."
+            f"{operational_rules}"
         )
 
     mcp = MCPServer(
@@ -153,47 +271,11 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     @mcp.resource(
         "sandbox://capabilities",
         name="sandbox_capabilities",
-        description="Current enabled modules, allowed workspace aliases, command rules, and app aliases.",
+        description="Current enabled modules, allowed workspace aliases, command rules, app aliases, and usage guidelines.",
         mime_type="application/json",
     )
     def read_capabilities() -> str:
-        payload: dict[str, Any] = {
-            "version": __version__,
-            "sandbox_mode": "turbo" if turbo else "strict",
-            "turbo_mode": turbo,
-            "enabled_modules": cfg.modules.enabled_module_names(),
-            "filesystem": {
-                "enabled": cfg.modules.filesystem.enabled,
-                "workspace_aliases": list(cfg.modules.filesystem.allowed_roots.keys()),
-                "soft_delete": cfg.modules.filesystem.soft_delete,
-                "max_file_size_bytes": cfg.modules.filesystem.max_file_size_bytes,
-            },
-            "terminal": {
-                "enabled": cfg.modules.terminal.enabled,
-                "block_dangerous_commands": cfg.modules.terminal.block_dangerous_commands,
-                "custom_blocked_patterns_count": len(cfg.modules.terminal.custom_blocked_patterns),
-                "allowed_command_ids": list(cfg.modules.terminal.commands.keys()),
-            },
-            "gui": {
-                "enabled": cfg.modules.gui.enabled,
-                "window_scoped_only": not cfg.modules.gui.allow_fullscreen_capture,
-                "clipboard_enabled": cfg.modules.gui.allow_clipboard,
-                "default_background_mode": cfg.modules.gui.default_background_mode,
-                "show_control_indicator": cfg.modules.gui.show_control_indicator,
-                "vision_bridge_configured": bool(resolve_vision_bridge_config()["configured"]),
-                "allowed_window_rules": [
-                    {"process_name": r.process_name, "title_regex": r.title_regex}
-                    for r in cfg.modules.gui.allowed_windows
-                ],
-            },
-            "system": {
-                "enabled": cfg.modules.system.enabled,
-                "allow_elevated_launch": cfg.modules.system.allow_elevated_launch,
-                "allow_engine_restart": cfg.modules.system.allow_engine_restart,
-                "allowed_app_aliases": list(cfg.modules.system.allowed_apps.keys()),
-            },
-        }
-        return json.dumps(payload, ensure_ascii=False, indent=2)
+        return json.dumps(build_capabilities_payload(runtime), ensure_ascii=False, indent=2)
 
     @mcp.resource(
         "sandbox://workspace/roots",
@@ -204,6 +286,26 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     def read_workspace_roots() -> str:
         aliases = list(cfg.modules.filesystem.allowed_roots.keys())
         return json.dumps({"aliases": aliases}, ensure_ascii=False, indent=2)
+
+    @mcp.prompt(
+        name="nekopilot_usage_guide",
+        title="NekoPilot MCP 调用规范与能力清单",
+        description="获取当前 NekoPilot 能力边界、当天工作目录规范、临时终端生命周期限制与最佳实践。",
+    )
+    def nekopilot_usage_guide() -> str:
+        caps = build_capabilities_payload(runtime)
+        lines = [
+            f"当前模式：{caps['sandbox_mode'].upper()}（启用模块：{', '.join(caps['enabled_modules'])}）",
+            f"推荐当日工作目录：{caps['server_time']['suggested_workspace_dir']}/<任务名>",
+            "",
+            "调用注意事项：",
+        ]
+        for idx, item in enumerate(caps["usage_guidelines"], start=1):
+            lines.append(f"{idx}. 【{item['title']}】{item['rule']}")
+        lines.append("")
+        lines.append("完整能力快照 JSON：")
+        lines.append(json.dumps(caps, ensure_ascii=False, indent=2))
+        return "\n".join(lines)
 
     # Register enabled capability modules dynamically
     register_filesystem_module(mcp, runtime)

@@ -192,10 +192,17 @@ func (s *Supervisor) Stop() error {
 	cmd := s.cmd
 	if !s.running || cmd == nil || cmd.Process == nil {
 		s.running = false
+		s.cmd = nil
+		s.lastError = ""
 		s.mu.Unlock()
 		return nil
 	}
 	pid := cmd.Process.Pid
+	// Detach s.cmd BEFORE terminating the process so waitExit recognizes an intentional
+	// Stop/Restart instead of recording taskkill's non-zero exit status as an engine error.
+	s.running = false
+	s.cmd = nil
+	s.lastError = ""
 	s.mu.Unlock()
 
 	// Graceful kill on Windows via taskkill /T /F to ensure child uvicorn workers exit cleanly
@@ -203,8 +210,6 @@ func (s *Supervisor) Stop() error {
 	time.Sleep(250 * time.Millisecond)
 
 	s.mu.Lock()
-	s.running = false
-	s.cmd = nil
 	s.closeLogFileLocked()
 	state := s.stateLocked()
 	s.mu.Unlock()

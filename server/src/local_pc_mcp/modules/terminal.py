@@ -124,7 +124,9 @@ def register_terminal_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="term_exec",
             description=(
                 "Execute an allowlisted command by command_id with shell=False inside a sandbox working directory. "
-                "Streams real-time output and returns full executed_command, stdout, stderr, and formatted transcript."
+                "Streams real-time output and returns full executed_command, stdout, stderr, and formatted transcript. "
+                "Note: runs in an ephemeral Windows Job Object; any spawned child processes exit when the command finishes "
+                "(use sys_launch_app for persistent desktop/background apps)."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
@@ -157,8 +159,9 @@ def register_terminal_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             description=(
                 "[TURBO MODE] Execute an arbitrary PowerShell or CMD command anywhere on the local PC. "
                 "Streams live output to MCP clients and returns executed_command, transcript, stdout, and stderr. "
-                "Note: child processes spawned inside this temporary shell terminate when the command exits (Windows Job Object); "
-                "to launch persistent GUI or background apps, use sys_launch_app instead."
+                "CRITICAL: runs inside an ephemeral Windows Job Object — ALL child processes spawned by this shell "
+                "(including Start-Process, cmd /c start, background servers, or GUI apps) are terminated as soon as "
+                "the command exits or times out; ALWAYS use sys_launch_app to launch persistent apps."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True

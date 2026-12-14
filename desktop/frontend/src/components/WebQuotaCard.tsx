@@ -224,7 +224,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
     fetchQuota(false, true)
     const poll = window.setInterval(() => {
       fetchQuota(false, true)
-    }, 60_000)
+    }, 30_000)
     return () => window.clearInterval(poll)
   }, [])
 

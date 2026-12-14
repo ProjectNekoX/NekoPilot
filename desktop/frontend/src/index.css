@@ -776,7 +776,7 @@ body,
   --wails-draggable: no-drag;
 }
 
-.neko-window-tools button {
+.neko-window-tools button:not(.neko-topbar-alert) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -791,7 +791,7 @@ body,
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.neko-window-tools button:hover {
+.neko-window-tools button:not(.neko-topbar-alert):hover {
   background: var(--accent-soft);
   color: var(--ink);
 }
@@ -1202,12 +1202,19 @@ body,
 .neko-topbar-alert {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 10px;
+  width: auto;
+  height: 26px;
+  padding: 0 9px;
+  margin-right: 2px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: transform 0.14s ease, filter 0.14s ease;
   --wails-draggable: no-drag;

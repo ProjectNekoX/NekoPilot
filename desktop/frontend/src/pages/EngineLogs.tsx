@@ -41,6 +41,9 @@ interface ParsedEngineLog {
   httpPath?: string
   httpStatus?: number
   metaChips: string[]
+  // Expected startup reminder (e.g. Turbo mode banner warning); kept visible in log stream
+  // without inflating the anomaly counter or cluttering the "异常" filter tab.
+  isStartupNotice?: boolean
 }
 
 interface ParsedBannerBlock {
@@ -202,6 +205,7 @@ function parseEngineLogLine(rawLine: string, index: number): ParsedEngineLog {
       httpPath,
       httpStatus,
       metaChips,
+      isStartupNotice: msg.includes('TURBO UNRESTRICTED MODE IS ENABLED'),
     }
   }
 
@@ -492,8 +496,10 @@ export default function EngineLogs({
       }
       flushBanner()
       const parsed = parseEngineLogLine(line, idx)
-      if (parsed.level === 'err') errs++
-      if (parsed.level === 'warn') warns++
+      if (!parsed.isStartupNotice) {
+        if (parsed.level === 'err') errs++
+        if (parsed.level === 'warn') warns++
+      }
       if (parsed.loggerShort === 'TOOL') tools++
       out.push(parsed)
     })
@@ -511,9 +517,9 @@ export default function EngineLogs({
         return item.rawLines.some((l) => l.toLowerCase().includes(q))
       }
       if (levelFilter === 'warn') {
-        if (item.level !== 'err' && item.level !== 'warn') return false
+        if (item.isStartupNotice || (item.level !== 'err' && item.level !== 'warn')) return false
       } else if (levelFilter === 'info') {
-        if (item.level !== 'info' && item.level !== 'ok') return false
+        if (item.level !== 'info' && item.level !== 'ok' && !item.isStartupNotice) return false
       } else if (levelFilter === 'tool') {
         if (item.loggerShort !== 'TOOL') return false
       }

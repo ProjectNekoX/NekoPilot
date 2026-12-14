@@ -58,6 +58,28 @@ def _make_system_server(
 
 
 @pytest.mark.asyncio
+async def test_sys_get_capabilities_exposes_guidelines_and_dated_workspace(tmp_path: Path) -> None:
+    _, mcp = _make_system_server(tmp_path)
+    res = await mcp.call_tool("sys_get_capabilities", {})
+    data = json.loads(res.content[0].text)
+    assert data["sandbox_mode"] == "strict"
+    assert data["turbo_mode"] is False
+    assert "system" in data["enabled_modules"]
+
+    st = data["server_time"]
+    assert len(st["local_date"]) == 10 and st["local_date"].count("-") == 2
+    assert st["suggested_workspace_dir"] == f"workspace/{st['local_date']}"
+
+    guidelines = {g["id"]: g["rule"] for g in data["usage_guidelines"]}
+    assert "workspace_daily_subdir" in guidelines
+    assert "ephemeral_shell_lifecycle" in guidelines
+    assert "sys_launch_app" in guidelines["ephemeral_shell_lifecycle"]
+    assert "gui_and_vision_host_compat" in guidelines
+    assert "safe_file_editing_and_deletion" in guidelines
+    assert "security_and_transparency" in guidelines
+
+
+@pytest.mark.asyncio
 async def test_sys_get_status_returns_sanitized_telemetry(tmp_path: Path) -> None:
     _, mcp = _make_system_server(tmp_path)
     res = await mcp.call_tool("sys_get_status", {})

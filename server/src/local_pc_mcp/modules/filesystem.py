@@ -333,7 +333,11 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
         @mcp.tool(
             name="fs_write_file",
-            description="Atomically create or overwrite a UTF-8 text file inside the sandbox workspace.",
+            description=(
+                "Atomically create or overwrite a UTF-8 text file inside the sandbox workspace (auto-creates parent dirs). "
+                "Best practice: organize new files under a dated subfolder like 'workspace/YYYY-MM-DD/<task>/...' "
+                "instead of placing files directly in the 'workspace' root."
+            ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
             ),

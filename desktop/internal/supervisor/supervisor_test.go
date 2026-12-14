@@ -100,6 +100,49 @@ func TestStopWhenNotRunningIsSafe(t *testing.T) {
 	}
 }
 
+func TestStopDoesNotRecordIntentionalKillAsLastError(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		states []EngineState
+	)
+	sup := New(t.TempDir(), "config.yaml", "secret", nil, func(st EngineState) {
+		mu.Lock()
+		states = append(states, st)
+		mu.Unlock()
+	})
+
+	cmd := exec.Command("cmd.exe", "/C", "ping -n 10 127.0.0.1 >nul")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper cmd: %v", err)
+	}
+	sup.mu.Lock()
+	sup.cmd = cmd
+	sup.running = true
+	sup.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		sup.waitExit(cmd)
+		close(done)
+	}()
+
+	if err := sup.Stop(); err != nil {
+		t.Fatalf("Stop returned error: %v", err)
+	}
+	<-done
+
+	if st := sup.State(); st.LastError != "" {
+		t.Fatalf("expected empty LastError after intentional Stop, got %q", st.LastError)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, st := range states {
+		if st.LastError != "" {
+			t.Fatalf("expected no state callback with LastError on intentional Stop, got %+v", st)
+		}
+	}
+}
+
 func TestWaitExitRecognizesGracefulRestartExitCode(t *testing.T) {
 	repoRoot := t.TempDir()
 	var (

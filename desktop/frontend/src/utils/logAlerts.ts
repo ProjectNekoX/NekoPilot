@@ -102,7 +102,12 @@ export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null
     return { severity: 'err', summary: `引擎异常：${shortenText(body)}` }
   }
   if (upper.includes('[WARNING]') || upper.includes('[WARN]') || /\bWARNING:/.test(upper)) {
-    return { severity: 'warn', summary: `引擎警告：${shortenText(body)}` }
+    const isTurboStartup = upper.includes('TURBO UNRESTRICTED MODE IS ENABLED')
+    return {
+      severity: 'warn',
+      summary: `引擎警告：${shortenText(body)}`,
+      isStartupNotice: isTurboStartup,
+    }
   }
   return null
 }

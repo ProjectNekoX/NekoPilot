@@ -25,7 +25,7 @@ _MAX_ERROR_TEXT_LEN = 800
 _SANDBOX_HINTS: dict[str, str] = {
     "SERVER_LOCKED": "Resume the server from NekoPilot Desktop Panic Switch before retrying.",
     "MODULE_SCOPE_DENIED": "Re-authorize the token or OAuth session with this module enabled.",
-    "PATH_OUTSIDE_SANDBOX": "Read resource 'sandbox://capabilities' to inspect allowed workspace roots.",
+    "PATH_OUTSIDE_SANDBOX": "Call sys_get_capabilities or read resource 'sandbox://capabilities' to inspect allowed workspace roots.",
     "NO_SANDBOX_ROOTS": "Configure at least one allowed workspace root in Sandbox Config.",
     "ROOT_OPERATION_FORBIDDEN": "Target a specific file or subdirectory instead of the sandbox root itself.",
     "SENSITIVE_FILE_BLOCKED": "This path matches sandbox deny_globs and cannot be accessed.",
@@ -47,7 +47,7 @@ _SANDBOX_HINTS: dict[str, str] = {
     "HOTKEY_BLOCKED": "This system hotkey is blocked by GUI safety rules.",
     "TEXT_TOO_LONG": "Split text input into chunks of at most 2000 characters.",
     "CLIPBOARD_LIMIT_EXCEEDED": "Shorten clipboard text or increase modules.gui.max_clipboard_chars.",
-    "APP_NOT_ALLOWED": "Read resource 'sandbox://capabilities' to inspect configured system.allowed_apps.",
+    "APP_NOT_ALLOWED": "Call sys_get_capabilities or read resource 'sandbox://capabilities' to inspect configured system.allowed_apps.",
     "APP_ARGS_FORBIDDEN": "Arguments are disabled for this app alias in Sandbox Config.",
     "ELEVATION_NOT_ALLOWED": "Enable modules.system.allow_elevated_launch (or per-app allow_elevate) in Sandbox Config.",
     "RESTART_NOT_ALLOWED": "Enable modules.system.allow_engine_restart in Sandbox Config.",

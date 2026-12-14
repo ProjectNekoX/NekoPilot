@@ -199,9 +199,24 @@ async def test_mcp_filesystem_tools_and_soft_delete(tmp_path: Path) -> None:
     assert "fs_delete_file" in tools_logged
     assert all(e["decision"] == "ALLOW" for e in events if e["tool"].startswith("fs_"))
 
-    # Verify capabilities resource returns JSON
+    # Verify capabilities resource returns JSON with server_time and usage_guidelines
     res_caps = await mcp.read_resource("sandbox://capabilities")
     raw_str = res_caps[0].content if isinstance(res_caps, list) else str(res_caps)
     parsed = json.loads(raw_str)
     assert parsed["sandbox_mode"] == "strict"
     assert "filesystem" in parsed["enabled_modules"]
+    assert parsed["server_time"]["suggested_workspace_dir"].startswith("workspace/")
+    assert any(g["id"] == "workspace_daily_subdir" for g in parsed["usage_guidelines"])
+
+    # Verify sys_get_capabilities tool and nekopilot_usage_guide prompt work identically
+    tool_caps_res = await mcp.call_tool("sys_get_capabilities", {})
+    tool_caps = json.loads(tool_caps_res.content[0].text)
+    assert tool_caps["sandbox_mode"] == parsed["sandbox_mode"]
+    assert tool_caps["enabled_modules"] == parsed["enabled_modules"]
+
+    prompts = await mcp.list_prompts()
+    assert any(p.name == "nekopilot_usage_guide" for p in prompts)
+    guide_prompt = await mcp.get_prompt("nekopilot_usage_guide")
+    prompt_text = "\n".join(str(m.content) for m in guide_prompt.messages)
+    assert "sys_launch_app" in prompt_text
+    assert parsed["server_time"]["suggested_workspace_dir"] in prompt_text

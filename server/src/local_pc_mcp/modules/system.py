@@ -157,6 +157,26 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     def _enabled(name: str) -> bool:
         return name not in disabled
 
+    if _enabled("sys_get_capabilities"):
+
+        @mcp.tool(
+            name="sys_get_capabilities",
+            description=(
+                "Inspect active NekoPilot capabilities, sandbox/Turbo mode, workspace aliases, server local date, "
+                "and critical operational rules (creating a YYYY-MM-DD subfolder in workspace before creating files, "
+                "ephemeral shell Job Object lifecycle vs. sys_launch_app for persistent apps, Web host vision/OCR "
+                "fallbacks, and background GUI control). Recommended to call first in Web MCP hosts."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "system", "sys_get_capabilities")
+        def sys_get_capabilities() -> dict[str, Any]:
+            from local_pc_mcp.server import build_capabilities_payload
+
+            return build_capabilities_payload(runtime)
+
     if _enabled("sys_get_status"):
 
         @mcp.tool(
@@ -251,8 +271,9 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         @mcp.tool(
             name="sys_launch_app",
             description=(
-                "Launch a persistent desktop application (independent of temporary shell sessions) "
+                "Launch a persistent desktop application (detached from temporary shell Job Objects so it stays running) "
                 "by configured alias (or executable path in Turbo Mode) and track its PID. "
+                "Always use this instead of term_exec/term_run_shell when launching GUI apps or long-lived background apps. "
                 "Set elevate=true on Windows (requires modules.system.allow_elevated_launch or per-app allow_elevate) "
                 "to launch admin-required apps: launches silently without a UAC prompt if NekoPilot is already running as admin, "
                 "otherwise triggers a local UAC confirmation prompt."
