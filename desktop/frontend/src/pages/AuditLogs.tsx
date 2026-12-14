@@ -728,7 +728,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   return (
     <div className="space-y-3.5 pb-4">
       {/* Header + Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div id="tour-audit-tabs" className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">实时审计与改动追踪</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
@@ -1066,9 +1066,9 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
 
       {/* Sub-tab 2: AI File Changes + Diff + Approve + One-click Rollback */}
       {subTab === 'changes' && (
-        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+        <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
           {/* Left: Change List */}
-          <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+          <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">
             {loadingChanges && <div className="neko-loading-bar" />}
             <div
               className="space-y-2 px-3.5 py-2.5"
@@ -1479,8 +1479,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               {gitStatus.error || '当前选择的目录不是 Git 仓库，可点击上方「选择目录」切换任意本地 Git 项目'}
             </div>
           ) : gitView === 'working' ? (
-            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-              <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+            <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
+              <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">
                 {loadingGit && <div className="neko-loading-bar" />}
                 <div
                   className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
@@ -1569,8 +1569,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-              <div className="neko-card relative overflow-hidden p-0 lg:col-span-4">
+            <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
+              <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">
                 {loadingGit && <div className="neko-loading-bar" />}
                 <div
                   className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"

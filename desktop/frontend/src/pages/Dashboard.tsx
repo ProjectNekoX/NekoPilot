@@ -227,7 +227,7 @@ export default function Dashboard({
   return (
     <div className="space-y-3.5 pb-4">
       {/* NekoRelay-style Anime Hero Command Banner */}
-      <section className={`neko-hero-command ${isLocked ? 'is-locked' : ''}`}>
+      <section id="tour-hero-command" className={`neko-hero-command ${isLocked ? 'is-locked' : ''}`}>
         <div className="flex flex-col gap-2.5 z-10 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <strong className="text-[20px] font-extrabold tracking-tight drop-shadow">
@@ -385,7 +385,7 @@ export default function Dashboard({
       <WebQuotaCard onNotify={onNotify} />
 
       {/* Bento Row 1: Credentials & Client JSON Snippet */}
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+      <div id="tour-credentials-row" className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
         {/* Left Card: Token & Telemetry */}
         <div className="neko-card lg:col-span-6 flex flex-col justify-between space-y-3">
           <div className="flex items-center justify-between gap-2">

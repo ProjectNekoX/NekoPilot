@@ -119,29 +119,6 @@ body,
   background-color: var(--bg);
 }
 
-.neko-app-shell::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(180deg, rgba(253, 245, 248, 0.16) 0%, rgba(253, 245, 248, 0.84) 54%, var(--bg) 84%),
-    url("/anime-bg-sky.webp");
-  background-size: cover;
-  background-position: center top;
-  background-repeat: no-repeat;
-}
-
-:root[data-theme="dark"] .neko-app-shell::before {
-  background-image:
-    radial-gradient(circle at 82% 14%, rgba(244, 143, 177, 0.18), transparent 44%),
-    radial-gradient(circle at 24% 8%, rgba(192, 132, 252, 0.14), transparent 38%),
-    linear-gradient(180deg, rgba(23, 16, 34, 0.42) 0%, rgba(23, 16, 34, 0.86) 54%, var(--bg) 86%),
-    url("/anime-bg-sky-dark.webp");
-  filter: saturate(1.06);
-}
-
 .mono {
   font-family: var(--font-mono);
 }
@@ -693,11 +670,84 @@ body,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background-color: var(--bg);
+}
+
+/* Confined inside workspace (never occluded by left sidebar), matching hero banner 16:9 100% scaling */
+.neko-workspace-shell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  z-index: 0;
+  pointer-events: none;
+  background-image: url("/anime-bg-sky.webp");
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  background-position: center top;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 44%,
+    rgba(0, 0, 0, 0.52) 72%,
+    rgba(0, 0, 0, 0.14) 90%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 44%,
+    rgba(0, 0, 0, 0.52) 72%,
+    rgba(0, 0, 0, 0.14) 90%,
+    transparent 100%
+  );
+}
+
+.neko-workspace-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: linear-gradient(
+    180deg,
+    rgba(253, 245, 248, 0.16) 0%,
+    rgba(253, 245, 248, 0.72) 52%,
+    rgba(253, 245, 248, 0.96) 82%,
+    var(--bg) 100%
+  );
+}
+
+:root[data-theme="dark"] .neko-workspace-shell::before {
+  background-image: url("/anime-bg-sky-dark.webp");
+  filter: saturate(1.06);
+}
+
+:root[data-theme="dark"] .neko-workspace-shell::after {
+  background-image:
+    radial-gradient(circle at 82% 14%, rgba(244, 143, 177, 0.18), transparent 44%),
+    radial-gradient(circle at 24% 8%, rgba(192, 132, 252, 0.14), transparent 38%),
+    linear-gradient(
+      180deg,
+      rgba(23, 16, 34, 0.42) 0%,
+      rgba(23, 16, 34, 0.8) 52%,
+      rgba(23, 16, 34, 0.96) 82%,
+      var(--bg) 100%
+    );
+}
+
+.neko-workspace-shell > * {
+  position: relative;
+  z-index: 1;
 }
 
 .neko-topbar {
   height: 44px;
   flex-shrink: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1465,37 +1515,60 @@ body,
 
 /* ==================== UNIFIED THEMED LOG ROWS ==================== */
 /* Sakura-Prism Crystal Glass for INF + Crystalline Tinted Glass for OK/WRN/ERR */
+@keyframes neko-prism-sheen {
+  0% {
+    opacity: 0;
+    transform: translate3d(-130%, 0, 0) skewX(-18deg);
+  }
+  16% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(260%, 0, 0) skewX(-18deg);
+  }
+}
+
 .neko-log-row {
   position: relative;
+  isolation: isolate;
   overflow: hidden;
   border: 1px solid transparent;
   transition:
-    background 0.22s ease,
-    border-color 0.22s ease,
-    box-shadow 0.22s ease,
-    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    background 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Holographic prism glass sheen that glides across INF rows on hover */
+/* Silky one-way feathered holographic prism glide on INF hover (no harsh rewind on leave) */
 .neko-log-row.is-info::before {
   content: '';
   position: absolute;
-  inset: 0;
+  top: -15%;
+  bottom: -15%;
+  left: 0;
+  width: 46%;
   background: linear-gradient(
-    112deg,
-    transparent 18%,
-    rgba(255, 255, 255, 0.72) 45%,
-    rgba(196, 181, 253, 0.28) 54%,
-    transparent 76%
+    90deg,
+    transparent 0%,
+    rgba(142, 197, 252, 0.14) 22%,
+    rgba(255, 255, 255, 0.56) 50%,
+    rgba(216, 180, 254, 0.22) 72%,
+    rgba(244, 143, 177, 0.12) 86%,
+    transparent 100%
   );
-  transform: translateX(-125%);
-  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0;
+  transform: translate3d(-130%, 0, 0) skewX(-18deg);
+  will-change: transform, opacity;
   pointer-events: none;
   z-index: 0;
 }
 
 .neko-log-row.is-info:hover::before {
-  transform: translateX(125%);
+  animation: neko-prism-sheen 1.05s cubic-bezier(0.37, 0, 0.63, 1) forwards;
 }
 
 .neko-log-row.is-info > * {
@@ -1525,7 +1598,6 @@ body,
 }
 
 .neko-log-row.is-info:hover {
-  transform: translateY(-0.5px);
   background:
     radial-gradient(circle at 0% 0%, rgba(142, 197, 252, 0.32) 0%, transparent 50%),
     radial-gradient(circle at 100% 100%, rgba(244, 143, 177, 0.22) 0%, transparent 50%),
@@ -1543,7 +1615,7 @@ body,
     ) border-box;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 1),
-    0 5px 16px rgba(129, 152, 232, 0.16);
+    0 4px 14px rgba(129, 152, 232, 0.14);
 }
 
 .neko-log-badge-info {
@@ -1602,11 +1674,13 @@ body,
 
 :root[data-theme="dark"] .neko-log-row.is-info::before {
   background: linear-gradient(
-    112deg,
-    transparent 18%,
-    rgba(191, 219, 254, 0.18) 45%,
-    rgba(192, 132, 252, 0.16) 56%,
-    transparent 78%
+    90deg,
+    transparent 0%,
+    rgba(125, 211, 252, 0.1) 22%,
+    rgba(224, 231, 255, 0.22) 50%,
+    rgba(192, 132, 252, 0.16) 72%,
+    rgba(244, 143, 177, 0.1) 86%,
+    transparent 100%
   );
 }
 
@@ -1699,4 +1773,197 @@ body,
 :root[data-theme="dark"] .neko-log-row.is-raw {
   background: rgba(34, 23, 50, 0.56);
   border-color: var(--line);
+}
+
+/* ==================== ENGINE STARTUP BANNER (TEXT-ONLY COLORING) ==================== */
+.neko-engine-banner {
+  position: relative;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.neko-banner-frame {
+  color: rgba(214, 82, 148, 0.72);
+  font-weight: 700;
+}
+
+.neko-banner-art-grad {
+  background: linear-gradient(96deg, #db3b7f 0%, #9b51e0 48%, #3b82f6 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  font-weight: 800;
+}
+
+.neko-banner-cat {
+  color: #e2588d;
+  font-weight: 800;
+}
+
+.neko-banner-ver {
+  background: linear-gradient(120deg, #e2588d 0%, #7c3aed 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  font-weight: 800;
+}
+
+.neko-banner-sub {
+  color: #6d4bb5;
+  font-weight: 700;
+}
+
+.neko-banner-key {
+  color: #c73c7a;
+  font-weight: 700;
+}
+
+.neko-banner-sep {
+  color: rgba(132, 96, 138, 0.65);
+  font-weight: 600;
+}
+
+.neko-banner-url {
+  color: #3b5bdb;
+  font-weight: 600;
+}
+
+.neko-banner-good {
+  color: #059669;
+  font-weight: 700;
+}
+
+.neko-banner-warn {
+  color: #d97706;
+  font-weight: 800;
+}
+
+.neko-banner-mods {
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .neko-banner-frame {
+  color: rgba(244, 143, 177, 0.66);
+}
+
+:root[data-theme="dark"] .neko-banner-art-grad {
+  background: linear-gradient(96deg, #ff8cc6 0%, #c084fc 48%, #67e8f9 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 8px rgba(192, 132, 252, 0.28));
+}
+
+:root[data-theme="dark"] .neko-banner-cat {
+  color: #f9a8d4;
+}
+
+:root[data-theme="dark"] .neko-banner-ver {
+  background: linear-gradient(120deg, #f9a8d4 0%, #67e8f9 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+:root[data-theme="dark"] .neko-banner-sub {
+  color: #d8b4fe;
+}
+
+:root[data-theme="dark"] .neko-banner-key {
+  color: #f48fb1;
+}
+
+:root[data-theme="dark"] .neko-banner-sep {
+  color: rgba(191, 163, 184, 0.56);
+}
+
+:root[data-theme="dark"] .neko-banner-url {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] .neko-banner-good {
+  color: #34d399;
+}
+
+:root[data-theme="dark"] .neko-banner-warn {
+  color: #fbbf24;
+}
+
+:root[data-theme="dark"] .neko-banner-mods {
+  color: #c4b5fd;
+}
+
+/* ==================== INTERACTIVE UI SPOTLIGHT TOUR ==================== */
+@keyframes neko-tour-ring-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.94),
+      0 0 0 5px rgba(226, 88, 141, 0.44),
+      0 0 24px rgba(168, 85, 247, 0.34);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.98),
+      0 0 0 8px rgba(226, 88, 141, 0.24),
+      0 0 32px rgba(96, 165, 250, 0.42);
+  }
+}
+
+@keyframes neko-tour-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Full-screen read-only shield: renders seamless SVG spotlight hole while blocking ALL clicks & wheel underneath */
+.neko-tour-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: auto;
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+}
+
+.neko-tour-ring {
+  position: fixed;
+  z-index: 82;
+  border-radius: 14px;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  animation: neko-tour-ring-pulse 2.2s ease-in-out infinite;
+}
+
+.neko-tour-card {
+  position: fixed;
+  z-index: 85;
+  width: 396px;
+  max-width: calc(100vw - 32px);
+  border-radius: 18px;
+  padding: 16px 18px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line-strong);
+  backdrop-filter: blur(22px) saturate(150%);
+  box-shadow:
+    var(--shadow-lg),
+    0 0 0 1px rgba(255, 255, 255, 0.55) inset;
+  animation: neko-tour-card-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-theme="dark"] .neko-tour-card {
+  box-shadow:
+    0 24px 56px rgba(6, 3, 18, 0.72),
+    0 0 0 1px rgba(255, 206, 224, 0.14) inset;
 }

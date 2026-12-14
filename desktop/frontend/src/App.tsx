@@ -7,6 +7,7 @@ import {
   BellRing,
   BookOpen,
   CheckCircle2,
+  Compass,
   Globe,
   History,
   House,
@@ -46,6 +47,7 @@ import EngineLogs from './pages/EngineLogs'
 import Tunnel from './pages/Tunnel'
 import Settings from './pages/Settings'
 import UsageGuideModal from './components/UsageGuideModal'
+import InteractiveTour from './components/InteractiveTour'
 import ChangelogModal from './components/ChangelogModal'
 import NekoTooltipLayer from './components/NekoTooltipLayer'
 
@@ -98,6 +100,7 @@ export default function App() {
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     return window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1'
   })
+  const [showTour, setShowTour] = useState(false)
   const [showChangelog, setShowChangelog] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)
   const [desktopIsAdmin, setDesktopIsAdmin] = useState(false)
@@ -691,7 +694,7 @@ export default function App() {
 
         <div className="neko-window-grip" aria-hidden="true" />
 
-        <div className="neko-sidebar-footer">
+        <div id="tour-sidebar-panic" className="neko-sidebar-footer">
           <button
             onClick={handlePanicToggle}
             className={`neko-btn w-full text-xs ${
@@ -781,8 +784,20 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => {
+                setShowGuide(false)
+                setShowChangelog(false)
+                setShowTour(true)
+              }}
+              data-tooltip="操作引导"
+              aria-label="操作引导"
+            >
+              <Compass className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => setShowGuide(true)}
-              data-tooltip="使用引导"
+              data-tooltip="快速使用文档"
               aria-label="打开使用引导"
             >
               <BookOpen className="h-3.5 w-3.5" />
@@ -1109,9 +1124,31 @@ export default function App() {
               setTab(target)
               setAnchorTick((n) => n + 1)
             }}
+            onStartTour={() => {
+              window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
+              setShowGuide(false)
+              setShowTour(true)
+            }}
           />,
           document.body,
         )}
+
+      <InteractiveTour
+        open={showTour && deviceTrust.pending.length === 0}
+        currentTab={tab}
+        onSelectTab={(target) => jumpToTab(target)}
+        onClose={(completed) => {
+          setShowTour(false)
+          window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
+          if (completed) {
+            jumpToTab('dashboard')
+            window.requestAnimationFrame(() => {
+              scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+            })
+            notify('ok', '已完成操作引导，已返回总览页')
+          }
+        }}
+      />
 
       {showChangelog &&
         deviceTrust.pending.length === 0 &&

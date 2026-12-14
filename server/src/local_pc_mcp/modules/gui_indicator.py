@@ -1,18 +1,24 @@
-"""Non-intrusive, click-through Windows system screen-edge aura & glass HUD
+"""Non-intrusive, click-through Windows system prismatic aurora perimeter & glass island HUD
 shown when NekoPilot MCP controls the local GUI.
 
 Visual design mirrors the NekoPilot desktop client (`desktop/frontend/src/index.css`):
-- Light theme (浅色樱花粉): frosted white-blush glass pill, #E2588D -> #F48FB1 sakura rim, soft rose shadow
-- Dark theme  (深色暮玫夜): frosted twilight-plum glass pill, #F48FB1 -> #C084FC rose-violet rim, deep shadow
+- Light theme (浅色樱花粉 × 晴空晶棱): translucent pearl-lavender-sky crystal glass island,
+  #E2588D -> #9B51E0 -> #4CA6FF tri-color prism rim, dual sakura-sky ambient shadow
+- Dark theme  (深色暮玫夜 × 星夜极光): frosted twilight-nebula glass island,
+  #F48FB1 -> #C084FC -> #38BDF8 aurora rim, deep plum-indigo shadow
 
 Windows system-level overlay effects (all click-through, non-activating, and excluded from screenshots
 via WDA_EXCLUDEFROMCAPTURE):
-1. Windows system screen 4-edge aurora border: 4 lightweight layered strip windows hugging the entire
-   Windows display perimeter (top / bottom / left / right) with soft inward feathered sakura glow,
-   luminous corner accents, breathing ambient pulse, and an animated top-edge sakura light wave.
-2. Top floating frosted glass pill banner with NekoPilot brand icon, breathing emerald status dot,
-   gliding top rim sheen, styled panic hotkey chip, remaining-time bar, and slide+fade transitions.
-3. Expanding double sakura ripple ring at the target screen coordinate on mouse actions.
+1. Windows system screen 4-edge prismatic aurora perimeter: 4 lightweight layered strip windows
+   framing the entire display with seamless tri-color Sakura->Violet->Sky Cyan feathered glow,
+   luminous corner sparkles, breathing ambient pulse, and dual orbiting aurora comets gliding
+   clockwise around all 4 screen edges.
+2. Top floating "Aurora Prism Island" frosted glass HUD with NekoPilot brand icon encircled by a
+   rotating orbital light arc, live 3-bar AI activity waveform, mini AI prism badge, diagonal
+   holographic glass sheen, styled panic hotkey capsule, tri-color countdown bar with glowing
+   comet tip, and springy slide+fade transitions.
+3. 2x-supersampled Sakura Starburst & Dual-Prism click ripple with rotating 4-point crystal star
+   and floating starlight particles at the target screen coordinate on mouse actions.
 """
 
 from __future__ import annotations
@@ -55,49 +61,69 @@ _WM_APP_SHOW = 0x8001
 _WM_APP_HIDE = 0x8002
 _WM_APP_THEME = 0x8003
 _TIMER_ID = 1001
-_FRAME_INTERVAL_MS = 33  # ~30 FPS while animating, killed immediately when idle
-_ENTER_DURATION_SEC = 0.24
+_FRAME_INTERVAL_MS = 28  # ~36 FPS while animating, killed immediately when idle
+_ENTER_DURATION_SEC = 0.28
 _EXIT_DURATION_SEC = 0.26
-_RIPPLE_DURATION_SEC = 0.65
+_RIPPLE_DURATION_SEC = 0.70
 
 _PALETTES: dict[str, dict[str, tuple[int, ...]]] = {
     "light": {
-        "bg_top": (255, 255, 255, 246),
-        "bg_bottom": (255, 242, 247, 242),
-        "glint": (255, 255, 255, 235),
-        "border_a": (226, 88, 141, 220),   # #E2588D
-        "border_b": (244, 143, 177, 230),  # #F48FB1
-        "shadow": (176, 62, 110, 64),
-        "brand": (226, 88, 141, 255),
-        "ink": (54, 28, 42, 255),          # #361C2A
-        "muted": (146, 102, 122, 230),
-        "dot": (14, 165, 122, 255),        # #0EA57A
-        "chip_bg": (226, 88, 141, 28),
-        "chip_border": (226, 88, 141, 92),
-        "chip_text": (196, 48, 106, 255),
-        "edge_a": (226, 88, 141, 255),     # #E2588D
-        "edge_b": (244, 143, 177, 255),    # #F48FB1
-        "edge_glint": (255, 228, 240, 255),
+        "bg_top": (255, 253, 254, 252),
+        "bg_mid": (249, 245, 255, 250),
+        "bg_bottom": (242, 249, 255, 248),
+        "glint": (255, 255, 255, 245),
+        "border_a": (226, 88, 141, 238),    # #E2588D Sakura Rose
+        "border_b": (155, 81, 224, 236),    # #9B51E0 Orchid Violet
+        "border_c": (76, 166, 255, 240),    # #4CA6FF Sky Crystal
+        "shadow": (176, 62, 110, 68),
+        "shadow_b": (96, 130, 236, 52),
+        "brand": (212, 46, 116, 255),
+        "brand_b": (139, 76, 226, 255),
+        "ai_bg": (147, 75, 226, 36),
+        "ai_border": (147, 75, 226, 128),
+        "ai_text": (104, 38, 196, 255),
+        "ink": (36, 18, 42, 255),
+        "muted": (122, 92, 118, 255),
+        "dot": (14, 165, 122, 255),         # #0EA57A Emerald
+        "dot_b": (56, 189, 248, 255),       # #38BDF8 Sky Cyan
+        "chip_bg": (226, 88, 141, 30),
+        "chip_border": (226, 88, 141, 138),
+        "chip_text": (178, 28, 90, 255),
+        "chip_dot": (225, 29, 72, 255),
+        "edge_a": (226, 88, 141, 255),      # #E2588D Sakura
+        "edge_b": (168, 85, 247, 255),      # #A855F7 Orchid
+        "edge_c": (96, 165, 250, 255),      # #60A5FA Sky Crystal
+        "edge_glint": (255, 246, 254, 255),
         "ripple_core": (255, 255, 255, 255),
     },
     "dark": {
-        "bg_top": (48, 33, 70, 244),       # #302146
-        "bg_bottom": (33, 22, 50, 240),    # #211632
-        "glint": (255, 206, 224, 56),
-        "border_a": (244, 143, 177, 224),  # #F48FB1
-        "border_b": (192, 132, 252, 230),  # #C084FC
-        "shadow": (10, 4, 18, 150),
-        "brand": (244, 143, 177, 255),
-        "ink": (253, 242, 247, 255),       # #FDF2F7
-        "muted": (191, 163, 184, 230),
-        "dot": (52, 211, 153, 255),        # #34D399
-        "chip_bg": (244, 143, 177, 42),
-        "chip_border": (244, 143, 177, 112),
-        "chip_text": (253, 212, 230, 255),
-        "edge_a": (244, 143, 177, 255),    # #F48FB1
-        "edge_b": (192, 132, 252, 255),    # #C084FC
-        "edge_glint": (255, 235, 246, 255),
-        "ripple_core": (255, 235, 244, 255),
+        "bg_top": (38, 25, 62, 250),        # #26193E Twilight Plum
+        "bg_mid": (30, 22, 54, 248),        # #1E1636 Starlight Indigo
+        "bg_bottom": (21, 28, 56, 248),     # #151C38 Deep Aurora Navy
+        "glint": (235, 222, 255, 78),
+        "border_a": (244, 143, 177, 244),   # #F48FB1 Rose Sakura
+        "border_b": (192, 132, 252, 244),   # #C084FC Neon Violet
+        "border_c": (56, 189, 248, 244),    # #38BDF8 Aurora Cyan
+        "shadow": (10, 4, 20, 170),
+        "shadow_b": (32, 18, 72, 124),
+        "brand": (251, 176, 216, 255),
+        "brand_b": (192, 132, 252, 255),
+        "ai_bg": (192, 132, 252, 54),
+        "ai_border": (192, 132, 252, 155),
+        "ai_text": (243, 232, 255, 255),
+        "ink": (255, 248, 252, 255),
+        "muted": (198, 176, 212, 255),
+        "dot": (52, 211, 153, 255),         # #34D399
+        "dot_b": (103, 232, 249, 255),      # #67E8F9
+        "chip_bg": (244, 143, 177, 44),
+        "chip_border": (244, 143, 177, 150),
+        "chip_text": (255, 228, 240, 255),
+        "chip_dot": (251, 113, 133, 255),
+        "edge_a": (244, 143, 177, 255),     # #F48FB1 Rose
+        "edge_b": (192, 132, 252, 255),     # #C084FC Violet
+        "edge_c": (56, 189, 248, 255),      # #38BDF8 Cyan
+        "edge_glint": (240, 250, 255, 255),
+        "ripple_core": (255, 242, 252, 255),
     },
 }
 
@@ -155,6 +181,11 @@ def _ease_out_cubic(t: float) -> float:
     return 1.0 - x * x * x
 
 
+def _ease_out_back(t: float, overshoot: float = 1.35) -> float:
+    x = _clamp(t) - 1.0
+    return 1.0 + (overshoot + 1.0) * (x * x * x) + overshoot * (x * x)
+
+
 def _ease_in_cubic(t: float) -> float:
     x = _clamp(t)
     return x * x * x
@@ -177,6 +208,35 @@ def _lerp_color(
         a2 = c2[3] if len(c2) > 3 else 255
         a = int(round(a1 + (a2 - a1) * k))
     return (r, g, b, a)
+
+
+def _sample_tri_gradient(
+    c_a: tuple[int, ...],
+    c_b: tuple[int, ...],
+    c_c: tuple[int, ...],
+    t: float,
+    alpha_override: int | None = None,
+) -> tuple[int, int, int, int]:
+    k = _clamp(t)
+    if k <= 0.5:
+        return _lerp_color(c_a, c_b, k * 2.0, alpha_override=alpha_override)
+    return _lerp_color(c_b, c_c, (k - 0.5) * 2.0, alpha_override=alpha_override)
+
+
+def _sample_cyclic_aurora(
+    c_a: tuple[int, ...],
+    c_b: tuple[int, ...],
+    c_c: tuple[int, ...],
+    phase: float,
+    alpha_override: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Seamless 3-stop cyclic color wheel (A -> B -> C -> A) for continuous perimeter glow."""
+    p = (phase % 1.0) * 3.0
+    if p < 1.0:
+        return _lerp_color(c_a, c_b, p, alpha_override=alpha_override)
+    if p < 2.0:
+        return _lerp_color(c_b, c_c, p - 1.0, alpha_override=alpha_override)
+    return _lerp_color(c_c, c_a, p - 2.0, alpha_override=alpha_override)
 
 
 def _should_skip_os_overlay() -> bool:
@@ -509,6 +569,25 @@ class _GlassRenderer:
         self._edges_cache_key: tuple[Any, ...] | None = None
         self._edges_imgs: dict[str, Any] = {}
 
+    @staticmethod
+    def _draw_four_point_star(
+        draw: Any,
+        cx: float,
+        cy: float,
+        outer_r: float,
+        inner_r: float,
+        angle_rad: float,
+        fill: tuple[int, int, int, int],
+    ) -> None:
+        if outer_r <= 0.5:
+            return
+        pts: list[tuple[float, float]] = []
+        for idx in range(8):
+            r = outer_r if idx % 2 == 0 else inner_r
+            ang = angle_rad + idx * (math.pi / 4.0)
+            pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+        draw.polygon(pts, fill=fill)
+
     def _font(self, weight: str, px: int) -> Any:
         from PIL import ImageFont  # type: ignore
 
@@ -652,47 +731,66 @@ class _GlassRenderer:
 
         pal = _PALETTES.get(theme, _PALETTES["light"])
         s = max(1.0, float(scale))
-        pad_x = int(round(16 * s))
-        pad_top = int(round(10 * s))
-        pad_bottom = int(round(18 * s))
-        pill_h = int(round(42 * s))
-        avatar_sz = int(round(24 * s))
+        pad_x = int(round(18 * s))
+        pad_top = int(round(12 * s))
+        pad_bottom = int(round(20 * s))
+        pill_h = int(round(44 * s))
+        avatar_sz = int(round(25 * s))
 
         f_brand = self._font("bold", int(round(13.5 * s)))
-        f_body = self._font("regular", int(round(13 * s)))
-        f_chip = self._font("mono", int(round(11 * s)))
+        f_tag = self._font("bold", int(round(10.5 * s)))
+        f_body = self._font("regular", int(round(13.2 * s)))
+        f_chip = self._font("mono", int(round(11.0 * s)))
 
         scratch = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         sd = ImageDraw.Draw(scratch)
 
         brand_label = "NekoPilot"
+        tag_label = "AI 操控"
         chip_label = f"{hotkey_text} 急停" if hotkey_text else ""
 
         brand_w, _ = self._text_size(sd, brand_label, f_brand)
+        tag_text_w, _ = self._text_size(sd, tag_label, f_tag)
+        tag_pad_x = int(round(8 * s))
+        tag_w = tag_text_w + tag_pad_x * 2
+        tag_h = int(round(20 * s))
+
         chip_text_w, _ = self._text_size(sd, chip_label, f_chip) if chip_label else (0, 0)
+        chip_dot_r = max(2, int(round(2.6 * s)))
+        chip_dot_gap = int(round(6 * s))
         chip_pad_x = int(round(10 * s))
-        chip_w = (chip_text_w + chip_pad_x * 2) if chip_label else 0
-        chip_h = int(round(24 * s))
+        chip_w = (chip_pad_x + chip_dot_r * 2 + chip_dot_gap + chip_text_w + chip_pad_x) if chip_label else 0
+        chip_h = int(round(25 * s))
 
-        left_pad = int(round(10 * s))
+        left_pad = int(round(11 * s))
         right_pad = int(round(10 * s))
-        gap_sm = int(round(8 * s))
+        gap_sm = int(round(7 * s))
         gap_md = int(round(10 * s))
-        dot_slot = int(round(14 * s))
+        wave_slot = int(round(18 * s))
 
-        fixed_w = left_pad + avatar_sz + gap_sm + dot_slot + int(round(4 * s)) + brand_w + gap_sm
+        fixed_w = (
+            left_pad
+            + avatar_sz
+            + gap_sm
+            + wave_slot
+            + int(round(5 * s))
+            + brand_w
+            + int(round(7 * s))
+            + tag_w
+            + int(round(7 * s))
+        )
         if chip_w > 0:
             fixed_w += gap_md + chip_w
         fixed_w += right_pad
 
-        max_pill_w = min(int(round(680 * s)), max(int(round(360 * s)), max_screen_w - pad_x * 2 - 24))
-        avail_action_w = max(int(round(80 * s)), max_pill_w - fixed_w - int(round(14 * s)))
+        max_pill_w = min(int(round(760 * s)), max(int(round(390 * s)), max_screen_w - pad_x * 2 - 24))
+        avail_action_w = max(int(round(88 * s)), max_pill_w - fixed_w - int(round(14 * s)))
         action_clean = self._truncate_text(sd, action_text or "AI 正在操控桌面", f_body, avail_action_w)
         action_w, _ = self._text_size(sd, action_clean, f_body)
 
         sep_w, _ = self._text_size(sd, "·", f_body)
-        pill_w = min(max_pill_w, fixed_w + sep_w + gap_sm + action_w + int(round(4 * s)))
-        pill_w = max(pill_w, int(round(320 * s)))
+        pill_w = min(max_pill_w, fixed_w + sep_w + int(round(7 * s)) + action_w + int(round(6 * s)))
+        pill_w = max(pill_w, int(round(350 * s)))
 
         canvas_w = pill_w + pad_x * 2
         canvas_h = pill_h + pad_top + pad_bottom
@@ -702,19 +800,25 @@ class _GlassRenderer:
 
         canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 
-        # 1. Soft rose / twilight drop shadow
+        # 1. Dual-tone Sakura-Rose & Sky-Indigo ambient drop shadow
         shadow_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
         sd_draw = ImageDraw.Draw(shadow_layer)
-        sh_off = int(round(4 * s))
+        sh_off = int(round(4.5 * s))
+        mid_x = (px0 + px1) // 2
         sd_draw.rounded_rectangle(
-            (px0 + 1, py0 + sh_off, px1 - 1, py1 + sh_off),
+            (px0 + 2, py0 + sh_off, mid_x + int(round(24 * s)), py1 + sh_off),
             radius=radius,
             fill=pal["shadow"],
         )
-        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(3.0, 6.5 * s)))
+        sd_draw.rounded_rectangle(
+            (mid_x - int(round(24 * s)), py0 + sh_off, px1 - 2, py1 + sh_off),
+            radius=radius,
+            fill=pal["shadow_b"],
+        )
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(3.5, 7.5 * s)))
         canvas.alpha_composite(shadow_layer)
 
-        # 2. Vertical frosted glass pill fill (2x supersampled mask)
+        # 2. 2x supersampled Prismatic Crystal Glass pill fill
         ss = 2
         mask_hi = Image.new("L", (pill_w * ss, pill_h * ss), 0)
         ImageDraw.Draw(mask_hi).rounded_rectangle(
@@ -726,37 +830,46 @@ class _GlassRenderer:
 
         fill_img = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
         fd = ImageDraw.Draw(fill_img)
-        bg_top = pal["bg_top"]
-        bg_bot = pal["bg_bottom"]
+        bg_top, bg_mid, bg_bot = pal["bg_top"], pal["bg_mid"], pal["bg_bottom"]
         for row in range(pill_h):
             t = row / max(1, pill_h - 1)
-            fd.line((0, row, pill_w - 1, row), fill=_lerp_color(bg_top, bg_bot, t))
+            fd.line((0, row, pill_w - 1, row), fill=_sample_tri_gradient(bg_top, bg_mid, bg_bot, t))
+
+        # Soft internal aurora nebula orbs (rose left, violet center, sky-cyan right)
         tint_layer = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
         td = ImageDraw.Draw(tint_layer)
+        a_orb = 28 if theme == "light" else 42
         td.ellipse(
-            (-int(round(20 * s)), -int(round(12 * s)), int(round(140 * s)), pill_h + int(round(14 * s))),
-            fill=(pal["brand"][0], pal["brand"][1], pal["brand"][2], 24 if theme == "light" else 34),
+            (-int(round(24 * s)), -int(round(14 * s)), int(round(150 * s)), pill_h + int(round(16 * s))),
+            fill=(pal["border_a"][0], pal["border_a"][1], pal["border_a"][2], a_orb),
         )
-        tint_layer = tint_layer.filter(ImageFilter.GaussianBlur(radius=max(4.0, 12.0 * s)))
+        td.ellipse(
+            (pill_w // 2 - int(round(90 * s)), -int(round(16 * s)), pill_w // 2 + int(round(90 * s)), pill_h + int(round(12 * s))),
+            fill=(pal["border_b"][0], pal["border_b"][1], pal["border_b"][2], max(16, a_orb - 8)),
+        )
+        td.ellipse(
+            (pill_w - int(round(155 * s)), -int(round(14 * s)), pill_w + int(round(24 * s)), pill_h + int(round(16 * s))),
+            fill=(pal["border_c"][0], pal["border_c"][1], pal["border_c"][2], a_orb),
+        )
+        tint_layer = tint_layer.filter(ImageFilter.GaussianBlur(radius=max(5.0, 14.0 * s)))
         fill_img.alpha_composite(tint_layer)
         fill_img.putalpha(
             Image.composite(fill_img.getchannel("A"), Image.new("L", (pill_w, pill_h), 0), pill_mask)
         )
         canvas.alpha_composite(fill_img, (px0, py0))
 
-        # 3. Inner top specular glint line + horizontal gradient sakura border (2x supersampled)
+        # 3. Tri-color prismatic crystal border + top inner specular bevel (2x supersampled)
         rim_hi = Image.new("RGBA", (pill_w * ss, pill_h * ss), (0, 0, 0, 0))
         grad_hi = Image.new("RGBA", (pill_w * ss, pill_h * ss), (0, 0, 0, 0))
         gd = ImageDraw.Draw(grad_hi)
-        b_a, b_b = pal["border_a"], pal["border_b"]
+        b_a, b_b, b_c = pal["border_a"], pal["border_b"], pal["border_c"]
         for col in range(pill_w * ss):
             t = col / max(1, pill_w * ss - 1)
-            mix = math.sin(t * math.pi)
-            gd.line((col, 0, col, pill_h * ss - 1), fill=_lerp_color(b_a, b_b, mix))
+            gd.line((col, 0, col, pill_h * ss - 1), fill=_sample_tri_gradient(b_a, b_b, b_c, t))
 
         stroke_mask_hi = Image.new("L", (pill_w * ss, pill_h * ss), 0)
         smd = ImageDraw.Draw(stroke_mask_hi)
-        bw = max(2, int(round(1.5 * s * ss)))
+        bw = max(2, int(round(1.6 * s * ss)))
         smd.rounded_rectangle(
             (1, 1, pill_w * ss - 2, pill_h * ss - 2),
             radius=radius * ss - 1,
@@ -771,7 +884,7 @@ class _GlassRenderer:
             (bw + 1, bw + 1, pill_w * ss - bw - 2, pill_h * ss - bw - 2),
             radius=max(2, radius * ss - bw - 1),
             outline=pal["glint"],
-            width=max(1, int(round(1.0 * s * ss))),
+            width=max(1, int(round(1.1 * s * ss))),
         )
         glint_alpha = glint_hi.getchannel("A")
         fade_mask = Image.new("L", (pill_w * ss, pill_h * ss), 0)
@@ -789,44 +902,92 @@ class _GlassRenderer:
         canvas.alpha_composite(rim_img, (px0, py0))
 
         # 4. Brand avatar icon (mark.png)
-        draw = ImageDraw.Draw(canvas)
         cy = py0 + pill_h // 2
         cur_x = px0 + left_pad
+        avatar_cx = cur_x + avatar_sz // 2
+        avatar_cy = cy
         avatar = self._brand_avatar(avatar_sz, theme)
         canvas.alpha_composite(avatar, (cur_x, cy - avatar_sz // 2))
         cur_x += avatar_sz + gap_sm
 
-        dot_cx = cur_x + dot_slot // 2
-        dot_cy = cy
-        cur_x += dot_slot + int(round(4 * s))
+        # Slot for live 3-bar AI activity waveform
+        wave_cx = cur_x + wave_slot // 2
+        wave_cy = cy
+        cur_x += wave_slot + int(round(5 * s))
 
-        # 5. Brand title + separator + action label
-        draw.text((cur_x, cy), brand_label, font=f_brand, fill=pal["brand"], anchor="lm")
-        cur_x += brand_w + int(round(6 * s))
-        draw.text((cur_x, cy), "·", font=f_body, fill=pal["muted"], anchor="lm")
-        cur_x += sep_w + int(round(6 * s))
-        draw.text((cur_x, cy), action_clean, font=f_body, fill=pal["ink"], anchor="lm")
+        # 5. Composite crisp 2x-supersampled badge/chip capsules & anti-aliased text via alpha_composite
+        # (NEVER draw semi-transparent fills directly onto `canvas` with ImageDraw, or RGBA overwrite
+        # would punch transparent holes through the frosted glass background!)
+        badge_hi = Image.new("RGBA", (canvas_w * ss, canvas_h * ss), (0, 0, 0, 0))
+        bd_hi = ImageDraw.Draw(badge_hi)
+        text_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        td_txt = ImageDraw.Draw(text_layer)
 
-        # 6. Panic hotkey capsule chip
+        # Brand title
+        td_txt.text((cur_x, cy), brand_label, font=f_brand, fill=pal["brand"], anchor="lm")
+        cur_x += brand_w + int(round(7 * s))
+
+        # AI prism tag capsule (2x supersampled)
+        tag_x0, tag_x1 = cur_x, cur_x + tag_w
+        tag_y0 = cy - tag_h // 2
+        tag_y1 = tag_y0 + tag_h
+        bd_hi.rounded_rectangle(
+            (tag_x0 * ss, tag_y0 * ss, tag_x1 * ss, tag_y1 * ss),
+            radius=(tag_h * ss) // 2,
+            fill=pal["ai_bg"],
+            outline=pal["ai_border"],
+            width=max(2, int(round(1.1 * s * ss))),
+        )
+        td_txt.text(
+            ((tag_x0 + tag_x1) // 2, cy),
+            tag_label,
+            font=f_tag,
+            fill=pal["ai_text"],
+            anchor="mm",
+        )
+        cur_x += tag_w + int(round(7 * s))
+
+        # Separator + action label
+        td_txt.text((cur_x, cy), "·", font=f_body, fill=pal["muted"], anchor="lm")
+        cur_x += sep_w + int(round(7 * s))
+        td_txt.text((cur_x, cy), action_clean, font=f_body, fill=pal["ink"], anchor="lm")
+
+        # 6. Panic hotkey capsule chip with crisp alert dot (2x supersampled)
+        chip_box = None
         if chip_w > 0:
             cx1 = px1 - right_pad
             cx0 = cx1 - chip_w
             cy0 = cy - chip_h // 2
             cy1 = cy0 + chip_h
-            draw.rounded_rectangle(
-                (cx0, cy0, cx1, cy1),
-                radius=chip_h // 2,
+            chip_box = (cx0, cy0, cx1, cy1)
+            bd_hi.rounded_rectangle(
+                (cx0 * ss, cy0 * ss, cx1 * ss, cy1 * ss),
+                radius=(chip_h * ss) // 2,
                 fill=pal["chip_bg"],
                 outline=pal["chip_border"],
-                width=max(1, int(round(1.0 * s))),
+                width=max(2, int(round(1.1 * s * ss))),
             )
-            draw.text(
-                ((cx0 + cx1) // 2, cy),
+            cdot_x = cx0 + chip_pad_x + chip_dot_r
+            bd_hi.ellipse(
+                (
+                    (cdot_x - chip_dot_r) * ss,
+                    (cy - chip_dot_r) * ss,
+                    (cdot_x + chip_dot_r) * ss,
+                    (cy + chip_dot_r) * ss,
+                ),
+                fill=pal["chip_dot"],
+            )
+            td_txt.text(
+                (cdot_x + chip_dot_r + chip_dot_gap, cy),
                 chip_label,
                 font=f_chip,
                 fill=pal["chip_text"],
-                anchor="mm",
+                anchor="lm",
             )
+
+        badge_layer = badge_hi.resize((canvas_w, canvas_h), Image.Resampling.LANCZOS)
+        canvas.alpha_composite(badge_layer)
+        canvas.alpha_composite(text_layer)
 
         metrics = {
             "canvas_w": canvas_w,
@@ -837,8 +998,14 @@ class _GlassRenderer:
             "py1": py1,
             "pill_w": pill_w,
             "pill_h": pill_h,
-            "dot_cx": dot_cx,
-            "dot_cy": dot_cy,
+            "pill_mask": pill_mask,
+            "avatar_cx": avatar_cx,
+            "avatar_cy": avatar_cy,
+            "avatar_r": avatar_sz / 2.0,
+            "wave_cx": wave_cx,
+            "wave_cy": wave_cy,
+            "tag_box": (tag_x0, tag_y0, tag_x1, tag_y1),
+            "chip_box": chip_box,
             "scale": s,
             "theme": theme,
         }
@@ -858,65 +1025,130 @@ class _GlassRenderer:
         elapsed_sec: float,
         progress_remaining: float,
     ) -> tuple[Any, int, int]:
-        """Compose one animated frame on top of the cached glass banner base."""
+        """Compose one animated Aurora Prism Island frame on top of the cached glass base."""
         from PIL import Image, ImageDraw  # type: ignore
 
         base, m = self._build_banner_base(action_text, hotkey_text, theme, scale, max_screen_w)
         frame = base.copy()
         pal = _PALETTES.get(theme, _PALETTES["light"])
         s = m["scale"]
+        px0, py0, px1, py1 = m["px0"], m["py0"], m["px1"], m["py1"]
+        pill_w, pill_h = m["pill_w"], m["pill_h"]
 
         fx = Image.new("RGBA", frame.size, (0, 0, 0, 0))
         fd = ImageDraw.Draw(fx)
 
-        # A. Animated breathing emerald status dot + halo
-        dot_cx, dot_cy = m["dot_cx"], m["dot_cy"]
-        pulse = (math.sin(elapsed_sec * 4.5) + 1.0) * 0.5
-        halo_r = int(round((4.5 + pulse * 4.2) * s))
-        halo_alpha = int(round(115 * (1.0 - pulse * 0.72)))
-        dot_col = pal["dot"]
-        fd.ellipse(
-            (dot_cx - halo_r, dot_cy - halo_r, dot_cx + halo_r, dot_cy + halo_r),
-            fill=(dot_col[0], dot_col[1], dot_col[2], halo_alpha),
-        )
-        core_r = max(3, int(round(3.8 * s)))
-        fd.ellipse(
-            (dot_cx - core_r, dot_cy - core_r, dot_cx + core_r, dot_cy + core_r),
-            fill=dot_col,
-        )
+        # A. Rotating prismatic orbital arc + starlight head around NekoPilot avatar
+        acx, acy = m["avatar_cx"], m["avatar_cy"]
+        orbit_r = m["avatar_r"] + 2.2 * s
+        arc_steps = 18
+        base_deg = (elapsed_sec * 165.0) % 360.0
+        arc_span_deg = 210.0
+        for i in range(arc_steps):
+            t0 = i / arc_steps
+            t1 = (i + 1) / arc_steps
+            a0 = math.radians(base_deg + t0 * arc_span_deg)
+            a1 = math.radians(base_deg + t1 * arc_span_deg)
+            alpha = int(round(235 * (t1 ** 1.5)))
+            col = _sample_tri_gradient(pal["border_a"], pal["border_b"], pal["border_c"], t1, alpha_override=alpha)
+            fd.line(
+                (
+                    acx + math.cos(a0) * orbit_r,
+                    acy + math.sin(a0) * orbit_r,
+                    acx + math.cos(a1) * orbit_r,
+                    acy + math.sin(a1) * orbit_r,
+                ),
+                fill=col,
+                width=max(2, int(round(1.9 * s))),
+            )
+        head_ang = math.radians(base_deg + arc_span_deg)
+        hx = acx + math.cos(head_ang) * orbit_r
+        hy = acy + math.sin(head_ang) * orbit_r
+        hr = max(1.6, 2.1 * s)
+        fd.ellipse((hx - hr, hy - hr, hx + hr, hy + hr), fill=(255, 255, 255, 245))
 
-        # B. Sakura light sheen gliding along the top rim
-        px0, py0, px1, py1 = m["px0"], m["py0"], m["px1"], m["py1"]
-        pill_w = m["pill_w"]
-        sheen_phase = (elapsed_sec * 0.48) % 1.0
-        sheen_span = int(round(78 * s))
-        sheen_x = px0 + int(round((pill_w - sheen_span) * sheen_phase))
-        sheen_inset = int(round(16 * s))
-        sx0 = max(px0 + sheen_inset, sheen_x)
-        sx1 = min(px1 - sheen_inset, sheen_x + sheen_span)
-        if sx1 > sx0 + 4:
-            mid = (sx0 + sx1) / 2.0
-            half = max(1.0, (sx1 - sx0) / 2.0)
-            glint_rgb = pal["border_b"] if theme == "light" else (255, 232, 244)
-            bar_h = max(1, int(round(1.6 * s)))
-            for x in range(sx0, sx1):
-                falloff = max(0.0, 1.0 - abs(x - mid) / half)
-                a = int(round(150 * falloff * falloff))
-                fd.line((x, py0 + 1, x, py0 + 1 + bar_h), fill=(glint_rgb[0], glint_rgb[1], glint_rgb[2], a))
+        # B. Live 3-bar AI activity harmonic waveform
+        wcx, wcy = m["wave_cx"], m["wave_cy"]
+        bar_w = max(2, int(round(2.4 * s)))
+        bar_gap = int(round(4.4 * s))
+        for idx, phase_off in enumerate((-0.9, 0.0, 0.95)):
+            osc = (math.sin(elapsed_sec * 6.8 + phase_off) + 1.0) * 0.5
+            half_h = int(round((3.0 + osc * 5.2) * s))
+            bx = wcx + (idx - 1) * bar_gap
+            bar_col = _lerp_color(pal["dot"], pal["dot_b"], idx / 2.0)
+            fd.rounded_rectangle(
+                (bx - bar_w // 2, wcy - half_h, bx + (bar_w + 1) // 2, wcy + half_h),
+                radius=max(1, bar_w // 2),
+                fill=bar_col,
+            )
 
-        # C. Remaining-time progress accent bar along the bottom inner rim
+        # C. Diagonal 18-degree holographic prism glass sheen gliding smoothly across the pill
+        sheen_cycle = (elapsed_sec * 0.42) % 1.35
+        if sheen_cycle <= 1.0:
+            sheen_img = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
+            sh_d = ImageDraw.Draw(sheen_img)
+            beam_w = int(round(88 * s))
+            skew_dx = int(round(pill_h * 0.36))
+            center_x = -beam_w + int(round((pill_w + beam_w * 2) * sheen_cycle))
+            half_b = max(1.0, beam_w / 2.0)
+            peak_a = 62 if theme == "light" else 44
+            for dx in range(-beam_w // 2, beam_w // 2, 2):
+                falloff = max(0.0, 1.0 - abs(dx) / half_b)
+                smooth = falloff * falloff * (3.0 - 2.0 * falloff)
+                a = int(round(peak_a * smooth))
+                if a <= 1:
+                    continue
+                x_top = center_x + dx + skew_dx
+                x_bot = center_x + dx - skew_dx
+                col = _lerp_color(pal["glint"], pal["border_c"], abs(dx) / half_b * 0.35, alpha_override=a)
+                sh_d.line((x_top, 0, x_bot, pill_h - 1), fill=col, width=2)
+            sheen_img.putalpha(
+                Image.composite(sheen_img.getchannel("A"), Image.new("L", (pill_w, pill_h), 0), m["pill_mask"])
+            )
+            fx.alpha_composite(sheen_img, (px0, py0))
+
+        # D. Tri-color remaining-time progress accent bar + glowing starlight tip
         rem = _clamp(progress_remaining)
         bar_inset = int(round(20 * s))
         bar_max_w = max(0, pill_w - bar_inset * 2)
-        bar_w = int(round(bar_max_w * rem))
-        if bar_w >= 4:
+        bar_w_px = int(round(bar_max_w * rem))
+        if bar_w_px >= 4:
             bx0 = px0 + bar_inset
-            by1 = py1 - max(2, int(round(2.5 * s)))
-            by0 = by1 - max(2, int(round(2.0 * s)))
-            fd.rounded_rectangle(
-                (bx0, by0, bx0 + bar_w, by1),
-                radius=max(1, (by1 - by0) // 2),
-                fill=(pal["brand"][0], pal["brand"][1], pal["brand"][2], 155 if theme == "light" else 190),
+            by1 = py1 - max(2, int(round(2.6 * s)))
+            by0 = by1 - max(2, int(round(2.2 * s)))
+            bar_h_px = max(2, by1 - by0)
+            bar_img = Image.new("RGBA", (bar_w_px, bar_h_px), (0, 0, 0, 0))
+            bd = ImageDraw.Draw(bar_img)
+            bar_a = 195 if theme == "light" else 225
+            for col_i in range(bar_w_px):
+                t = col_i / max(1, bar_max_w - 1)
+                c = _sample_tri_gradient(
+                    pal["border_a"], pal["border_b"], pal["border_c"], t, alpha_override=bar_a
+                )
+                bd.line((col_i, 0, col_i, bar_h_px - 1), fill=c)
+            bmask = Image.new("L", (bar_w_px, bar_h_px), 0)
+            ImageDraw.Draw(bmask).rounded_rectangle(
+                (0, 0, bar_w_px - 1, bar_h_px - 1),
+                radius=max(1, bar_h_px // 2),
+                fill=255,
+            )
+            bar_img.putalpha(
+                Image.composite(bar_img.getchannel("A"), Image.new("L", (bar_w_px, bar_h_px), 0), bmask)
+            )
+            fx.alpha_composite(bar_img, (bx0, by0))
+
+            # Glowing star comet head at the leading edge of the countdown bar
+            tip_x = bx0 + bar_w_px
+            tip_y = (by0 + by1) / 2.0
+            glow_r = max(3, int(round(4.5 * s)))
+            fd.ellipse(
+                (tip_x - glow_r, tip_y - glow_r, tip_x + glow_r, tip_y + glow_r),
+                fill=(pal["border_c"][0], pal["border_c"][1], pal["border_c"][2], 125),
+            )
+            core_r = max(1.5, 2.1 * s)
+            fd.ellipse(
+                (tip_x - core_r, tip_y - core_r, tip_x + core_r, tip_y + core_r),
+                fill=(255, 255, 255, 250),
             )
 
         frame.alpha_composite(fx)
@@ -929,11 +1161,11 @@ class _GlassRenderer:
         theme: str,
         scale: float,
     ) -> tuple[dict[str, Any], int]:
-        """Build 4 lightweight feathered sakura/rose-plum aura strips framing the entire Windows display."""
+        """Build 4 prismatic Sakura->Violet->Sky Cyan aurora aura strips framing the entire display."""
         from PIL import Image, ImageDraw  # type: ignore
 
         s = max(1.0, float(scale))
-        thickness = max(14, int(round(18 * s)))
+        thickness = max(16, int(round(20 * s)))
         rim_px = max(2, int(round(2.5 * s)))
         inner_h = max(1, screen_h - thickness * 2)
         key = (screen_w, screen_h, thickness, theme, round(s, 2))
@@ -941,84 +1173,104 @@ class _GlassRenderer:
             return self._edges_imgs, thickness
 
         pal = _PALETTES.get(theme, _PALETTES["light"])
-        c_a = pal["edge_a"]
-        c_b = pal["edge_b"]
-        max_glow_alpha = 112 if theme == "light" else 128
+        c_a, c_b, c_c = pal["edge_a"], pal["edge_b"], pal["edge_c"]
+        max_glow_alpha = 118 if theme == "light" else 138
+        perim = max(1.0, float(2 * screen_w + 2 * screen_h))
 
         def _depth_alpha(d: int) -> int:
             if d < rim_px:
-                return 232 if d == 0 else 205
+                return 240 if d == 0 else 212
             t = (d - rim_px + 1) / max(1, thickness - rim_px)
-            # Smooth cubic fade to 0 so the Windows screen aura dissolves invisibly inward
             falloff = max(0.0, 1.0 - t)
-            return int(round(max_glow_alpha * (falloff ** 2.4)))
+            return int(round(max_glow_alpha * (falloff ** 2.35)))
 
-        # Top & Bottom strips (width=screen_w, height=thickness)
         top_img = Image.new("RGBA", (screen_w, thickness), (0, 0, 0, 0))
         bot_img = Image.new("RGBA", (screen_w, thickness), (0, 0, 0, 0))
         td = ImageDraw.Draw(top_img)
         bd = ImageDraw.Draw(bot_img)
 
-        # Horizontal color gradient via 64 segments (fast and silky smooth)
-        segs = 64
+        segs = 72
         seg_w = screen_w / segs
         for idx in range(segs):
             x0 = int(round(idx * seg_w))
             x1 = max(x0, int(round((idx + 1) * seg_w)) - 1)
-            mid_t = (idx + 0.5) / segs
-            # Symmetric sakura wave: A at corners -> B in middle -> A at corners
-            mix = math.sin(mid_t * math.pi)
+            mid_x = (x0 + x1) * 0.5
+            phase_top = mid_x / perim
+            phase_bot = (screen_w + screen_h + (screen_w - mid_x)) / perim
             for d in range(thickness):
                 a = _depth_alpha(d)
                 if a <= 0:
                     continue
-                col = _lerp_color(c_a, c_b, mix, alpha_override=a)
-                td.line((x0, d, x1, d), fill=col)
-                bd.line((x0, thickness - 1 - d, x1, thickness - 1 - d), fill=col)
+                td.line(
+                    (x0, d, x1, d),
+                    fill=_sample_cyclic_aurora(c_a, c_b, c_c, phase_top, alpha_override=a),
+                )
+                bd.line(
+                    (x0, thickness - 1 - d, x1, thickness - 1 - d),
+                    fill=_sample_cyclic_aurora(c_a, c_b, c_c, phase_bot, alpha_override=a),
+                )
 
-        # Bright luminous corner brackets on the 4 Windows screen corners
-        corner_arm = int(round(44 * s))
-        cb_w = max(3, int(round(3.0 * s)))
-        corner_hi = (c_a[0], c_a[1], c_a[2], 248)
-        corner_hi2 = (c_b[0], c_b[1], c_b[2], 248)
-        td.line((0, 0, corner_arm, 0), fill=corner_hi, width=cb_w)
-        td.line((0, 0, 0, thickness - 1), fill=corner_hi, width=cb_w)
-        td.line((screen_w - corner_arm, 0, screen_w - 1, 0), fill=corner_hi2, width=cb_w)
-        td.line((screen_w - 1, 0, screen_w - 1, thickness - 1), fill=corner_hi2, width=cb_w)
+        # Bright luminous corner brackets + 4-point crystal star sparkles on all 4 corners
+        corner_arm = int(round(52 * s))
+        cb_w = max(3, int(round(3.2 * s)))
+        corner_tl = (c_a[0], c_a[1], c_a[2], 252)
+        corner_tr = (c_b[0], c_b[1], c_b[2], 252)
+        corner_br = (c_c[0], c_c[1], c_c[2], 252)
+        corner_bl = (c_b[0], c_b[1], c_b[2], 252)
 
-        bd.line((0, thickness - 1, corner_arm, thickness - 1), fill=corner_hi2, width=cb_w)
-        bd.line((0, 0, 0, thickness - 1), fill=corner_hi2, width=cb_w)
-        bd.line((screen_w - corner_arm, thickness - 1, screen_w - 1, thickness - 1), fill=corner_hi, width=cb_w)
-        bd.line((screen_w - 1, 0, screen_w - 1, thickness - 1), fill=corner_hi, width=cb_w)
+        td.line((0, 0, corner_arm, 0), fill=corner_tl, width=cb_w)
+        td.line((0, 0, 0, thickness - 1), fill=corner_tl, width=cb_w)
+        td.line((screen_w - corner_arm, 0, screen_w - 1, 0), fill=corner_tr, width=cb_w)
+        td.line((screen_w - 1, 0, screen_w - 1, thickness - 1), fill=corner_tr, width=cb_w)
 
-        # Left & Right strips (width=thickness, height=inner_h) — strictly between top & bottom strips
+        bd.line((0, thickness - 1, corner_arm, thickness - 1), fill=corner_bl, width=cb_w)
+        bd.line((0, 0, 0, thickness - 1), fill=corner_bl, width=cb_w)
+        bd.line((screen_w - corner_arm, thickness - 1, screen_w - 1, thickness - 1), fill=corner_br, width=cb_w)
+        bd.line((screen_w - 1, 0, screen_w - 1, thickness - 1), fill=corner_br, width=cb_w)
+
+        star_out = 6.5 * s
+        star_in = 2.0 * s
+        star_fill = (255, 255, 255, 240)
+        self._draw_four_point_star(td, 4.0 * s, 4.0 * s, star_out, star_in, 0.0, star_fill)
+        self._draw_four_point_star(td, screen_w - 1 - 4.0 * s, 4.0 * s, star_out, star_in, 0.0, star_fill)
+        self._draw_four_point_star(bd, 4.0 * s, thickness - 1 - 4.0 * s, star_out, star_in, 0.0, star_fill)
+        self._draw_four_point_star(
+            bd, screen_w - 1 - 4.0 * s, thickness - 1 - 4.0 * s, star_out, star_in, 0.0, star_fill
+        )
+
+        # Left & Right strips (strictly between top & bottom strips)
         left_img = Image.new("RGBA", (thickness, inner_h), (0, 0, 0, 0))
         right_img = Image.new("RGBA", (thickness, inner_h), (0, 0, 0, 0))
         ld = ImageDraw.Draw(left_img)
         rd = ImageDraw.Draw(right_img)
 
-        vsegs = 48
+        vsegs = 54
         seg_h = inner_h / vsegs
         for idx in range(vsegs):
             y0 = int(round(idx * seg_h))
             y1 = max(y0, int(round((idx + 1) * seg_h)) - 1)
-            mid_t = (idx + 0.5) / vsegs
-            mix = math.sin(mid_t * math.pi)
+            mid_y = thickness + (y0 + y1) * 0.5
+            phase_right = (screen_w + mid_y) / perim
+            phase_left = (2 * screen_w + screen_h + (screen_h - mid_y)) / perim
             for d in range(thickness):
                 a = _depth_alpha(d)
                 if a <= 0:
                     continue
-                col = _lerp_color(c_a, c_b, mix, alpha_override=a)
-                ld.line((d, y0, d, y1), fill=col)
-                rd.line((thickness - 1 - d, y0, thickness - 1 - d, y1), fill=col)
+                ld.line(
+                    (d, y0, d, y1),
+                    fill=_sample_cyclic_aurora(c_a, c_b, c_c, phase_left, alpha_override=a),
+                )
+                rd.line(
+                    (thickness - 1 - d, y0, thickness - 1 - d, y1),
+                    fill=_sample_cyclic_aurora(c_a, c_b, c_c, phase_right, alpha_override=a),
+                )
 
-        # Extend vertical corner bracket legs cleanly into left/right strips
         v_arm = max(6, corner_arm - thickness)
         if v_arm > 0 and inner_h > v_arm * 2:
-            ld.line((0, 0, 0, v_arm), fill=corner_hi, width=cb_w)
-            ld.line((0, inner_h - v_arm, 0, inner_h - 1), fill=corner_hi2, width=cb_w)
-            rd.line((thickness - 1, 0, thickness - 1, v_arm), fill=corner_hi2, width=cb_w)
-            rd.line((thickness - 1, inner_h - v_arm, thickness - 1, inner_h - 1), fill=corner_hi, width=cb_w)
+            ld.line((0, 0, 0, v_arm), fill=corner_tl, width=cb_w)
+            ld.line((0, inner_h - v_arm, 0, inner_h - 1), fill=corner_bl, width=cb_w)
+            rd.line((thickness - 1, 0, thickness - 1, v_arm), fill=corner_tr, width=cb_w)
+            rd.line((thickness - 1, inner_h - v_arm, thickness - 1, inner_h - 1), fill=corner_br, width=cb_w)
 
         strips = {
             "top": top_img,
@@ -1038,7 +1290,7 @@ class _GlassRenderer:
         *,
         elapsed_sec: float,
     ) -> Any:
-        """Overlay a smooth gliding sakura aurora sheen along the top edge of the Windows screen."""
+        """Overlay a smooth gliding prismatic aurora sheen along the top edge of the display."""
         from PIL import Image, ImageDraw  # type: ignore
 
         s = max(1.0, float(scale))
@@ -1047,9 +1299,8 @@ class _GlassRenderer:
         pal = _PALETTES.get(theme, _PALETTES["light"])
         glint = pal["edge_glint"]
 
-        span = int(round(260 * s))
-        # Smooth ping-pong glide across top edge of the Windows display
-        phase = (math.sin(elapsed_sec * 1.35 - math.pi / 2.0) + 1.0) * 0.5
+        span = int(round(280 * s))
+        phase = (math.sin(elapsed_sec * 1.45 - math.pi / 2.0) + 1.0) * 0.5
         cx = int(round(span * 0.35 + (w - span * 0.7) * phase))
         x0 = max(0, cx - span // 2)
         x1 = min(w - 1, cx + span // 2)
@@ -1063,64 +1314,204 @@ class _GlassRenderer:
             for x in range(x0, x1, step):
                 falloff = max(0.0, 1.0 - abs(x + step * 0.5 - mid) / half)
                 peak = falloff * falloff
-                a_rim = int(round(210 * peak))
+                a_rim = int(round(220 * peak))
                 if a_rim > 2:
                     fd.rectangle((x, 0, min(x1, x + step - 1), rim_h), fill=(glint[0], glint[1], glint[2], a_rim))
-                a_glow = int(round(75 * peak))
+                a_glow = int(round(82 * peak))
                 if a_glow > 2 and h > rim_h + 2:
                     fd.rectangle(
-                        (x, rim_h + 1, min(x1, x + step - 1), min(h - 1, rim_h + int(round(6 * s)))),
+                        (x, rim_h + 1, min(x1, x + step - 1), min(h - 1, rim_h + int(round(7 * s)))),
                         fill=(glint[0], glint[1], glint[2], a_glow),
                     )
             frame.alpha_composite(fx)
         return frame
 
-    def render_ripple_frame(self, progress: float, theme: str, scale: float) -> Any:
-        """Render a crisp expanding double sakura ripple ring for click/mouse feedback."""
+    def render_perimeter_frame(
+        self,
+        base_strips: dict[str, Any],
+        theme: str,
+        scale: float,
+        *,
+        elapsed_sec: float,
+    ) -> dict[str, Any]:
+        """Animate dual opposing aurora comets orbiting clockwise around all 4 screen edges."""
         from PIL import Image, ImageDraw  # type: ignore
 
         s = max(1.0, float(scale))
-        size = int(round(84 * s))
-        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
+        top_w, edge_t = base_strips["top"].size
+        _, inner_h = base_strips["left"].size
+        screen_w = top_w
+        screen_h = inner_h + edge_t * 2
+        perim = float(2 * screen_w + 2 * screen_h)
+        if perim <= 0:
+            return base_strips
+
+        pal = _PALETTES.get(theme, _PALETTES["light"])
+        glint = pal["edge_glint"]
+        comet_len = 340.0 * s
+        step = 6.0
+
+        layers: dict[str, Any] = {}
+        draws: dict[str, Any] = {}
+
+        def _get_draw(side: str) -> Any:
+            if side not in draws:
+                img = Image.new("RGBA", base_strips[side].size, (0, 0, 0, 0))
+                layers[side] = img
+                draws[side] = ImageDraw.Draw(img)
+            return draws[side]
+
+        rim_h = max(3, int(round(4.0 * s)))
+        glow_h = min(edge_t - 1, rim_h + int(round(8 * s)))
+
+        # Two opposing comets traveling clockwise around the entire 4-edge display perimeter
+        base_pos = (elapsed_sec * perim * 0.24) % perim
+        for offset in (0.0, perim * 0.5):
+            head = (base_pos + offset) % perim
+            dist = 0.0
+            while dist < comet_len:
+                pos = (head - dist) % perim
+                norm = 1.0 - (dist / comet_len)
+                peak = norm * norm
+                a_rim = int(round(225 * peak))
+                a_glow = int(round(88 * peak))
+                if a_rim > 2:
+                    c_tint = _sample_cyclic_aurora(
+                        pal["edge_a"], pal["edge_b"], pal["edge_c"], pos / perim
+                    )
+                    col_rim = _lerp_color(c_tint, glint, 0.65, alpha_override=a_rim)
+                    col_glow = _lerp_color(c_tint, glint, 0.35, alpha_override=a_glow)
+
+                    if pos < screen_w:
+                        d = _get_draw("top")
+                        x0 = max(0, int(round(pos - step * 0.5)))
+                        x1 = min(screen_w - 1, int(round(pos + step * 0.5)))
+                        d.rectangle((x0, 0, x1, rim_h), fill=col_rim)
+                        if glow_h > rim_h + 1:
+                            d.rectangle((x0, rim_h + 1, x1, glow_h), fill=col_glow)
+                    elif pos < screen_w + screen_h:
+                        y_scr = pos - screen_w
+                        if edge_t <= y_scr < screen_h - edge_t:
+                            d = _get_draw("right")
+                            yl = y_scr - edge_t
+                            y0 = max(0, int(round(yl - step * 0.5)))
+                            y1 = min(inner_h - 1, int(round(yl + step * 0.5)))
+                            d.rectangle((edge_t - 1 - rim_h, y0, edge_t - 1, y1), fill=col_rim)
+                            if glow_h > rim_h + 1:
+                                d.rectangle((edge_t - 1 - glow_h, y0, edge_t - 2 - rim_h, y1), fill=col_glow)
+                    elif pos < 2 * screen_w + screen_h:
+                        x_scr = screen_w - (pos - screen_w - screen_h)
+                        d = _get_draw("bottom")
+                        x0 = max(0, int(round(x_scr - step * 0.5)))
+                        x1 = min(screen_w - 1, int(round(x_scr + step * 0.5)))
+                        d.rectangle((x0, edge_t - 1 - rim_h, x1, edge_t - 1), fill=col_rim)
+                        if glow_h > rim_h + 1:
+                            d.rectangle((x0, edge_t - 1 - glow_h, x1, edge_t - 2 - rim_h), fill=col_glow)
+                    else:
+                        y_scr = screen_h - (pos - 2 * screen_w - screen_h)
+                        if edge_t <= y_scr < screen_h - edge_t:
+                            d = _get_draw("left")
+                            yl = y_scr - edge_t
+                            y0 = max(0, int(round(yl - step * 0.5)))
+                            y1 = min(inner_h - 1, int(round(yl + step * 0.5)))
+                            d.rectangle((0, y0, rim_h, y1), fill=col_rim)
+                            if glow_h > rim_h + 1:
+                                d.rectangle((rim_h + 1, y0, glow_h, y1), fill=col_glow)
+                dist += step
+
+        out: dict[str, Any] = {}
+        for side in ("top", "bottom", "left", "right"):
+            if side in layers:
+                comp = base_strips[side].copy()
+                comp.alpha_composite(layers[side])
+                out[side] = comp
+            else:
+                out[side] = base_strips[side]
+        return out
+
+    def render_ripple_frame(self, progress: float, theme: str, scale: float) -> Any:
+        """Render a 2x-supersampled Sakura Starburst & Dual-Prism click ripple at the cursor target."""
+        from PIL import Image, ImageDraw  # type: ignore
+
+        s = max(1.0, float(scale))
+        size = int(round(92 * s))
+        ss = 2
+        sz = size * ss
+        img_hi = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img_hi)
         pal = _PALETTES.get(theme, _PALETTES["light"])
 
         t = _clamp(progress)
         eased = _ease_out_cubic(t)
         fade = 1.0 - eased
-        cx = cy = size // 2
+        cx = cy = sz / 2.0
 
-        r1 = int(round((5 + 31 * eased) * s))
-        a1 = int(round(235 * fade))
-        if a1 > 2 and r1 > 1:
-            w1 = max(2, int(round((3.0 - 1.5 * eased) * s)))
-            c1 = pal["edge_a"]
-            d.ellipse((cx - r1, cy - r1, cx + r1, cy + r1), outline=(c1[0], c1[1], c1[2], a1), width=w1)
+        # 1. Soft radial aurora wash inside the wave
+        wash_r = (6.0 + 30.0 * eased) * s * ss
+        wash_a = int(round(48 * fade * fade))
+        if wash_a > 2 and wash_r > 2:
+            cb = pal["edge_b"]
+            d.ellipse(
+                (cx - wash_r, cy - wash_r, cx + wash_r, cy + wash_r),
+                fill=(cb[0], cb[1], cb[2], wash_a),
+            )
 
-        t2 = _clamp((t - 0.14) / 0.86)
+        # 2. Primary Sakura-Violet outer expanding ring
+        r1 = (5.0 + 35.0 * eased) * s * ss
+        a1 = int(round(240 * fade))
+        if a1 > 2 and r1 > 2:
+            w1 = max(2, int(round((3.0 - 1.4 * eased) * s * ss)))
+            c1 = _lerp_color(pal["edge_a"], pal["edge_b"], eased * 0.65, alpha_override=a1)
+            d.ellipse((cx - r1, cy - r1, cx + r1, cy + r1), outline=c1, width=w1)
+
+        # 3. Staggered Sky-Cyan inner prism ring
+        t2 = _clamp((t - 0.13) / 0.87)
         if t2 > 0.0:
             e2 = _ease_out_cubic(t2)
-            r2 = int(round((3 + 22 * e2) * s))
-            a2 = int(round(185 * (1.0 - e2)))
-            if a2 > 2 and r2 > 1:
-                c2 = pal["edge_b"]
+            r2 = (3.5 + 25.0 * e2) * s * ss
+            a2 = int(round(205 * (1.0 - e2)))
+            if a2 > 2 and r2 > 2:
+                c2 = _lerp_color(pal["edge_b"], pal["edge_c"], e2, alpha_override=a2)
                 d.ellipse(
                     (cx - r2, cy - r2, cx + r2, cy + r2),
-                    outline=(c2[0], c2[1], c2[2], a2),
-                    width=max(1, int(round(2.0 * s))),
+                    outline=c2,
+                    width=max(2, int(round(2.0 * s * ss))),
                 )
 
-        if t < 0.45:
-            cf = 1.0 - (t / 0.45)
-            cr = max(2, int(round((5.5 * cf + 2.0) * s)))
-            ca = int(round(220 * cf))
-            c1 = pal["edge_a"]
-            d.ellipse((cx - cr, cy - cr, cx + cr, cy + cr), fill=(c1[0], c1[1], c1[2], ca))
-            ir = max(1, cr // 2)
-            cc = pal["ripple_core"]
-            d.ellipse((cx - ir, cy - ir, cx + ir, cy + ir), fill=(cc[0], cc[1], cc[2], ca))
+        # 4. Rotating 4-point crystal starburst at the click origin
+        if t < 0.62:
+            sf = 1.0 - (t / 0.62)
+            star_out = (5.0 + 9.5 * (1.0 - sf * sf)) * s * ss
+            star_in = star_out * 0.34
+            rot = t * 1.45
+            sa = int(round(245 * sf))
+            sc = _lerp_color(pal["edge_a"], pal["edge_c"], 1.0 - sf, alpha_override=sa)
+            self._draw_four_point_star(d, cx, cy, star_out, star_in, rot, sc)
+            self._draw_four_point_star(
+                d,
+                cx,
+                cy,
+                star_out * 0.56,
+                star_in * 0.56,
+                rot + math.pi / 4.0,
+                (pal["ripple_core"][0], pal["ripple_core"][1], pal["ripple_core"][2], sa),
+            )
 
-        return img
+        # 5. Four radiating starlight particles
+        p_dist = (6.0 + 28.0 * eased) * s * ss
+        p_r = max(1.5, (2.4 * (1.0 - t * 0.7)) * s * ss)
+        p_a = int(round(225 * fade))
+        if p_a > 4:
+            for idx in range(4):
+                ang = math.pi / 4.0 + idx * (math.pi / 2.0) + t * 0.45
+                px = cx + math.cos(ang) * p_dist
+                py = cy + math.sin(ang) * p_dist
+                pc = _sample_cyclic_aurora(
+                    pal["edge_a"], pal["edge_b"], pal["edge_c"], idx * 0.25 + t * 0.5, alpha_override=p_a
+                )
+                d.ellipse((px - p_r, py - p_r, px + p_r, py + p_r), fill=pc)
+
+        return img_hi.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def _split_message_parts(message: str) -> tuple[str, str]:
@@ -1316,7 +1707,6 @@ class _TopBannerOverlay:
             banner_shown = False
             edges_shown = False
             ripple_shown = False
-            uploaded_static_edges_sig: tuple[Any, ...] | None = None
 
             def _dpi_scale() -> float:
                 try:
@@ -1357,7 +1747,7 @@ class _TopBannerOverlay:
                     timer_running = True
 
             def _tick() -> None:
-                nonlocal banner_shown, edges_shown, ripple_shown, uploaded_static_edges_sig
+                nonlocal banner_shown, edges_shown, ripple_shown
 
                 now = time.monotonic()
                 with self._lock:
@@ -1405,9 +1795,11 @@ class _TopBannerOverlay:
                 screen_h = int(user32.GetSystemMetrics(_SM_CYSCREEN) or 1080)
 
                 if phase == "entering":
-                    t = _ease_out_cubic((now - phase_started) / _ENTER_DURATION_SEC)
-                    global_alpha = int(round(255 * t))
-                    slide_y = int(round(-22 * scale * (1.0 - t)))
+                    raw_t = (now - phase_started) / _ENTER_DURATION_SEC
+                    t_alpha = _ease_out_cubic(raw_t)
+                    t_slide = _ease_out_back(raw_t, overshoot=1.12)
+                    global_alpha = int(round(255 * t_alpha))
+                    slide_y = int(round(-24 * scale * (1.0 - t_slide)))
                 elif phase == "exiting":
                     t = _ease_in_cubic((now - phase_started) / _EXIT_DURATION_SEC)
                     global_alpha = int(round(255 * (1.0 - t)))
@@ -1421,21 +1813,17 @@ class _TopBannerOverlay:
 
                 elapsed = max(0.0, now - shown_at)
 
-                # 1. Update Windows System Screen 4-Edge Sakura Aura
+                # 1. Update Windows System Screen 4-Edge Prismatic Aurora Perimeter + Orbiting Comets
                 if phase != "idle" and global_alpha > 0:
                     strips, edge_t = renderer.build_screen_edge_strips(screen_w, screen_h, theme, scale)
-                    static_sig = (screen_w, screen_h, edge_t, theme, round(scale, 2))
-                    if static_sig != uploaded_static_edges_sig:
-                        for side in ("bottom", "left", "right"):
-                            edge_surfaces[side].upload_image(strips[side])
-                        uploaded_static_edges_sig = static_sig
-
-                    # Animate smooth sakura aurora wave on the top Windows screen edge
-                    top_wave = renderer.render_top_edge_wave(strips["top"], theme, scale, elapsed_sec=elapsed)
-                    edge_surfaces["top"].upload_image(top_wave)
+                    animated_strips = renderer.render_perimeter_frame(
+                        strips, theme, scale, elapsed_sec=elapsed
+                    )
+                    for side in ("top", "bottom", "left", "right"):
+                        edge_surfaces[side].upload_image(animated_strips[side])
 
                     # Gentle breathing ambient pulse via hardware-composited global alpha
-                    breath = 0.78 + 0.22 * ((math.sin(elapsed * 3.0) + 1.0) * 0.5)
+                    breath = 0.80 + 0.20 * ((math.sin(elapsed * 3.2) + 1.0) * 0.5)
                     edge_alpha = int(round(global_alpha * breath))
 
                     positions = {
@@ -1492,7 +1880,6 @@ class _TopBannerOverlay:
                             ripple_shown = True
 
             def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-                nonlocal uploaded_static_edges_sig
                 if msg == _WM_ERASEBKGND:
                     return 1
                 if msg == _WM_APP_SHOW:
@@ -1503,7 +1890,6 @@ class _TopBannerOverlay:
                     _hide_all()
                     return 0
                 if msg == _WM_APP_THEME:
-                    uploaded_static_edges_sig = None
                     if banner_shown or edges_shown:
                         _tick()
                     return 0

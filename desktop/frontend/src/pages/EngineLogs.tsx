@@ -283,6 +283,116 @@ function levelBadgeStyle(level: LogLevel): { bg: string; color: string; border: 
   }
 }
 
+function renderBannerInfoValue(keyName: string, rawValue: string) {
+  const k = keyName.trim().toLowerCase()
+  if (k === 'mode') {
+    const isTurbo = rawValue.toUpperCase().includes('TURBO')
+    return (
+      <span className={isTurbo ? 'neko-banner-warn' : 'neko-banner-good'}>{rawValue}</span>
+    )
+  }
+  if (k === 'auth' || k === 'sse') {
+    return <span className="neko-banner-good">{rawValue}</span>
+  }
+  if (k === 'data' || k === 'admin' || k === 'public') {
+    const urlMatch = /(https?:\/\/\S+)/.exec(rawValue)
+    if (urlMatch) {
+      const start = urlMatch.index
+      const end = start + urlMatch[0].length
+      return (
+        <>
+          <span>{rawValue.slice(0, start)}</span>
+          <span className="neko-banner-url">{urlMatch[0]}</span>
+          <span style={{ color: 'var(--muted)' }}>{rawValue.slice(end)}</span>
+        </>
+      )
+    }
+    return <span className="neko-banner-url">{rawValue}</span>
+  }
+  if (k === 'modules') {
+    return <span className="neko-banner-mods">{rawValue}</span>
+  }
+  return <span>{rawValue}</span>
+}
+
+function renderBannerLine(body: string, keyIdx: number) {
+  // Border lines: ╭──...──╮, ├──...──┤, ╰──...──╯
+  if (/^[╭├╰]/.test(body)) {
+    return (
+      <div key={keyIdx} className="neko-banner-frame whitespace-pre leading-[1.22]">
+        {body}
+      </div>
+    )
+  }
+
+  if (body.startsWith('│') && body.endsWith('│')) {
+    const inner = body.slice(1, -1)
+
+    // Structured info row: Mode / Data / Admin / Public / Modules (with optional right `| Auth : ...`)
+    const infoMatch = /^(\s*)(Mode|Data|Admin|Public|Modules)(\s*:\s*)(.*)$/.exec(inner)
+    if (infoMatch) {
+      const [, leadSpace, keyName, colonPart, rest] = infoMatch
+      const pipeMatch = /^(.*?)(\s*\|\s*)(Auth|SSE)(\s*:\s*)(.*)$/.exec(rest)
+      return (
+        <div key={keyIdx} className="whitespace-pre leading-[1.28]">
+          <span className="neko-banner-frame">│</span>
+          <span>{leadSpace}</span>
+          <span className="neko-banner-key">{keyName}</span>
+          <span className="neko-banner-sep">{colonPart}</span>
+          {pipeMatch ? (
+            <>
+              {renderBannerInfoValue(keyName, pipeMatch[1])}
+              <span className="neko-banner-sep">{pipeMatch[2]}</span>
+              <span className="neko-banner-key">{pipeMatch[3]}</span>
+              <span className="neko-banner-sep">{pipeMatch[4]}</span>
+              {renderBannerInfoValue(pipeMatch[3], pipeMatch[5])}
+            </>
+          ) : (
+            renderBannerInfoValue(keyName, rest)
+          )}
+          <span className="neko-banner-frame">│</span>
+        </div>
+      )
+    }
+
+    // ASCII logo + mascot / subtitle line: split left logo (first ~46 cols) and right mascot/subtitle
+    const splitCol = Math.min(46, inner.length)
+    const leftArt = inner.slice(0, splitCol)
+    const rightPart = inner.slice(splitCol)
+
+    const verMatch = /(v\d+\.\d+\.\d+)/.exec(rightPart)
+    const isSubtitle =
+      rightPart.includes('Local PC MCP Engine') || rightPart.includes('Sakura Control Core')
+
+    return (
+      <div key={keyIdx} className="whitespace-pre leading-[1.2]">
+        <span className="neko-banner-frame">│</span>
+        <span className="neko-banner-art-grad">{leftArt}</span>
+        {verMatch ? (
+          <>
+            <span className="neko-banner-cat">{rightPart.slice(0, verMatch.index)}</span>
+            <span className="neko-banner-ver">{verMatch[0]}</span>
+            <span className="neko-banner-cat">
+              {rightPart.slice(verMatch.index + verMatch[0].length)}
+            </span>
+          </>
+        ) : isSubtitle ? (
+          <span className="neko-banner-sub">{rightPart}</span>
+        ) : (
+          <span className="neko-banner-cat">{rightPart}</span>
+        )}
+        <span className="neko-banner-frame">│</span>
+      </div>
+    )
+  }
+
+  return (
+    <div key={keyIdx} className="neko-banner-art-grad whitespace-pre leading-[1.22]">
+      {body}
+    </div>
+  )
+}
+
 function decisionPillStyle(decision: 'ALLOW' | 'DENY' | 'ERROR'): CSSProperties {
   if (decision === 'ALLOW') {
     return {
@@ -587,7 +697,7 @@ export default function EngineLogs({
       </div>
 
       {/* Full-Height Structured Log Console */}
-      <div className="neko-card flex min-h-0 flex-1 flex-col p-3.5">
+      <div id="tour-engine-console" className="neko-card flex min-h-0 flex-1 flex-col p-3.5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <div
@@ -675,40 +785,26 @@ export default function EngineLogs({
                     return (
                       <div
                         key={`banner-${item.index}`}
-                        className="my-1 overflow-x-auto rounded-xl px-3 py-2.5"
-                        style={{
-                          background: 'var(--surface-strong)',
-                          border: '1px solid var(--line)',
-                        }}
+                        className="neko-engine-banner group relative my-1 overflow-x-auto px-2 py-1"
                       >
-                        <div className="mono text-[11px]">
-                          {item.lines.map((body, bIdx) => {
-                            const isInfoRow = /^│\s+(Mode|Data|Admin|Public|Modules)\s*:/.test(body)
-                            if (isInfoRow && body.startsWith('│') && body.endsWith('│')) {
-                              const inner = body.slice(1, -1)
-                              return (
-                                <div
-                                  key={bIdx}
-                                  className="whitespace-pre leading-[1.22]"
-                                  style={{ color: 'var(--ink)', fontWeight: 500 }}
-                                >
-                                  <span style={{ color: 'var(--accent)', fontWeight: 700 }}>│</span>
-                                  <span>{inner}</span>
-                                  <span style={{ color: 'var(--accent)', fontWeight: 700 }}>│</span>
-                                </div>
-                              )
-                            }
-                            return (
-                              <div
-                                key={bIdx}
-                                className="whitespace-pre leading-[1.22]"
-                                style={{ color: 'var(--accent)', fontWeight: 700 }}
-                              >
-                                {body}
-                              </div>
-                            )
-                          })}
+                        <div className="mono text-[11px] pr-7">
+                          {item.lines.map((body, bIdx) => renderBannerLine(body, bIdx))}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => copySingleLine(item.lines.join('\n'), item.index)}
+                          className="absolute right-1.5 top-1.5 z-10 rounded-md p-1 opacity-0 transition group-hover:opacity-100 hover:bg-[var(--surface-strong)]"
+                          style={{
+                            color: copiedRowIdx === item.index ? 'var(--good)' : 'var(--muted)',
+                          }}
+                          data-tooltip="复制启动横幅信息"
+                        >
+                          {copiedRowIdx === item.index ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
                       </div>
                     )
                   }
@@ -900,7 +996,7 @@ export default function EngineLogs({
             <button
               type="button"
               onClick={scrollToBottom}
-              className="neko-btn neko-btn-primary absolute bottom-3 right-3 py-1 px-2.5 text-[11px] shadow-md"
+              className="neko-btn neko-btn-primary absolute bottom-3 right-4 z-20 py-1 px-2.5 text-[11px] shadow-lg"
             >
               <ArrowDown className="h-3 w-3" /> 最新日志
             </button>

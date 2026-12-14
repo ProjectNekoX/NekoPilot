@@ -668,7 +668,7 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
       )}
 
       {/* External Tunnel Public Base URL + Active Scanner + Passive Capture */}
-      <div className="neko-card relative space-y-3 overflow-hidden">
+      <div id="tour-tunnel-external" className="neko-card relative space-y-3 overflow-hidden">
         {scanning && <div className="neko-loading-bar" />}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">

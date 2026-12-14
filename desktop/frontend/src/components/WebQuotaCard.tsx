@@ -462,7 +462,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
 
   return (
     <>
-      <div className="neko-card space-y-3">
+      <div id="tour-web-quota" className="neko-card space-y-3">
         <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Gauge className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />

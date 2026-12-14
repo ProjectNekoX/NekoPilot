@@ -940,6 +940,13 @@ def test_gui_indicator_theme_sync_and_glass_renderer(tmp_path: Path) -> None:
             )
             assert img.mode == "RGBA"
             assert cw >= 320 and ch >= 50
+            # Verify AI tag and panic hotkey capsules stay opaque (no RGBA punch-through hole)
+            for box_key in ("tag_box", "chip_box"):
+                box = renderer._banner_metrics[box_key]
+                assert box is not None
+                bx0, by0, bx1, by1 = box
+                cx_px, cy_px = (bx0 + bx1) // 2, (by0 + by1) // 2
+                assert img.getpixel((cx_px, cy_px))[3] >= 230, f"{theme} {box_key} punched transparent hole"
 
             strips, edge_t = renderer.build_screen_edge_strips(1920, 1080, theme, 1.25)
             assert set(strips.keys()) == {"top", "bottom", "left", "right"}
@@ -952,6 +959,11 @@ def test_gui_indicator_theme_sync_and_glass_renderer(tmp_path: Path) -> None:
             top_wave = renderer.render_top_edge_wave(strips["top"], theme, 1.25, elapsed_sec=0.6)
             assert top_wave.mode == "RGBA"
             assert top_wave.size == (1920, edge_t)
+
+            perim_frames = renderer.render_perimeter_frame(strips, theme, 1.25, elapsed_sec=1.1)
+            assert set(perim_frames.keys()) == {"top", "bottom", "left", "right"}
+            assert perim_frames["top"].size == (1920, edge_t)
+            assert perim_frames["right"].size == (edge_t, 1080 - edge_t * 2)
 
             ripple_img = renderer.render_ripple_frame(0.35, theme, 1.25)
             assert ripple_img.mode == "RGBA"

@@ -661,7 +661,7 @@ export default function TunnelLogPanel({ tunnelStatus, onNotify }: Props) {
           <button
             type="button"
             onClick={scrollToBottom}
-            className="neko-btn neko-btn-primary absolute bottom-3 right-3 py-1 px-2.5 text-[11px] shadow-md"
+            className="neko-btn neko-btn-primary absolute bottom-3 right-4 z-20 py-1 px-2.5 text-[11px] shadow-lg"
           >
             <ArrowDown className="h-3 w-3" /> 最新日志
           </button>

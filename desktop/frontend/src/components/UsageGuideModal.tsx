@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Cpu,
   FolderOpen,
   Globe,
@@ -32,6 +33,7 @@ interface Props {
   tunnelStatus: TunnelStatus
   onClose: (markSeen?: boolean) => void
   onNavigate: (tab: GuideTabKey, anchorId?: string) => void
+  onStartTour?: () => void
 }
 
 const STEPS = [
@@ -51,6 +53,7 @@ export default function UsageGuideModal({
   tunnelStatus,
   onClose,
   onNavigate,
+  onStartTour,
 }: Props) {
   const [step, setStep] = useState(0)
 
@@ -181,22 +184,37 @@ export default function UsageGuideModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onClose(true)}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:brightness-110"
-            style={{
-              padding: 0,
-              background: 'var(--surface-soft)',
-              color: 'var(--ink)',
-              border: '1px solid var(--line)',
-              cursor: 'pointer',
-            }}
-            data-tooltip="关闭引导 (Esc)"
-            aria-label="关闭引导"
-          >
-            <X className="h-4 w-4 shrink-0" strokeWidth={2.2} />
-          </button>
+          <div className="flex items-center gap-2">
+            {onStartTour && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose(true)
+                  onStartTour()
+                }}
+                className="neko-btn neko-btn-primary py-1.5 px-3 text-xs"
+                data-tooltip="分步高亮界面核心功能，带你快速上手"
+              >
+                <Compass className="h-3.5 w-3.5" /> 开启操作引导
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onClose(true)}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:brightness-110"
+              style={{
+                padding: 0,
+                background: 'var(--surface-soft)',
+                color: 'var(--ink)',
+                border: '1px solid var(--line)',
+                cursor: 'pointer',
+              }}
+              data-tooltip="关闭引导 (Esc)"
+              aria-label="关闭引导"
+            >
+              <X className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+            </button>
+          </div>
         </div>
 
         {/* Stepper */}

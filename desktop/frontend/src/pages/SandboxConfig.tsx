@@ -325,6 +325,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
 
       {/* Turbo Mode High-Risk Toggle Card */}
       <section
+        id="tour-sandbox-turbo"
         className="neko-card space-y-2.5"
         style={
           draft.server.turbo_mode
@@ -387,7 +388,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
       </section>
 
       {/* 1. Filesystem */}
-      <section className="neko-card space-y-3">
+      <section id="tour-sandbox-modules" className="neko-card space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div
