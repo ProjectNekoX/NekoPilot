@@ -3,7 +3,13 @@ package gitinfo
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +24,21 @@ type DiffLine struct {
 	OldLine *int   `json:"old_line"`
 	NewLine *int   `json:"new_line"`
 	Text    string `json:"text"`
+}
+
+type ImageDiffItem struct {
+	Path          string `json:"path"`
+	Status        string `json:"status"` // M | A | D
+	Mime          string `json:"mime"`
+	BeforeDataURL string `json:"before_data_url,omitempty"`
+	AfterDataURL  string `json:"after_data_url,omitempty"`
+	BeforeSize    int    `json:"before_size"`
+	AfterSize     int    `json:"after_size"`
+	BeforeWidth   int    `json:"before_width,omitempty"`
+	BeforeHeight  int    `json:"before_height,omitempty"`
+	AfterWidth    int    `json:"after_width,omitempty"`
+	AfterHeight   int    `json:"after_height,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 type GitChangedFile struct {
@@ -39,11 +60,12 @@ type GitRepoChanges struct {
 }
 
 type GitDiffResult struct {
-	RepoDir   string     `json:"repo_dir"`
-	Target    string     `json:"target"`
-	Lines     []DiffLine `json:"lines"`
-	Truncated bool       `json:"truncated"`
-	Note      string     `json:"note,omitempty"`
+	RepoDir   string          `json:"repo_dir"`
+	Target    string          `json:"target"`
+	Lines     []DiffLine      `json:"lines"`
+	Images    []ImageDiffItem `json:"images,omitempty"`
+	Truncated bool            `json:"truncated"`
+	Note      string          `json:"note,omitempty"`
 }
 
 type ReleaseEntry struct {
@@ -70,10 +92,132 @@ type AppChangelog struct {
 	Commits        []GitCommitSummary `json:"commits"`
 }
 
-const maxDiffLines = 1200
+const (
+	maxDiffLines      = 20000
+	maxImageDiffBytes = 8 * 1024 * 1024 // 8 MB per image side
+)
 
-func runGit(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+func imageMimeForPath(relPath string) (string, string, bool) {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(relPath)))
+	switch ext {
+	case ".png":
+		return ext, "image/png", true
+	case ".jpg", ".jpeg":
+		return ext, "image/jpeg", true
+	case ".webp":
+		return ext, "image/webp", true
+	case ".gif":
+		return ext, "image/gif", true
+	case ".svg":
+		return ext, "image/svg+xml", true
+	case ".ico":
+		return ext, "image/x-icon", true
+	case ".bmp":
+		return ext, "image/bmp", true
+	case ".avif":
+		return ext, "image/avif", true
+	default:
+		return ext, "", false
+	}
+}
+
+func detectImageDimensions(ext string, data []byte) (int, int) {
+	if len(data) == 0 {
+		return 0, 0
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		return cfg.Width, cfg.Height
+	}
+	switch ext {
+	case ".ico":
+		// ICO header: 2B reserved (0), 2B type (1=icon), 2B count, followed by 16B entries
+		if len(data) >= 22 && binary.LittleEndian.Uint16(data[0:2]) == 0 && binary.LittleEndian.Uint16(data[2:4]) == 1 {
+			count := int(binary.LittleEndian.Uint16(data[4:6]))
+			maxW, maxH := 0, 0
+			for i := 0; i < count && 6+(i+1)*16 <= len(data); i++ {
+				off := 6 + i*16
+				w := int(data[off])
+				if w == 0 {
+					w = 256
+				}
+				h := int(data[off+1])
+				if h == 0 {
+					h = 256
+				}
+				if w*h > maxW*maxH {
+					maxW, maxH = w, h
+				}
+			}
+			return maxW, maxH
+		}
+	case ".webp":
+		if len(data) >= 30 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+			chunk := string(data[12:16])
+			switch chunk {
+			case "VP8X":
+				w := 1 + int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16)
+				h := 1 + int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16)
+				return w, h
+			case "VP8L":
+				if len(data) >= 25 && data[20] == 0x2f {
+					bits := binary.LittleEndian.Uint32(data[21:25])
+					w := int(bits&0x3FFF) + 1
+					h := int((bits>>14)&0x3FFF) + 1
+					return w, h
+				}
+			case "VP8 ":
+				if len(data) >= 30 && data[23] == 0x9d && data[24] == 0x01 && data[25] == 0x2a {
+					w := int(binary.LittleEndian.Uint16(data[26:28]) & 0x3FFF)
+					h := int(binary.LittleEndian.Uint16(data[28:30]) & 0x3FFF)
+					return w, h
+				}
+			}
+		}
+	case ".bmp":
+		if len(data) >= 26 && data[0] == 'B' && data[1] == 'M' {
+			w := int(int32(binary.LittleEndian.Uint32(data[18:22])))
+			h := int(int32(binary.LittleEndian.Uint32(data[22:26])))
+			if h < 0 {
+				h = -h
+			}
+			if w > 0 && h > 0 {
+				return w, h
+			}
+		}
+	}
+	return 0, 0
+}
+
+func makeImageDiffItem(relPath string, status string, beforeBytes []byte, afterBytes []byte) ImageDiffItem {
+	ext, mime, _ := imageMimeForPath(relPath)
+	item := ImageDiffItem{
+		Path:       relPath,
+		Status:     status,
+		Mime:       mime,
+		BeforeSize: len(beforeBytes),
+		AfterSize:  len(afterBytes),
+	}
+	if len(beforeBytes) > 0 {
+		item.BeforeWidth, item.BeforeHeight = detectImageDimensions(ext, beforeBytes)
+		if len(beforeBytes) <= maxImageDiffBytes {
+			item.BeforeDataURL = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(beforeBytes)
+		} else {
+			item.Note = "修改前图片体积超过 8 MB，跳过预览"
+		}
+	}
+	if len(afterBytes) > 0 {
+		item.AfterWidth, item.AfterHeight = detectImageDimensions(ext, afterBytes)
+		if len(afterBytes) <= maxImageDiffBytes {
+			item.AfterDataURL = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(afterBytes)
+		} else if item.Note == "" {
+			item.Note = "修改后图片体积超过 8 MB，跳过预览"
+		}
+	}
+	return item
+}
+
+func runGitBytes(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -90,9 +234,14 @@ func runGit(dir string, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return stdout.String(), fmt.Errorf("%s", msg)
+		return nil, fmt.Errorf("%s", msg)
 	}
-	return stdout.String(), nil
+	return stdout.Bytes(), nil
+}
+
+func runGit(dir string, args ...string) (string, error) {
+	out, err := runGitBytes(dir, args...)
+	return string(out), err
 }
 
 // ParseUnifiedDiff converts raw unified diff output into structured DiffLines for UI display.
@@ -278,7 +427,33 @@ func GetRepoStatus(dir string) GitRepoChanges {
 	return res
 }
 
-// GetWorkingFileDiff returns structured unified diff lines for a file in the Git working tree.
+func buildWorkingImageDiff(repoRoot string, relPath string) (ImageDiffItem, bool) {
+	_, _, isImg := imageMimeForPath(relPath)
+	if !isImg {
+		return ImageDiffItem{}, false
+	}
+	gitSlashPath := filepath.ToSlash(strings.TrimSpace(relPath))
+	beforeBytes, headErr := runGitBytes(repoRoot, "show", "HEAD:"+gitSlashPath)
+	if headErr != nil {
+		beforeBytes = nil
+	}
+
+	fullPath := filepath.Join(repoRoot, filepath.FromSlash(gitSlashPath))
+	afterBytes, diskErr := os.ReadFile(fullPath)
+	if diskErr != nil {
+		afterBytes = nil
+	}
+
+	status := "M"
+	if len(beforeBytes) == 0 && len(afterBytes) > 0 {
+		status = "A"
+	} else if len(beforeBytes) > 0 && len(afterBytes) == 0 {
+		status = "D"
+	}
+	return makeImageDiffItem(gitSlashPath, status, beforeBytes, afterBytes), true
+}
+
+// GetWorkingFileDiff returns structured unified diff lines (and image previews when applicable) for a file in the Git working tree.
 func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	res := GitDiffResult{
@@ -294,6 +469,17 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 	repoRoot := filepath.Clean(strings.TrimSpace(top))
 	res.RepoDir = repoRoot
 
+	if imgItem, ok := buildWorkingImageDiff(repoRoot, relPath); ok {
+		res.Images = []ImageDiffItem{imgItem}
+		if imgItem.BeforeDataURL == "" && imgItem.AfterDataURL == "" {
+			res.Note = imgItem.Note
+			if res.Note == "" {
+				res.Note = "无法读取图片文件内容"
+			}
+		}
+		return res
+	}
+
 	// Combine staged + unstaged diff against HEAD when HEAD exists, fallback to working tree diff
 	raw, err := runGit(repoRoot, "diff", "HEAD", "--", relPath)
 	if err != nil || strings.TrimSpace(raw) == "" {
@@ -303,8 +489,8 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 		// Might be an untracked new file: read file content and render as all-added lines
 		fullPath := filepath.Join(repoRoot, filepath.FromSlash(relPath))
 		if info, statErr := os.Stat(fullPath); statErr == nil && !info.IsDir() {
-			if info.Size() > 256*1024 {
-				res.Note = "新增未跟踪文件体积超过 256 KB，跳过文本预览"
+			if info.Size() > 2*1024*1024 {
+				res.Note = "新增未跟踪文件体积超过 2 MB，跳过文本预览"
 				return res
 			}
 			content, readErr := os.ReadFile(fullPath)
@@ -341,11 +527,23 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 func CuratedReleases() []ReleaseEntry {
 	return []ReleaseEntry{
 		{
+			Version: "0.9.2",
+			Date:    "2026-12",
+			Title:   "网页端额度监控、本地图片视觉桥接与结构化日志控制台",
+			Highlights: []string{
+				"总览页新增「网页端额度监控」，支持 Claude / ChatGPT Codex / Gemini 动态多窗口额度解析、默认浏览器网页获取 + 剪贴板智能捕获并自动切回聚焦，以及 Gemini Cookie 自动续期",
+				"新增本地图片读取工具 fs_read_image、纯文本视觉桥接工具 gui_analyze_image（支持 Gemini / OpenAI 兼容 / 本地 Ollama VLM 及 OCR 自动回退）与截图/图片一键写入系统图像剪贴板",
+				"取消 gui_clipboard 纯文本剪贴板字符长度限制，并优化工具调用错误的可操作提示信息",
+				"重构隧道进程日志与引擎运行日志为统一结构化控制台（时间列、等级徽标、工具/HTTP 标签、异常筛选、单行复制与 QUIC+TUN 诊断），并修复扫描本机隧道重复识别内置进程的问题",
+				"新增全局毛玻璃悬停提示（NekoTooltipLayer）与统一确认弹窗，升级应用图标与二次元视觉资产并精简各模块功能说明",
+			},
+		},
+		{
 			Version: "0.9.1",
 			Date:    "2026-12",
 			Title:   "安全自治增强、后台静默操控与改动追踪",
 			Highlights: []string{
-				"实时审计新增「文件改动 Diff / 一键回滚」、「回收站还原」与「Git 改动（含提交记录与 Diff）」视图，支持点击版本号查看版本更新日志",
+				"实时审计新增「文件改动 Diff / 一键回滚」、「回收站还原」与「Git 改动（含图片预览对比、提交记录与 Diff）」视图",
 				"GUI 操控新增后台静默模式（Win32 PostMessageW + PrintWindow，自动定位焦点/可编辑子控件并校验投递结果），不抢焦点、不占主机光标",
 				"浏览器授权确认码支持定时自动刷新（默认 60s）、15s 宽限期、用后即焚、连续 5 次输错防爆破锁定与免重启热刷新",
 				"新增默认管理员权限模式与 Windows 任务计划程序静默提权自启，以及全局/单应用双层提权开关",
@@ -429,7 +627,7 @@ func GetRepoCommits(dir string, limit int) []GitCommitSummary {
 func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	res := AppChangelog{
-		CurrentVersion: "0.9.1",
+		CurrentVersion: "0.9.2",
 		RepoDir:        cleanDir,
 		Releases:       CuratedReleases(),
 		Commits:        []GitCommitSummary{},
@@ -446,7 +644,7 @@ func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	return res
 }
 
-// GetCommitDiff returns the structured unified diff for a specific Git commit hash.
+// GetCommitDiff returns the structured unified diff (plus image previews) for a specific Git commit hash.
 func GetCommitDiff(repoDir string, commitHash string) GitDiffResult {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	hash := strings.TrimSpace(commitHash)
@@ -473,7 +671,52 @@ func GetCommitDiff(repoDir string, commitHash string) GitDiffResult {
 		return res
 	}
 	res.Lines, res.Truncated = ParseUnifiedDiff(raw, maxDiffLines)
-	if len(res.Lines) == 0 {
+
+	// Collect changed image previews in this commit (up to 24 images)
+	if nameStatus, err := runGit(repoRoot, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", hash); err == nil {
+		for _, line := range strings.Split(strings.ReplaceAll(nameStatus, "\r\n", "\n"), "\n") {
+			if len(res.Images) >= 24 {
+				break
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			parts := strings.Split(line, "\t")
+			if len(parts) < 2 {
+				continue
+			}
+			stCode := strings.TrimSpace(parts[0])
+			oldPath := strings.TrimSpace(parts[1])
+			newPath := oldPath
+			if len(parts) >= 3 {
+				newPath = strings.TrimSpace(parts[2])
+			}
+			if _, _, isImg := imageMimeForPath(newPath); !isImg {
+				continue
+			}
+			status := "M"
+			if strings.HasPrefix(stCode, "A") {
+				status = "A"
+			} else if strings.HasPrefix(stCode, "D") {
+				status = "D"
+			}
+			var beforeBytes, afterBytes []byte
+			if status != "A" {
+				if b, err := runGitBytes(repoRoot, "show", hash+"^:"+filepath.ToSlash(oldPath)); err == nil {
+					beforeBytes = b
+				}
+			}
+			if status != "D" {
+				if b, err := runGitBytes(repoRoot, "show", hash+":"+filepath.ToSlash(newPath)); err == nil {
+					afterBytes = b
+				}
+			}
+			res.Images = append(res.Images, makeImageDiffItem(filepath.ToSlash(newPath), status, beforeBytes, afterBytes))
+		}
+	}
+
+	if len(res.Lines) == 0 && len(res.Images) == 0 {
 		res.Note = "该提交无文本行级差异"
 	}
 	return res

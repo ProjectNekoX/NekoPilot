@@ -122,19 +122,18 @@ async def test_gui_mouse_keyboard_clipboard_and_ocr_actions(
         await mcp.call_tool("gui_keyboard_input", {"window_id": 123456, "keys": ["alt", "f4"]})
     assert "HOTKEY_BLOCKED" in str(exc_key.value.__cause__)
 
-    # 4. Clipboard write, read truncation, and oversized write rejection
+    # 4. Clipboard write & read (unlimited length)
     await mcp.call_tool("gui_clipboard", {"action": "write", "text": "short text"})
     assert clip_state["value"] == "short text"
 
-    clip_state["value"] = "A" * 100
+    clip_state["value"] = "A" * 10000
     res_clip_read = await mcp.call_tool("gui_clipboard", {"action": "read"})
     clip_data = json.loads(res_clip_read.content[0].text)
-    assert clip_data["truncated"] is True
-    assert len(clip_data["text"]) == 64
+    assert clip_data["truncated"] is False
+    assert len(clip_data["text"]) == 10000
 
-    with pytest.raises(Exception) as exc_clip:
-        await mcp.call_tool("gui_clipboard", {"action": "write", "text": "B" * 100})
-    assert "CLIPBOARD_LIMIT_EXCEEDED" in str(exc_clip.value.__cause__)
+    await mcp.call_tool("gui_clipboard", {"action": "write", "text": "B" * 10000})
+    assert clip_state["value"] == "B" * 10000
 
     # 5. OCR window: fullscreen blocked in strict mode, allowlisted window succeeds
     with pytest.raises(Exception) as exc_ocr:
@@ -839,7 +838,13 @@ async def test_gui_control_indicator_switch_on_and_off(
     from local_pc_mcp.modules import gui_indicator as ind_mod
 
     shown: list[str] = []
+    contexts: list[dict[str, object]] = []
     monkeypatch.setattr(ind_mod._INDICATOR, "show", lambda msg, hold_sec=3.2: shown.append(msg))
+    monkeypatch.setattr(
+        ind_mod._INDICATOR,
+        "configure_context",
+        lambda **kw: contexts.append(dict(kw)),
+    )
     monkeypatch.setattr(gui_mod, "_bg_mouse_action", lambda *a, **kw: {"ok": True, "background": True})
 
     fake_win = WindowInfo(
@@ -854,7 +859,7 @@ async def test_gui_control_indicator_switch_on_and_off(
     )
     monkeypatch.setattr(GuiGuard, "verify_window_allowed", lambda self, wid: fake_win)
 
-    # 1. Default show_control_indicator=True triggers top-banner notification
+    # 1. Default show_control_indicator=True triggers top-banner notification + window & click-ripple context
     cfg_on = AppConfig(
         server=ServerConfig(
             audit_log_path=str(tmp_path / "audit.jsonl"),
@@ -878,9 +883,13 @@ async def test_gui_control_indicator_switch_on_and_off(
     assert len(shown) == 1
     assert "NekoPilot AI" in shown[0]
     assert "notepad.exe" in shown[0]
+    assert len(contexts) == 1
+    assert contexts[0]["target_hwnd"] == 334455
+    assert contexts[0]["click_point"] == (100, 100)
 
     # 2. show_control_indicator=False suppresses top-banner notification
     shown.clear()
+    contexts.clear()
     cfg_off = AppConfig(
         server=ServerConfig(
             audit_log_path=str(tmp_path / "audit.jsonl"),
@@ -902,6 +911,80 @@ async def test_gui_control_indicator_switch_on_and_off(
         {"window_id": 334455, "action": "click", "rel_x": 100, "rel_y": 100},
     )
     assert shown == []
+    assert contexts == []
+
+
+def test_gui_indicator_theme_sync_and_glass_renderer(tmp_path: Path) -> None:
+    from local_pc_mcp.modules import gui_indicator as ind_mod
+
+    prev_theme = ind_mod.get_gui_indicator_theme()
+    try:
+        assert ind_mod.set_gui_indicator_theme("dark", cache_dir=tmp_path) == "dark"
+        assert ind_mod.get_gui_indicator_theme() == "dark"
+        assert (tmp_path / "ui_theme.txt").read_text(encoding="utf-8").strip() == "dark"
+
+        assert ind_mod.set_gui_indicator_theme("light", cache_dir=tmp_path) == "light"
+        assert ind_mod.get_gui_indicator_theme() == "light"
+        assert (tmp_path / "ui_theme.txt").read_text(encoding="utf-8").strip() == "light"
+
+        renderer = ind_mod._GlassRenderer()
+        for theme in ("light", "dark"):
+            img, cw, ch = renderer.render_banner_frame(
+                "后台鼠标 click · Notepad.exe",
+                "Ctrl+Alt+Shift+K",
+                theme,
+                1.25,
+                1920,
+                elapsed_sec=0.4,
+                progress_remaining=0.75,
+            )
+            assert img.mode == "RGBA"
+            assert cw >= 320 and ch >= 50
+
+            strips, edge_t = renderer.build_screen_edge_strips(1920, 1080, theme, 1.25)
+            assert set(strips.keys()) == {"top", "bottom", "left", "right"}
+            assert edge_t >= 18
+            assert strips["top"].size == (1920, edge_t)
+            assert strips["bottom"].size == (1920, edge_t)
+            assert strips["left"].size == (edge_t, 1080 - edge_t * 2)
+            assert strips["right"].size == (edge_t, 1080 - edge_t * 2)
+
+            top_wave = renderer.render_top_edge_wave(strips["top"], theme, 1.25, elapsed_sec=0.6)
+            assert top_wave.mode == "RGBA"
+            assert top_wave.size == (1920, edge_t)
+
+            ripple_img = renderer.render_ripple_frame(0.35, theme, 1.25)
+            assert ripple_img.mode == "RGBA"
+            assert ripple_img.size[0] == ripple_img.size[1] and ripple_img.size[0] >= 84
+    finally:
+        ind_mod.set_gui_indicator_theme(prev_theme, cache_dir=tmp_path)
+
+
+def test_server_startup_banner_alignment_and_fields(tmp_path: Path) -> None:
+    from local_pc_mcp.server import build_startup_banner
+
+    cfg = AppConfig(
+        server=ServerConfig(
+            host="127.0.0.1",
+            port=8765,
+            admin_port=8766,
+            public_base_url="https://example.test",
+            turbo_mode=True,
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        base_dir=tmp_path,
+    )
+    banner = build_startup_banner(cfg)
+    lines = banner.splitlines()
+    assert len(lines) >= 10
+    # Every box line must have identical character width for pixel-perfect monospace alignment
+    widths = {len(line) for line in lines}
+    assert len(widths) == 1, f"Inconsistent banner line widths: {widths}"
+    assert "( ^.^ )" in banner
+    assert "Local PC MCP Engine" in banner
+    assert "TURBO UNRESTRICTED" in banner
+    assert "example.test/mcp" in banner
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only Win32 ctypes check")
@@ -914,9 +997,13 @@ def test_gui_indicator_win32_apis_use_64bit_safe_handles() -> None:
     assert user32.SetWindowPos.argtypes[0] is wintypes.HWND
     assert user32.SetWindowPos.argtypes[1] is wintypes.HWND
     assert user32.PostMessageW.argtypes[0] is wintypes.HWND
+    assert user32.UpdateLayeredWindow.argtypes[0] is wintypes.HWND
+    assert user32.GetDC.restype is wintypes.HDC
     # GDI handle creators must return 64-bit handle types instead of signed 32-bit c_int
     assert gdi32.CreateFontW.restype is wintypes.HFONT
     assert gdi32.CreateSolidBrush.restype is wintypes.HBRUSH
     assert gdi32.CreatePen.restype is wintypes.HPEN
     assert gdi32.CreateRoundRectRgn.restype is wintypes.HRGN
+    assert gdi32.CreateCompatibleDC.restype is wintypes.HDC
+    assert gdi32.CreateDIBSection.restype is wintypes.HBITMAP
     assert gdi32.SelectObject.restype is wintypes.HGDIOBJ

@@ -164,6 +164,26 @@ func (m *Manager) Status() TunnelStatus {
 	return m.statusLocked()
 }
 
+func (m *Manager) PID() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running || m.cmd == nil || m.cmd.Process == nil {
+		return 0
+	}
+	return m.cmd.Process.Pid
+}
+
+func (m *Manager) ClearLogs() TunnelStatus {
+	m.mu.Lock()
+	m.logs = m.logs[:0]
+	st := m.statusLocked()
+	m.mu.Unlock()
+	if m.onStatus != nil {
+		m.onStatus(st)
+	}
+	return st
+}
+
 func (m *Manager) statusLocked() TunnelStatus {
 	cp := make([]string, len(m.logs))
 	copy(cp, m.logs)

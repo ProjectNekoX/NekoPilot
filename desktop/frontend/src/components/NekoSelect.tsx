@@ -220,7 +220,7 @@ export default function NekoSelect<T extends string | number = string>({
         aria-haspopup="listbox"
         aria-label={ariaLabel}
         disabled={disabled}
-        title={title}
+        data-tooltip={title}
         style={style}
         onClick={() => !disabled && setOpen((v) => !v)}
         onKeyDown={handleKeyDown}

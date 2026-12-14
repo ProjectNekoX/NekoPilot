@@ -561,6 +561,54 @@ func deriveTokenEnvName(id string, idx int) string {
 	return DefaultTokenEnvVar + "_" + cleaned
 }
 
+func ReadDotEnv(envPath string) (map[string]string, error) {
+	return readDotEnv(envPath)
+}
+
+func UpsertDotEnv(envPath string, updates map[string]string) error {
+	return upsertDotEnv(envPath, updates)
+}
+
+func DeleteDotEnvKeys(envPath string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	drop := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		drop[strings.TrimSpace(k)] = true
+	}
+	raw, err := os.ReadFile(envPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return nil
+	}
+	var outLines []string
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			if eq := strings.IndexByte(trimmed, '='); eq > 0 {
+				k := strings.TrimSpace(trimmed[:eq])
+				if drop[k] {
+					continue
+				}
+			}
+		}
+		outLines = append(outLines, line)
+	}
+	payload := ""
+	if len(outLines) > 0 {
+		payload = strings.Join(outLines, "\n") + "\n"
+	}
+	return atomicWriteFile(envPath, []byte(payload), 0o600)
+}
+
 func readDotEnv(envPath string) (map[string]string, error) {
 	out := make(map[string]string)
 	raw, err := os.ReadFile(envPath)

@@ -4,35 +4,35 @@
 
 /* ==========================================================
    NekoPilot Anime Glassmorphism Theme (Neko Series Sister)
-   Signature Lavender-Violet & Mint-Aqua Dual Theme
+   Signature Sakura-Pink & Twilight Rose-Plum Dual Theme
    ========================================================== */
 
 :root {
   color-scheme: light;
   --rail: 192px;
-  --bg: #f3f1fc;
-  --bg-deep: #eae6fa;
-  --sidebar-bg: rgba(249, 247, 255, 0.88);
-  --surface: rgba(255, 255, 255, 0.84);
+  --bg: #fdf5f8;
+  --bg-deep: #fae8ef;
+  --sidebar-bg: rgba(255, 248, 251, 0.9);
+  --surface: rgba(255, 255, 255, 0.86);
   --surface-strong: rgba(255, 255, 255, 0.96);
-  --surface-soft: rgba(242, 239, 255, 0.78);
+  --surface-soft: rgba(255, 241, 246, 0.82);
   --card: #ffffff;
-  --ink: #1e1938;
-  --muted: #645c85;
-  --line: rgba(109, 92, 231, 0.14);
-  --line-strong: rgba(109, 92, 231, 0.36);
+  --ink: #361c2a;
+  --muted: #846072;
+  --line: rgba(232, 99, 150, 0.16);
+  --line-strong: rgba(232, 99, 150, 0.38);
   --glint: rgba(255, 255, 255, 0.94);
-  --accent: #6d5ce7;
-  --accent-2: #20bfae;
-  --accent-soft: rgba(109, 92, 231, 0.12);
+  --accent: #e2588d;
+  --accent-2: #f48fb1;
+  --accent-soft: rgba(226, 88, 141, 0.12);
   --good: #0ea57a;
   --good-soft: rgba(14, 165, 122, 0.14);
   --warn: #d97706;
   --warn-soft: rgba(217, 119, 6, 0.14);
   --bad: #dc3545;
   --bad-soft: rgba(220, 53, 69, 0.13);
-  --shadow: 0 8px 24px rgba(74, 58, 165, 0.08);
-  --shadow-lg: 0 18px 42px rgba(64, 48, 148, 0.16);
+  --shadow: 0 8px 24px rgba(196, 74, 124, 0.08);
+  --shadow-lg: 0 18px 42px rgba(176, 62, 110, 0.16);
   --radius-xl: 18px;
   --radius-lg: 15px;
   --radius-md: 11px;
@@ -43,29 +43,29 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #100e24;
-  --bg-deep: #090818;
-  --sidebar-bg: rgba(18, 15, 40, 0.9);
-  --surface: rgba(26, 22, 56, 0.82);
-  --surface-strong: rgba(31, 26, 66, 0.95);
-  --surface-soft: rgba(38, 32, 78, 0.74);
-  --card: #1a1638;
-  --ink: #f3f1ff;
-  --muted: #a49bc9;
-  --line: rgba(167, 139, 250, 0.18);
-  --line-strong: rgba(167, 139, 250, 0.44);
-  --glint: rgba(210, 194, 255, 0.16);
-  --accent: #a78bfa;
-  --accent-2: #2dd4bf;
-  --accent-soft: rgba(167, 139, 250, 0.18);
+  --bg: #171022;
+  --bg-deep: #0e0917;
+  --sidebar-bg: rgba(26, 17, 38, 0.9);
+  --surface: rgba(34, 23, 50, 0.82);
+  --surface-strong: rgba(42, 29, 61, 0.95);
+  --surface-soft: rgba(52, 36, 74, 0.74);
+  --card: #221733;
+  --ink: #fdf2f7;
+  --muted: #bfa3b8;
+  --line: rgba(244, 143, 177, 0.2);
+  --line-strong: rgba(244, 143, 177, 0.46);
+  --glint: rgba(255, 206, 224, 0.16);
+  --accent: #f48fb1;
+  --accent-2: #c084fc;
+  --accent-soft: rgba(244, 143, 177, 0.18);
   --good: #34d399;
   --good-soft: rgba(52, 211, 153, 0.16);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.16);
   --bad: #fb7185;
   --bad-soft: rgba(251, 113, 133, 0.16);
-  --shadow: 0 10px 28px rgba(4, 3, 18, 0.46);
-  --shadow-lg: 0 22px 52px rgba(4, 3, 18, 0.6);
+  --shadow: 0 10px 28px rgba(10, 4, 18, 0.48);
+  --shadow-lg: 0 22px 52px rgba(10, 4, 18, 0.62);
 }
 
 *,
@@ -84,12 +84,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(109, 92, 231, 0.28);
+  background: rgba(226, 88, 141, 0.28);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(109, 92, 231, 0.5);
+  background: rgba(226, 88, 141, 0.5);
 }
 
 html,
@@ -126,7 +126,7 @@ body,
   z-index: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(180deg, rgba(243, 241, 252, 0.18) 0%, rgba(243, 241, 252, 0.86) 54%, var(--bg) 84%),
+    linear-gradient(180deg, rgba(253, 245, 248, 0.16) 0%, rgba(253, 245, 248, 0.84) 54%, var(--bg) 84%),
     url("/anime-bg-sky.webp");
   background-size: cover;
   background-position: center top;
@@ -135,11 +135,11 @@ body,
 
 :root[data-theme="dark"] .neko-app-shell::before {
   background-image:
-    radial-gradient(circle at 82% 14%, rgba(167, 139, 250, 0.2), transparent 44%),
-    radial-gradient(circle at 24% 8%, rgba(45, 212, 191, 0.14), transparent 38%),
-    linear-gradient(180deg, rgba(16, 14, 36, 0.42) 0%, rgba(16, 14, 36, 0.86) 54%, var(--bg) 86%),
+    radial-gradient(circle at 82% 14%, rgba(244, 143, 177, 0.18), transparent 44%),
+    radial-gradient(circle at 24% 8%, rgba(192, 132, 252, 0.14), transparent 38%),
+    linear-gradient(180deg, rgba(23, 16, 34, 0.42) 0%, rgba(23, 16, 34, 0.86) 54%, var(--bg) 86%),
     url("/anime-bg-sky-dark.webp");
-  filter: saturate(1.08);
+  filter: saturate(1.06);
 }
 
 .mono {
@@ -600,21 +600,30 @@ body,
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.neko-rail button:hover {
+.neko-rail button:hover:not([aria-current="page"]) {
   background: rgba(255, 255, 255, 0.72);
   color: var(--ink);
   border-color: var(--line);
 }
 
-:root[data-theme="dark"] .neko-rail button:hover {
-  background: rgba(167, 139, 250, 0.12);
+:root[data-theme="dark"] .neko-rail button:hover:not([aria-current="page"]) {
+  background: rgba(244, 143, 177, 0.14);
+  color: var(--ink);
+  border-color: var(--line);
 }
 
 .neko-rail button[aria-current="page"] {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #ffffff;
   border-color: transparent;
-  box-shadow: 0 6px 16px rgba(109, 92, 231, 0.28);
+  box-shadow: 0 6px 16px rgba(226, 88, 141, 0.28);
+}
+
+.neko-rail button[aria-current="page"]:hover {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #ffffff;
+  border-color: transparent;
+  filter: brightness(1.06);
 }
 
 .neko-window-grip {
@@ -641,18 +650,36 @@ body,
 }
 
 .neko-sidebar-ver:hover {
-  background: rgba(110, 86, 207, 0.12);
+  background: rgba(226, 88, 141, 0.12);
   color: var(--accent);
 }
 
 :root[data-theme="dark"] .neko-sidebar-ver {
-  color: #eee9ff;
+  color: #fdeef5;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
 }
 
 :root[data-theme="dark"] .neko-sidebar-ver:hover {
-  background: rgba(167, 139, 250, 0.16);
+  background: rgba(244, 143, 177, 0.16);
   color: #ffffff;
+}
+
+@keyframes neko-anchor-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(226, 88, 141, 0.45), var(--shadow);
+    border-color: var(--accent);
+  }
+  55% {
+    box-shadow: 0 0 0 5px rgba(226, 88, 141, 0.22), var(--shadow);
+    border-color: var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(226, 88, 141, 0), var(--shadow);
+  }
+}
+
+.neko-anchor-flash {
+  animation: neko-anchor-pulse 1.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* ==================== WORKSPACE & TOPBAR ==================== */
@@ -742,9 +769,9 @@ body,
   grid-template-columns: minmax(0, 1fr) clamp(190px, 22vw, 260px);
   align-items: center;
   color: #ffffff;
-  border: 1px solid rgba(186, 168, 255, 0.55);
-  background: linear-gradient(105deg, #4b38b8 0%, #6351d6 45%, #8b7ae6 78%, #b9aef2 100%);
-  box-shadow: 0 12px 28px rgba(88, 64, 198, 0.24), inset 0 1px rgba(255, 255, 255, 0.42);
+  border: 1px solid rgba(249, 178, 206, 0.58);
+  background: linear-gradient(105deg, #c94b7d 0%, #df6897 45%, #ef8fb6 78%, #f9c2d8 100%);
+  box-shadow: 0 12px 28px rgba(212, 78, 132, 0.24), inset 0 1px rgba(255, 255, 255, 0.44);
 }
 
 .neko-hero-command > * {
@@ -792,16 +819,16 @@ body,
   z-index: 1;
   background: linear-gradient(
     95deg,
-    rgba(61, 44, 156, 0.72) 0%,
-    rgba(88, 66, 192, 0.34) 42%,
-    rgba(112, 92, 214, 0) 64%
+    rgba(166, 48, 98, 0.72) 0%,
+    rgba(204, 78, 130, 0.34) 42%,
+    rgba(226, 112, 158, 0) 64%
   );
 }
 
 :root[data-theme="dark"] .neko-hero-command {
-  background: linear-gradient(105deg, #130f33 0%, #1d174a 45%, #2a2161 78%, #352b73 100%);
-  border-color: rgba(167, 139, 250, 0.34);
-  box-shadow: 0 14px 32px rgba(6, 4, 24, 0.52), inset 0 1px rgba(206, 190, 255, 0.22);
+  background: linear-gradient(105deg, #1b112c 0%, #2b1a44 45%, #3d245a 78%, #4d2e6c 100%);
+  border-color: rgba(244, 143, 177, 0.34);
+  box-shadow: 0 14px 32px rgba(10, 4, 22, 0.54), inset 0 1px rgba(255, 206, 224, 0.22);
 }
 
 :root[data-theme="dark"] .neko-hero-command::before {
@@ -811,9 +838,9 @@ body,
 :root[data-theme="dark"] .neko-hero-command::after {
   background: linear-gradient(
     95deg,
-    rgba(16, 12, 42, 0.78) 0%,
-    rgba(28, 20, 64, 0.38) 42%,
-    rgba(20, 16, 50, 0) 64%
+    rgba(24, 14, 42, 0.78) 0%,
+    rgba(42, 22, 66, 0.38) 42%,
+    rgba(32, 18, 52, 0) 64%
   );
 }
 
@@ -1077,4 +1104,212 @@ body,
   );
   background-size: 220% 100%;
   animation: neko-shimmer 1.35s ease-in-out infinite;
+}
+
+/* ==================== CHECKERBOARD IMAGE DIFF CANVAS ==================== */
+.neko-checkerboard {
+  background-color: rgba(255, 255, 255, 0.72);
+  background-image:
+    linear-gradient(45deg, rgba(226, 88, 141, 0.08) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(226, 88, 141, 0.08) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(226, 88, 141, 0.08) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(226, 88, 141, 0.08) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+:root[data-theme="dark"] .neko-checkerboard {
+  background-color: rgba(24, 16, 36, 0.85);
+  background-image:
+    linear-gradient(45deg, rgba(244, 143, 177, 0.1) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(244, 143, 177, 0.1) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(244, 143, 177, 0.1) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(244, 143, 177, 0.1) 75%);
+}
+
+/* ==================== UNIFIED GLASSMORPHIC TOOLTIP ==================== */
+@keyframes neko-tip-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes neko-tip-in-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.neko-tooltip {
+  position: fixed;
+  z-index: 220;
+  pointer-events: none;
+  opacity: 0;
+  box-sizing: border-box;
+  --tip-arrow-x: 50%;
+}
+
+.neko-tooltip.is-ready {
+  opacity: 1;
+}
+
+.neko-tooltip.is-ready.is-top {
+  transform-origin: var(--tip-arrow-x) bottom;
+  animation: neko-tip-in-top 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.neko-tooltip.is-ready.is-bottom {
+  transform-origin: var(--tip-arrow-x) top;
+  animation: neko-tip-in-bottom 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.neko-tooltip-inner {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid rgba(226, 88, 141, 0.24);
+  background: rgba(255, 252, 254, 0.96);
+  backdrop-filter: blur(18px) saturate(165%);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  word-break: break-word;
+  text-wrap: pretty;
+  box-shadow:
+    0 12px 28px rgba(176, 62, 110, 0.14),
+    0 2px 8px rgba(54, 28, 42, 0.06),
+    inset 0 1px rgba(255, 255, 255, 0.96);
+}
+
+.neko-tooltip.is-compact .neko-tooltip-inner {
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.neko-tooltip.is-rich .neko-tooltip-inner {
+  padding: 10px 13px;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.neko-tooltip-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  margin-bottom: 5px;
+}
+
+.neko-tooltip-title::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+
+.neko-tooltip-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.neko-tooltip-para {
+  line-height: 1.58;
+}
+
+.neko-tooltip-bullet {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  line-height: 1.55;
+}
+
+.neko-tooltip-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  margin-top: 7px;
+  background: var(--accent);
+  opacity: 0.78;
+}
+
+.neko-tooltip-note {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] .neko-tooltip-inner {
+  background: rgba(30, 21, 46, 0.96);
+  border-color: rgba(244, 143, 177, 0.34);
+  color: var(--ink);
+  box-shadow:
+    0 14px 32px rgba(8, 3, 18, 0.56),
+    inset 0 1px rgba(255, 206, 224, 0.14);
+}
+
+.neko-tooltip-inner::before {
+  content: '';
+  position: absolute;
+  left: var(--tip-arrow-x);
+  width: 8px;
+  height: 8px;
+  background: rgba(255, 252, 254, 0.96);
+  border-right: 1px solid rgba(226, 88, 141, 0.24);
+  border-bottom: 1px solid rgba(226, 88, 141, 0.24);
+}
+
+:root[data-theme="dark"] .neko-tooltip-inner::before {
+  background: rgba(30, 21, 46, 0.96);
+  border-color: rgba(244, 143, 177, 0.34);
+}
+
+.neko-tooltip.is-top .neko-tooltip-inner::before {
+  bottom: -5px;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.neko-tooltip.is-bottom .neko-tooltip-inner::before {
+  top: -5px;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+.neko-tip-hint {
+  cursor: help;
+  border-bottom: 1px dashed var(--line-strong);
+  padding-bottom: 1px;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.neko-tip-hint:hover {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
 }

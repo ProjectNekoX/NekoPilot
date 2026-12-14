@@ -137,3 +137,71 @@ func TestWaitExitRecognizesGracefulRestartExitCode(t *testing.T) {
 	time.Sleep(450 * time.Millisecond)
 	_ = sup.Stop()
 }
+
+func TestPipeLogsKeepsFramedBannerAtomicAcrossConcurrentStreams(t *testing.T) {
+	repoRoot := t.TempDir()
+	var (
+		mu      sync.Mutex
+		emitted []string
+	)
+	sup := New(repoRoot, filepath.Join(repoRoot, "config.yaml"), "secret", func(line string) {
+		// Simulate slight IPC emit delay to maximize interleaving pressure if unguarded
+		time.Sleep(2 * time.Millisecond)
+		mu.Lock()
+		emitted = append(emitted, line)
+		mu.Unlock()
+	}, nil)
+	defer func() {
+		sup.mu.Lock()
+		sup.closeLogFileLocked()
+		sup.mu.Unlock()
+	}()
+
+	banner := strings.Join([]string{
+		"╭──────╮",
+		"│ line1│",
+		"│ line2│",
+		"│ line3│",
+		"│ line4│",
+		"╰──────╯",
+	}, "\n") + "\n"
+	warnings := "[WARNING] turbo 1\n[WARNING] turbo 2\n[WARNING] turbo 3\n"
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sup.pipeLogs(strings.NewReader(banner), "[stdout] ")
+	}()
+	go func() {
+		defer wg.Done()
+		sup.pipeLogs(strings.NewReader(warnings), "[stderr] ")
+	}()
+	wg.Wait()
+
+	checkContiguous := func(name string, lines []string) {
+		start, end := -1, -1
+		for i, l := range lines {
+			if strings.Contains(l, "╭") {
+				start = i
+			}
+			if strings.Contains(l, "╰") {
+				end = i
+			}
+		}
+		if start < 0 || end < 0 || end-start != 5 {
+			t.Fatalf("%s: expected contiguous 6-line banner, got start=%d end=%d lines=%v", name, start, end, lines)
+		}
+		for i := start; i <= end; i++ {
+			if !strings.HasPrefix(lines[i], "[stdout] ") {
+				t.Fatalf("%s: stderr line interleaved inside banner at index %d: %q", name, i, lines[i])
+			}
+		}
+	}
+
+	checkContiguous("stored logs", sup.Logs())
+	mu.Lock()
+	emittedCopy := append([]string(nil), emitted...)
+	mu.Unlock()
+	checkContiguous("emitted events", emittedCopy)
+}

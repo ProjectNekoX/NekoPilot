@@ -129,11 +129,27 @@ type FileChangeRecord struct {
 	CanRollback       bool   `json:"can_rollback"`
 }
 
+type ImageDiffItem struct {
+	Path          string `json:"path"`
+	Status        string `json:"status"`
+	Mime          string `json:"mime"`
+	BeforeDataURL string `json:"before_data_url,omitempty"`
+	AfterDataURL  string `json:"after_data_url,omitempty"`
+	BeforeSize    int    `json:"before_size"`
+	AfterSize     int    `json:"after_size"`
+	BeforeWidth   int    `json:"before_width,omitempty"`
+	BeforeHeight  int    `json:"before_height,omitempty"`
+	AfterWidth    int    `json:"after_width,omitempty"`
+	AfterHeight   int    `json:"after_height,omitempty"`
+	Note          string `json:"note,omitempty"`
+}
+
 type FileChangeDiff struct {
 	FileChangeRecord
-	Lines     []DiffLine `json:"lines"`
-	Truncated bool       `json:"truncated"`
-	Note      string     `json:"note"`
+	Lines     []DiffLine      `json:"lines"`
+	Images    []ImageDiffItem `json:"images,omitempty"`
+	Truncated bool            `json:"truncated"`
+	Note      string          `json:"note"`
 }
 
 type RollbackResult struct {
@@ -522,6 +538,11 @@ func (c *Client) RestoreTrash(ctx context.Context, trashPath string) (TrashResto
 	var res TrashRestoreResult
 	err := c.doJSON(ctx, http.MethodPost, "/admin/trash/restore", map[string]string{"trash_path": trashPath}, &res)
 	return res, err
+}
+
+func (c *Client) SetUITheme(ctx context.Context, theme string) error {
+	var res map[string]string
+	return c.doJSON(ctx, http.MethodPost, "/admin/ui-theme", map[string]string{"theme": theme}, &res)
 }
 
 func (c *Client) StreamAudit(

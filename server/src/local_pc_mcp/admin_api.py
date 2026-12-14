@@ -71,6 +71,19 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         runtime.add_dynamic_host(host)
         return JSONResponse({"allowed_hosts": sorted(runtime.effective_allowed_hosts())})
 
+    async def set_ui_theme(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        theme = str(body.get("theme", "light")).strip().lower()
+        from local_pc_mcp.modules.gui_indicator import set_gui_indicator_theme
+
+        applied = set_gui_indicator_theme(theme, cache_dir=runtime.cache_dir)
+        return JSONResponse({"theme": applied})
+
     async def discover_windows(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
@@ -546,6 +559,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/panic", panic, methods=["POST"]),
         Route("/admin/resume", resume, methods=["POST"]),
         Route("/admin/allowed-hosts", add_allowed_host, methods=["POST"]),
+        Route("/admin/ui-theme", set_ui_theme, methods=["POST"]),
         Route("/admin/windows/discover", discover_windows, methods=["GET"]),
         Route("/admin/oauth/state", oauth_state, methods=["GET"]),
         Route("/admin/oauth/rotate-passcode", oauth_rotate_passcode, methods=["POST"]),

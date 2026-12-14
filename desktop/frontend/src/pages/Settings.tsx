@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import type { CacheStats, DesktopSettings } from '../types'
 import { backend } from '../wailsBridge'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -72,6 +73,8 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
   const [relaunching, setRelaunching] = useState(false)
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cleaningScope, setCleaningScope] = useState<string>('')
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   const loadCacheStats = () => {
     if (!backend.isAvailable()) return
@@ -90,24 +93,52 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
     loadCacheStats()
   }, [])
 
-  const handleClearCache = async (scope: string, label: string) => {
-    setCleaningScope(scope)
+  const handleClearCache = (scope: string, label: string) => {
+    const cat = cacheStats?.categories.find((c) => c.key === scope)
+    const detailText =
+      scope === 'all' && cacheStats
+        ? `共 ${cacheStats.total_files} 个文件 · ${formatBytes(cacheStats.total_bytes)}`
+        : cat
+          ? `${cat.label}：${cat.files} 个文件 · ${formatBytes(cat.bytes)}`
+          : label
+    setConfirmState({
+      title: `确认清理${label}？`,
+      description: '将删除对应目录下的临时文件、编译测试或渲染缓存（不影响 config.yaml、.env 与信任设备名单）。',
+      detail: detailText,
+      confirmLabel: '确认清理',
+      tone: 'danger',
+      onConfirm: async () => {
+        setCleaningScope(scope)
+        try {
+          const res = await backend.clearCache(scope)
+          setCacheStats(res.after)
+          const skipHint =
+            res.skipped_files > 0 ? `（跳过 ${res.skipped_files} 个运行中占用文件）` : ''
+          if (res.removed_files === 0 && res.freed_bytes === 0) {
+            onNotify('ok', `${label}无需清理${skipHint}`)
+          } else {
+            onNotify(
+              'ok',
+              `已清理 ${label}：释放 ${formatBytes(res.freed_bytes)}，删除 ${res.removed_files} 个文件${skipHint}`,
+            )
+          }
+        } catch (e) {
+          onNotify('err', String(e))
+        } finally {
+          setCleaningScope('')
+        }
+      },
+    })
+  }
+
+  const executeConfirm = async () => {
+    if (!confirmState) return
+    setConfirmBusy(true)
     try {
-      const res = await backend.clearCache(scope)
-      setCacheStats(res.after)
-      const skipHint = res.skipped_files > 0 ? `（跳过 ${res.skipped_files} 个运行中占用文件）` : ''
-      if (res.removed_files === 0 && res.freed_bytes === 0) {
-        onNotify('ok', `${label}无需清理${skipHint}`)
-      } else {
-        onNotify(
-          'ok',
-          `已清理 ${label}：释放 ${formatBytes(res.freed_bytes)}，删除 ${res.removed_files} 个文件${skipHint}`,
-        )
-      }
-    } catch (e) {
-      onNotify('err', String(e))
+      await confirmState.onConfirm()
+      setConfirmState(null)
     } finally {
-      setCleaningScope('')
+      setConfirmBusy(false)
     }
   }
 
@@ -185,8 +216,8 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
             <div className="font-semibold">Windows 开机自动启动</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
               {settings.run_as_admin
-                ? '使用 Windows 任务计划程序 (HighestAvailable) 静默提权自启，开机登录后免 UAC 弹窗'
-                : '写入当前用户启动项 (HKCU\\...\\Run\\NekoPilot)，登录后自动拉起 NekoPilot 与 MCP 引擎'}
+                ? '通过系统计划任务静默提权自启，开机登录后免 UAC 弹窗'
+                : '登录 Windows 后自动启动 NekoPilot 客户端与本地 MCP 引擎'}
             </div>
           </div>
           <PillSwitch
@@ -211,7 +242,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
               </span>
             </div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开启后下次启动应用将默认以管理员身份运行（配合开机自启可免 UAC 弹窗静默提权）；以管理员运行时可免弹窗打开需提权应用并解除 UIPI 窗口操控隔离
+              开启后下次启动将默认以管理员身份运行，可免弹窗启动需提权应用，并支持操控管理员权限窗口
             </div>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
@@ -222,7 +253,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
                 onClick={handleRelaunchAsAdmin}
                 className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
                 style={{ color: 'var(--accent)' }}
-                title="立即触发一次 UAC，以管理员身份重启 NekoPilot"
+                data-tooltip="立即触发一次 UAC，以管理员身份重启 NekoPilot"
               >
                 <Shield className="h-3.5 w-3.5" />
                 {relaunching ? '重启中...' : '立即以管理员重启'}
@@ -248,7 +279,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           <div>
             <div className="font-semibold">开机启动时静默最小化到系统托盘</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开机自启时附加 --minimized 参数，不弹出主窗口，直接在右下角托盘静默运行
+              开机自启时不弹出主窗口，直接在右下角系统托盘静默运行
             </div>
           </div>
           <PillSwitch
@@ -303,10 +334,10 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           <span className="font-semibold">界面色彩主题</span>
           <div className="neko-modes">
             <button aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
-              <Sun className="mr-1 inline h-3 w-3" /> 浅色晴空紫
+              <Sun className="mr-1 inline h-3 w-3" /> 浅色樱花粉
             </button>
             <button aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
-              <Moon className="mr-1 inline h-3 w-3" /> 深色暮紫夜
+              <Moon className="mr-1 inline h-3 w-3" /> 深色暮玫夜
             </button>
           </div>
         </div>
@@ -419,6 +450,13 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           ))}
         </div>
       </section>
+
+      <ConfirmModal
+        state={confirmState}
+        busy={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={executeConfirm}
+      />
     </div>
   )
 }

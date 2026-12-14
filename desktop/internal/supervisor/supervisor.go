@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ type EngineState struct {
 
 type Supervisor struct {
 	mu          sync.Mutex
+	logEmitMu   sync.Mutex
 	repoRoot    string
 	configPath  string
 	adminSecret string
@@ -246,21 +248,62 @@ func (s *Supervisor) stateLocked() EngineState {
 	}
 }
 
-func (s *Supervisor) pipeLogs(r io.Reader, prefix string) {
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := prefix + scanner.Text()
-		s.mu.Lock()
+func (s *Supervisor) emitLogBatch(lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	s.logEmitMu.Lock()
+	defer s.logEmitMu.Unlock()
+
+	s.mu.Lock()
+	for _, line := range lines {
 		if len(s.logs) >= 200 {
 			s.logs = s.logs[1:]
 		}
 		s.logs = append(s.logs, line)
 		s.appendLogFileLocked(line)
-		s.mu.Unlock()
-		if s.onLog != nil {
-			s.onLog(line)
+	}
+	onLog := s.onLog
+	s.mu.Unlock()
+
+	if onLog != nil {
+		for _, line := range lines {
+			onLog(line)
 		}
 	}
+}
+
+func (s *Supervisor) pipeLogs(r io.Reader, prefix string) {
+	scanner := bufio.NewScanner(r)
+	var bannerBuf []string
+	flushBanner := func() {
+		if len(bannerBuf) > 0 {
+			s.emitLogBatch(bannerBuf)
+			bannerBuf = nil
+		}
+	}
+
+	for scanner.Scan() {
+		raw := scanner.Text()
+		line := prefix + raw
+
+		// Keep framed multi-line ASCII startup banners (╭ ... ╰) atomic so concurrent
+		// stdout/stderr pipes never interleave another log line into the middle of the box.
+		if len(bannerBuf) > 0 {
+			bannerBuf = append(bannerBuf, line)
+			if strings.HasPrefix(raw, "╰") || len(bannerBuf) >= 30 {
+				flushBanner()
+			}
+			continue
+		}
+		if strings.HasPrefix(raw, "╭") {
+			bannerBuf = []string{line}
+			continue
+		}
+
+		s.emitLogBatch([]string{line})
+	}
+	flushBanner()
 }
 
 func (s *Supervisor) waitExit(cmd *exec.Cmd) {

@@ -70,7 +70,7 @@ export default function ChangelogModal({ open, onClose }: Props) {
                   className="mono rounded-full px-2 py-0.5 text-[10.5px] font-bold"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  v{data?.current_version || '0.9.1'}
+                  v{data?.current_version || '0.9.2'}
                 </span>
               </div>
               <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--muted)' }}>
@@ -84,7 +84,7 @@ export default function ChangelogModal({ open, onClose }: Props) {
             onClick={onClose}
             className="neko-btn neko-btn-soft shrink-0 p-1.5"
             aria-label="关闭"
-            title="关闭"
+            data-tooltip="关闭"
           >
             <X className="h-4 w-4" />
           </button>

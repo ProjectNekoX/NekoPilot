@@ -401,7 +401,9 @@ async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
         cid = r_reg.json()["client_id"]
         code_before_bf = oauth.approval_passcode
         statuses = []
-        for _ in range(5):
+        last_body = ""
+        first_body = ""
+        for idx in range(5):
             r = await client.post(
                 "/oauth/authorize",
                 data={
@@ -415,7 +417,24 @@ async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
                 },
             )
             statuses.append(r.status_code)
+            if idx == 0:
+                first_body = r.text
+            last_body = r.text
         assert statuses == [403, 403, 403, 403, 429]
+        # Verify floating top-center toast, SVG icons (no yellow ⚠️ / 👁 emoji), hidden native reveal, and live countdown
+        assert 'id="errorToast"' in first_body
+        assert 'class="toast-wrap"' in first_body
+        assert "::-ms-reveal" in first_body
+        assert "⚠️" not in first_body
+        assert "👁" not in first_body
+        assert "🌙" not in first_body
+        assert "☀️" not in first_body
+        assert 'class="theme-ico"' in first_body
+        assert 'data-lockout-sec="0"' in first_body
+        assert 'id="lockoutCountdown"' in last_body
+        assert 'id="lockoutBar"' in last_body
+        assert 'id="approveBtn"' in last_body
+        assert 'data-lockout-sec="30"' in last_body or 'data-lockout-sec="29"' in last_body
         assert oauth.approval_passcode != code_before_bf
         # Even the newly rotated valid code is blocked while lockout is active
         ok_during_lock, lock_reason = oauth.verify_passcode_detailed(oauth.approval_passcode)

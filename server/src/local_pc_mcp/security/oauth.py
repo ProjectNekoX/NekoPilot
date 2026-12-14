@@ -808,13 +808,18 @@ def build_oauth_routes(
         enabled_mods = config.modules.enabled_module_names()
         ok_code, code_reason = oauth.verify_passcode_detailed(passcode, consume=True)
         if not ok_code:
+            lockout_sec = 0
             if code_reason.startswith("locked:"):
-                remain_sec = code_reason.split(":", 1)[1]
+                remain_raw = code_reason.split(":", 1)[1]
+                try:
+                    lockout_sec = max(1, int(remain_raw))
+                except ValueError:
+                    lockout_sec = 30
                 err_text = (
-                    f"确认码连续输错次数过多，已强制刷新并临时锁定 {remain_sec} 秒，请稍后查看桌面端最新确认码重试。"
+                    f"确认码输错过多，已刷新并临时锁定 {lockout_sec}s，请稍后查看桌面端最新确认码重试"
                 )
             else:
-                err_text = "本地授权确认码不正确或已过期，请在 NekoPilot 桌面端总览页核对最新 6 位确认码。"
+                err_text = "确认码不正确或已过期，请在 NekoPilot 桌面端核对最新 6 位确认码"
             return HTMLResponse(
                 _render_consent_html(
                     client_name=client.client_name,
@@ -827,6 +832,7 @@ def build_oauth_routes(
                     enabled_modules=enabled_mods,
                     turbo_mode=config.server.turbo_mode,
                     error_msg=err_text,
+                    lockout_sec=lockout_sec,
                     machine_id=presented_mid,
                 ),
                 status_code=429 if code_reason.startswith("locked:") else 403,
@@ -1097,6 +1103,7 @@ def _render_consent_html(
     enabled_modules: list[str],
     turbo_mode: bool = False,
     error_msg: str = "",
+    lockout_sec: int = 0,
     machine_id: str = "",
 ) -> str:
     esc = html.escape
@@ -1138,17 +1145,68 @@ def _render_consent_html(
         for m in enabled_modules
     )
 
+    svg_shield_warn = (
+        '<svg class="inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+        '<line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+    )
+    svg_err_circle = (
+        '<svg class="inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>'
+        '<line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+    )
+    svg_lock_clock = (
+        '<svg class="inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<rect width="14" height="10" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.58-2"/>'
+        '<circle cx="17.5" cy="17.5" r="4.5"/><path d="M17.5 15.5v2l1.2 1.2"/></svg>'
+    )
+    svg_eye_open = (
+        '<svg class="eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>'
+        '<circle cx="12" cy="12" r="3"/></svg>'
+    )
+
     mode_badge = (
         '<span class="mode-pill turbo">⚡ TURBO 完全权限模式</span>'
         if turbo_mode
         else '<span class="mode-pill strict">● STRICT 严格沙箱</span>'
     )
     turbo_banner = (
-        '<div class="turbo-warn">⚠️ 当前本机处于 <b>Turbo 无限制模式</b>，授权后该智能体可执行任意命令与全盘访问，请确认完全信任此来源。</div>'
+        f'<div class="turbo-warn"><span class="warn-ico">{svg_shield_warn}</span>'
+        '<span>当前本机处于 <b>Turbo 无限制模式</b>，授权后该智能体可执行任意命令与全盘访问，请确认完全信任此来源。</span></div>'
         if turbo_mode
         else ""
     )
-    err_block = f'<div class="err">⚠️ {esc(error_msg)}</div>' if error_msg else ""
+
+    toast_html = ""
+    if error_msg:
+        if lockout_sec > 0:
+            toast_body = (
+                '确认码输错过多，已刷新并临时锁定 '
+                f'<span class="lockout-badge"><span id="lockoutCountdown">{lockout_sec}</span>s</span>'
+                '，请稍后查看桌面端最新确认码重试'
+            )
+            toast_icon = svg_lock_clock
+            progress_html = '<div class="toast-progress"><div class="toast-progress-bar" id="lockoutBar"></div></div>'
+        else:
+            toast_body = esc(error_msg)
+            toast_icon = svg_err_circle
+            progress_html = ""
+
+        toast_html = f'''<div class="toast-wrap" id="toastWrap">
+  <div class="toast-banner{' is-locked' if lockout_sec > 0 else ''}" id="errorToast" role="alert" data-lockout-sec="{int(lockout_sec)}">
+    <span class="toast-ico" id="toastIcon">{toast_icon}</span>
+    <span class="toast-msg" id="toastMsg">{toast_body}</span>
+    <button type="button" class="toast-close" id="toastClose" aria-label="关闭通知" title="关闭">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+    {progress_html}
+  </div>
+</div>'''
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -1160,49 +1218,49 @@ def _render_consent_html(
 <style>
   :root {{
     color-scheme: light;
-    --bg: #f3f1fc;
-    --surface: rgba(255, 255, 255, 0.86);
+    --bg: #fdf5f8;
+    --surface: rgba(255, 255, 255, 0.88);
     --surface-strong: rgba(255, 255, 255, 0.96);
-    --soft: rgba(242, 239, 255, 0.8);
-    --aside-bg: linear-gradient(180deg, rgba(247, 244, 255, 0.94) 0%, rgba(236, 231, 255, 0.88) 100%);
-    --ink: #1e1938;
-    --muted: #645c85;
-    --line: rgba(109, 92, 231, 0.16);
-    --line-strong: rgba(109, 92, 231, 0.42);
-    --accent: #6d5ce7;
-    --accent2: #20bfae;
-    --accent-soft: rgba(109, 92, 231, 0.12);
+    --soft: rgba(255, 241, 246, 0.84);
+    --aside-bg: linear-gradient(180deg, rgba(255, 248, 251, 0.94) 0%, rgba(252, 236, 243, 0.88) 100%);
+    --ink: #361c2a;
+    --muted: #846072;
+    --line: rgba(226, 88, 141, 0.16);
+    --line-strong: rgba(226, 88, 141, 0.42);
+    --accent: #e2588d;
+    --accent2: #f48fb1;
+    --accent-soft: rgba(226, 88, 141, 0.12);
     --good: #0ea57a;
     --good-soft: rgba(14, 165, 122, 0.14);
     --warn: #d97706;
     --warn-soft: rgba(217, 119, 6, 0.14);
     --bad: #dc3545;
     --bad-soft: rgba(220, 53, 69, 0.13);
-    --shadow-lg: 0 24px 60px rgba(64, 48, 148, 0.18);
+    --shadow-lg: 0 24px 60px rgba(176, 62, 110, 0.18);
     --bg-img: url("/oauth/assets/anime-bg-sky.webp");
     --side-img: url("/oauth/assets/anime-sidebar-art.webp");
   }}
   :root[data-theme="dark"] {{
     color-scheme: dark;
-    --bg: #100e24;
-    --surface: rgba(24, 20, 52, 0.86);
-    --surface-strong: rgba(31, 26, 66, 0.96);
-    --soft: rgba(38, 32, 78, 0.78);
-    --aside-bg: linear-gradient(180deg, rgba(22, 18, 48, 0.94) 0%, rgba(15, 12, 36, 0.92) 100%);
-    --ink: #f3f1ff;
-    --muted: #a49bc9;
-    --line: rgba(167, 139, 250, 0.2);
-    --line-strong: rgba(167, 139, 250, 0.48);
-    --accent: #a78bfa;
-    --accent2: #2dd4bf;
-    --accent-soft: rgba(167, 139, 250, 0.18);
+    --bg: #171022;
+    --surface: rgba(34, 23, 50, 0.86);
+    --surface-strong: rgba(42, 29, 61, 0.96);
+    --soft: rgba(52, 36, 74, 0.78);
+    --aside-bg: linear-gradient(180deg, rgba(28, 18, 44, 0.94) 0%, rgba(20, 12, 34, 0.92) 100%);
+    --ink: #fdf2f7;
+    --muted: #bfa3b8;
+    --line: rgba(244, 143, 177, 0.22);
+    --line-strong: rgba(244, 143, 177, 0.48);
+    --accent: #f48fb1;
+    --accent2: #c084fc;
+    --accent-soft: rgba(244, 143, 177, 0.18);
     --good: #34d399;
     --good-soft: rgba(52, 211, 153, 0.16);
     --warn: #fbbf24;
     --warn-soft: rgba(251, 191, 36, 0.16);
     --bad: #fb7185;
     --bad-soft: rgba(251, 113, 133, 0.16);
-    --shadow-lg: 0 28px 68px rgba(4, 3, 18, 0.62);
+    --shadow-lg: 0 28px 68px rgba(10, 4, 18, 0.62);
     --bg-img: url("/oauth/assets/anime-bg-sky-dark.webp");
     --side-img: url("/oauth/assets/anime-sidebar-art-dark.webp");
   }}
@@ -1251,12 +1309,21 @@ def _render_consent_html(
     font-weight: 700;
     cursor: pointer;
     backdrop-filter: blur(16px);
-    box-shadow: 0 6px 18px rgba(64, 48, 148, 0.12);
+    box-shadow: 0 6px 18px rgba(176, 62, 110, 0.14);
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    transition: border-color 0.15s ease, transform 0.14s ease, background-color 0.15s ease;
   }}
   .theme-btn:hover {{ border-color: var(--line-strong); }}
+  .theme-btn:active {{ transform: translateY(1px); }}
+  .theme-ico {{
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    display: block;
+    color: var(--accent);
+  }}
   .shell {{
     position: relative;
     z-index: 10;
@@ -1391,23 +1458,148 @@ def _render_consent_html(
   }}
 
   .turbo-warn {{
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
     padding: 9px 12px;
     border-radius: 12px;
     background: var(--warn-soft);
     border: 1px solid rgba(217, 119, 6, 0.36);
     color: var(--warn);
     font-size: 11.5px;
-    line-height: 1.45;
+    line-height: 1.5;
   }}
-  .err {{
-    padding: 9px 12px;
-    border-radius: 12px;
-    background: var(--bad-soft);
-    border: 1px solid rgba(220, 53, 69, 0.34);
+  .warn-ico {{
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    margin-top: 1px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--warn);
+  }}
+  .inline-ico {{ width: 16px; height: 16px; display: block; }}
+
+  /* Top-Center Floating Notification Toast */
+  @keyframes toast-drop-in {{
+    from {{ opacity: 0; transform: translate(-50%, -14px) scale(0.97); }}
+    to {{ opacity: 1; transform: translate(-50%, 0) scale(1); }}
+  }}
+  @keyframes toast-fade-out {{
+    from {{ opacity: 1; transform: translate(-50%, 0) scale(1); }}
+    to {{ opacity: 0; transform: translate(-50%, -10px) scale(0.98); }}
+  }}
+  .toast-wrap {{
+    position: fixed;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    pointer-events: none;
+    animation: toast-drop-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }}
+  .toast-wrap.is-hiding {{
+    animation: toast-fade-out 0.2s ease forwards;
+  }}
+  .toast-banner {{
+    position: relative;
+    overflow: hidden;
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: 14px;
+    background: rgba(255, 246, 248, 0.94);
+    border: 1px solid rgba(220, 53, 69, 0.42);
     color: var(--bad);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
+    line-height: 1.4;
+    backdrop-filter: blur(20px) saturate(160%);
+    box-shadow: 0 14px 36px rgba(190, 24, 66, 0.22), inset 0 1px rgba(255, 255, 255, 0.78);
+    transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
   }}
+  :root[data-theme="dark"] .toast-banner {{
+    background: rgba(54, 22, 42, 0.94);
+    border-color: rgba(251, 113, 133, 0.5);
+    color: #fecdd3;
+    box-shadow: 0 16px 40px rgba(8, 2, 16, 0.62), inset 0 1px rgba(255, 206, 224, 0.14);
+  }}
+  .toast-banner.is-ok {{
+    background: rgba(238, 253, 247, 0.95);
+    border-color: rgba(14, 165, 122, 0.44);
+    color: var(--good);
+    box-shadow: 0 14px 36px rgba(14, 165, 122, 0.2), inset 0 1px rgba(255, 255, 255, 0.8);
+  }}
+  :root[data-theme="dark"] .toast-banner.is-ok {{
+    background: rgba(18, 48, 42, 0.94);
+    border-color: rgba(52, 211, 153, 0.48);
+    color: #a7f3d0;
+  }}
+  .toast-ico {{
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bad-soft);
+    color: var(--bad);
+  }}
+  .toast-banner.is-ok .toast-ico {{
+    background: var(--good-soft);
+    color: var(--good);
+  }}
+  .toast-msg {{ flex: 0 1 auto; min-width: 0; white-space: nowrap; }}
+  .lockout-badge {{
+    display: inline-flex;
+    align-items: center;
+    padding: 0 7px;
+    margin: 0 2px;
+    border-radius: 999px;
+    background: var(--bad-soft);
+    border: 1px solid rgba(251, 113, 133, 0.42);
+    font-family: "JetBrains Mono", Consolas, monospace;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }}
+  .toast-close {{
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: currentColor;
+    opacity: 0.68;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.14s ease, background-color 0.14s ease;
+  }}
+  .toast-close:hover {{ opacity: 1; background: rgba(128, 128, 128, 0.14); }}
+  .toast-close svg {{ width: 14px; height: 14px; }}
+  .toast-progress {{
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgba(251, 113, 133, 0.18);
+  }}
+  .toast-progress-bar {{
+    height: 100%;
+    width: 100%;
+    background: linear-gradient(90deg, var(--bad), var(--accent));
+    transition: width 0.25s linear;
+  }}
+  .toast-banner.is-ok .toast-progress {{ display: none; }}
 
   .sec-label {{
     font-size: 11.5px;
@@ -1490,6 +1682,10 @@ def _render_consent_html(
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }}
+  .pass-input::-ms-reveal,
+  .pass-input::-ms-clear {{
+    display: none;
+  }}
   .eye-btn {{
     position: absolute;
     right: 8px;
@@ -1505,8 +1701,10 @@ def _render_consent_html(
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background-color 0.14s ease, color 0.14s ease;
   }}
   .eye-btn:hover {{ background: var(--accent-soft); color: var(--ink); }}
+  .eye-svg {{ width: 16px; height: 16px; display: block; }}
 
   .actions {{ display: flex; gap: 10px; margin-top: 2px; }}
   .btn {{
@@ -1519,28 +1717,35 @@ def _render_consent_html(
     border: 1px solid var(--line);
     background: var(--surface-strong);
     color: var(--ink);
-    transition: transform 0.14s ease, filter 0.15s ease, border-color 0.15s ease;
+    transition: transform 0.14s ease, filter 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   }}
-  .btn:hover {{ border-color: var(--line-strong); }}
-  .btn:active {{ transform: translateY(1px); }}
+  .btn:hover:not(:disabled) {{ border-color: var(--line-strong); }}
+  .btn:active:not(:disabled) {{ transform: translateY(1px); }}
+  .btn:disabled {{ opacity: 0.56; cursor: not-allowed; }}
   .btn.primary {{
     flex: 1.45;
     border: 0;
     color: #fff;
     background: linear-gradient(135deg, var(--accent), var(--accent2));
-    box-shadow: 0 8px 20px rgba(109, 92, 231, 0.3);
+    box-shadow: 0 8px 20px rgba(226, 88, 141, 0.3);
   }}
-  .btn.primary:hover {{ filter: brightness(1.06); }}
+  .btn.primary:hover:not(:disabled) {{ filter: brightness(1.06); }}
 
   @media (max-width: 720px) {{
     .shell {{ grid-template-columns: 1fr; }}
     .aside {{ display: none; }}
     .mods-grid {{ grid-template-columns: 1fr; }}
+    .toast-wrap {{ width: calc(100vw - 24px); }}
+    .toast-msg {{ white-space: normal; flex: 1; }}
   }}
 </style>
 </head>
 <body>
-  <button type="button" class="theme-btn" id="themeToggle">🌙 切换主题</button>
+  {toast_html}
+  <button type="button" class="theme-btn" id="themeToggle" aria-label="切换主题">
+    <svg class="theme-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+    <span>暮玫星夜</span>
+  </button>
 
   <form class="shell" method="post" action="/oauth/authorize">
     <aside class="aside">
@@ -1585,7 +1790,6 @@ def _render_consent_html(
       </div>
 
       {turbo_banner}
-      {err_block}
 
       <div>
         <div class="sec-label">
@@ -1601,8 +1805,8 @@ def _render_consent_html(
           <span>见 NekoPilot 桌面端总览页</span>
         </label>
         <div class="pass-wrap">
-          <input class="pass-input" id="passcode" name="passcode" type="password" placeholder="输入 6 位确认码 或 主 Bearer Token" required autofocus>
-          <button type="button" class="eye-btn" id="eyeBtn" title="显示或隐藏">👁</button>
+          <input class="pass-input" id="passcode" name="passcode" type="password" autocomplete="one-time-code" placeholder="输入 6 位确认码 或 主 Bearer Token" required autofocus>
+          <button type="button" class="eye-btn" id="eyeBtn" aria-label="显示或隐藏确认码" title="显示或隐藏">{svg_eye_open}</button>
         </div>
       </div>
 
@@ -1616,7 +1820,7 @@ def _render_consent_html(
 
       <div class="actions">
         <button class="btn" type="submit" name="action" value="deny">拒绝</button>
-        <button class="btn primary" type="submit" name="action" value="approve">确认并授权连接</button>
+        <button class="btn primary" id="approveBtn" type="submit" name="action" value="approve">确认并授权连接</button>
       </div>
     </main>
   </form>
@@ -1624,10 +1828,14 @@ def _render_consent_html(
 <script>
   const root = document.documentElement;
   const themeBtn = document.getElementById('themeToggle');
+  const SUN_SVG = '<svg class="theme-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>';
+  const MOON_SVG = '<svg class="theme-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
   function applyTheme(t) {{
     root.setAttribute('data-theme', t);
     localStorage.setItem('nekopilot_oauth_theme', t);
-    themeBtn.textContent = t === 'dark' ? '☀️ 浅色晴空' : '🌙 暮紫星夜';
+    themeBtn.innerHTML = t === 'dark'
+      ? SUN_SVG + '<span>浅色樱花</span>'
+      : MOON_SVG + '<span>暮玫星夜</span>';
   }}
   const saved = localStorage.getItem('nekopilot_oauth_theme') ||
     (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -1636,9 +1844,71 @@ def _render_consent_html(
 
   const passInput = document.getElementById('passcode');
   const eyeBtn = document.getElementById('eyeBtn');
+  const EYE_OPEN_SVG = '<svg class="eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg class="eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
   eyeBtn.onclick = () => {{
-    passInput.type = passInput.type === 'password' ? 'text' : 'password';
+    const nextText = passInput.type === 'password';
+    passInput.type = nextText ? 'text' : 'password';
+    eyeBtn.innerHTML = nextText ? EYE_OFF_SVG : EYE_OPEN_SVG;
   }};
+
+  // Top-center floating notification toast & live lockout countdown
+  (function initToast() {{
+    const wrap = document.getElementById('toastWrap');
+    const toast = document.getElementById('errorToast');
+    if (!wrap || !toast) return;
+
+    const closeBtn = document.getElementById('toastClose');
+    const dismissToast = () => {{
+      if (wrap.classList.contains('is-hiding')) return;
+      wrap.classList.add('is-hiding');
+      setTimeout(() => wrap.remove(), 220);
+    }};
+    if (closeBtn) closeBtn.onclick = dismissToast;
+
+    const totalSec = Number(toast.getAttribute('data-lockout-sec') || '0');
+    if (totalSec > 0) {{
+      const cdEl = document.getElementById('lockoutCountdown');
+      const barEl = document.getElementById('lockoutBar');
+      const iconEl = document.getElementById('toastIcon');
+      const msgEl = document.getElementById('toastMsg');
+      const approveBtn = document.getElementById('approveBtn');
+      const origApproveText = approveBtn ? approveBtn.textContent : '确认并授权连接';
+      const totalMs = totalSec * 1000;
+      const endAt = Date.now() + totalMs;
+
+      const CHECK_OK_SVG = '<svg class="inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
+
+      const updateTick = () => {{
+        const remainMs = Math.max(0, endAt - Date.now());
+        const remainSec = Math.ceil(remainMs / 1000);
+        if (cdEl) cdEl.textContent = String(remainSec);
+        if (barEl) barEl.style.width = ((remainMs / totalMs) * 100).toFixed(2) + '%';
+        if (approveBtn) {{
+          if (remainSec > 0) {{
+            approveBtn.disabled = true;
+            approveBtn.textContent = '临时锁定中 (' + remainSec + 's)';
+          }} else {{
+            approveBtn.disabled = false;
+            approveBtn.textContent = origApproveText;
+          }}
+        }}
+        if (remainMs <= 0) {{
+          clearInterval(timer);
+          toast.classList.remove('is-locked');
+          toast.classList.add('is-ok');
+          if (iconEl) iconEl.innerHTML = CHECK_OK_SVG;
+          if (msgEl) msgEl.textContent = '临时锁定已解除，请查看桌面端最新 6 位确认码重新授权';
+          setTimeout(dismissToast, 5000);
+        }}
+      }};
+
+      updateTick();
+      const timer = setInterval(updateTick, 200);
+    }} else {{
+      setTimeout(dismissToast, 6500);
+    }}
+  }})();
 
   // Persistent per-device ID (dev_<12hex>, synced across localStorage + cookie; migrates legacy MCH-XXXX-XXXX-XXXX)
   (async function ensureMachineCode() {{
@@ -1724,44 +1994,44 @@ def _render_pending_approval_html(
 <style>
   :root {{
     color-scheme: light;
-    --bg: #f3f1fc;
+    --bg: #fdf5f8;
     --surface: rgba(255, 255, 255, 0.88);
-    --soft: rgba(242, 239, 255, 0.85);
-    --ink: #1e1938;
-    --muted: #645c85;
-    --line: rgba(109, 92, 231, 0.18);
-    --line-strong: rgba(109, 92, 231, 0.44);
-    --accent: #6d5ce7;
-    --accent2: #20bfae;
-    --accent-soft: rgba(109, 92, 231, 0.12);
+    --soft: rgba(255, 241, 246, 0.85);
+    --ink: #361c2a;
+    --muted: #846072;
+    --line: rgba(226, 88, 141, 0.18);
+    --line-strong: rgba(226, 88, 141, 0.44);
+    --accent: #e2588d;
+    --accent2: #f48fb1;
+    --accent-soft: rgba(226, 88, 141, 0.12);
     --good: #0ea57a;
     --good-soft: rgba(14, 165, 122, 0.14);
     --warn: #d97706;
     --warn-soft: rgba(217, 119, 6, 0.14);
     --bad: #dc3545;
     --bad-soft: rgba(220, 53, 69, 0.14);
-    --shadow-lg: 0 24px 60px rgba(64, 48, 148, 0.18);
+    --shadow-lg: 0 24px 60px rgba(176, 62, 110, 0.18);
     --bg-img: url("/oauth/assets/anime-bg-sky.webp");
   }}
   :root[data-theme="dark"] {{
     color-scheme: dark;
-    --bg: #100e24;
-    --surface: rgba(24, 20, 52, 0.88);
-    --soft: rgba(38, 32, 78, 0.8);
-    --ink: #f3f1ff;
-    --muted: #a49bc9;
-    --line: rgba(167, 139, 250, 0.22);
-    --line-strong: rgba(167, 139, 250, 0.48);
-    --accent: #a78bfa;
-    --accent2: #2dd4bf;
-    --accent-soft: rgba(167, 139, 250, 0.18);
+    --bg: #171022;
+    --surface: rgba(34, 23, 50, 0.88);
+    --soft: rgba(52, 36, 74, 0.8);
+    --ink: #fdf2f7;
+    --muted: #bfa3b8;
+    --line: rgba(244, 143, 177, 0.22);
+    --line-strong: rgba(244, 143, 177, 0.48);
+    --accent: #f48fb1;
+    --accent2: #c084fc;
+    --accent-soft: rgba(244, 143, 177, 0.18);
     --good: #34d399;
     --good-soft: rgba(52, 211, 153, 0.16);
     --warn: #fbbf24;
     --warn-soft: rgba(251, 191, 36, 0.16);
     --bad: #fb7185;
     --bad-soft: rgba(251, 113, 133, 0.16);
-    --shadow-lg: 0 28px 68px rgba(4, 3, 18, 0.62);
+    --shadow-lg: 0 28px 68px rgba(10, 4, 18, 0.62);
     --bg-img: url("/oauth/assets/anime-bg-sky-dark.webp");
   }}
   * {{ box-sizing: border-box; }}

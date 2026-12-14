@@ -19,6 +19,7 @@ import (
 	"local-pc-mcp-desktop/internal/gitinfo"
 	"local-pc-mcp-desktop/internal/supervisor"
 	"local-pc-mcp-desktop/internal/tunnelmgr"
+	"local-pc-mcp-desktop/internal/webquota"
 	"local-pc-mcp-desktop/internal/winnative"
 )
 
@@ -33,6 +34,7 @@ type App struct {
 	sup         *supervisor.Supervisor
 	admin       *adminclient.Client
 	tunnel      *tunnelmgr.Manager
+	quota       *webquota.Manager
 	hotkey      *winnative.HotkeyListener
 	tray        trayController
 }
@@ -82,6 +84,7 @@ func NewApp() *App {
 		configPath:  cfgPath,
 		adminSecret: secret,
 		cfg:         cfg,
+		quota:       webquota.New(filepath.Join(root, ".env")),
 	}
 }
 
@@ -372,6 +375,25 @@ func (a *App) OpenCacheFolder() {
 
 func (a *App) OpenConfigFolder() {
 	_ = exec.Command("explorer.exe", a.repoRoot).Start()
+}
+
+// SetUITheme persists the active desktop theme ('light' or 'dark') for the on-screen GUI indicator
+// and forwards it immediately to the running Python engine over the local Admin API.
+func (a *App) SetUITheme(theme string) error {
+	norm := "light"
+	if strings.EqualFold(strings.TrimSpace(theme), "dark") {
+		norm = "dark"
+	}
+	cacheDir := a.CacheDir()
+	_ = os.MkdirAll(cacheDir, 0o755)
+	_ = os.WriteFile(filepath.Join(cacheDir, "ui_theme.txt"), []byte(norm), 0o644)
+
+	if a.admin != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = a.admin.SetUITheme(ctx, norm)
+	}
+	return nil
 }
 
 func dirSizeAndCount(root string) (int64, int) {
@@ -930,27 +952,53 @@ func (a *App) GetTunnelStatus() tunnelmgr.TunnelStatus {
 	return a.tunnel.Status()
 }
 
+func (a *App) ClearTunnelLogs() tunnelmgr.TunnelStatus {
+	if a.tunnel == nil {
+		return tunnelmgr.TunnelStatus{}
+	}
+	return a.tunnel.ClearLogs()
+}
+
 func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
 	a.mu.Lock()
 	port := a.cfg.Server.Port
 	frpCfg := a.cfg.Tunnel.Frp.ConfigPath
 	a.mu.Unlock()
 
-	res := tunnelmgr.DiscoverLocalTunnels(port, a.repoRoot, frpCfg)
+	var excludePIDs []int
+	var builtinStatus tunnelmgr.TunnelStatus
+	if a.tunnel != nil {
+		builtinStatus = a.tunnel.Status()
+		if pid := a.tunnel.PID(); pid > 0 {
+			excludePIDs = append(excludePIDs, pid)
+		}
+	}
+
+	res := tunnelmgr.DiscoverLocalTunnels(port, a.repoRoot, frpCfg, excludePIDs...)
 	items := append([]tunnelmgr.DiscoveredTunnel(nil), res.Items...)
 
 	// Include active built-in managed tunnel if running
-	if a.tunnel != nil {
-		if st := a.tunnel.Status(); st.Running && strings.TrimSpace(st.PublicURL) != "" {
+	if builtinStatus.Running {
+		if pub := strings.TrimSpace(builtinStatus.PublicURL); pub != "" {
 			items = append(items, tunnelmgr.DiscoveredTunnel{
 				Provider:    "builtin",
-				Name:        fmt.Sprintf("NekoPilot 内置隧道 (%s)", st.Provider),
-				PublicURL:   st.PublicURL,
+				Name:        fmt.Sprintf("NekoPilot 内置隧道 (%s)", builtinStatus.Provider),
+				PublicURL:   pub,
 				TargetAddr:  fmt.Sprintf("127.0.0.1:%d", port),
 				MatchesPort: true,
 				Source:      "builtin",
 				Status:      "ready",
 				Detail:      "由 NekoPilot 内置托管的活跃公网隧道",
+			})
+		} else {
+			items = append(items, tunnelmgr.DiscoveredTunnel{
+				Provider:    "builtin",
+				Name:        fmt.Sprintf("NekoPilot 内置隧道 (%s)", builtinStatus.Provider),
+				TargetAddr:  fmt.Sprintf("127.0.0.1:%d", port),
+				MatchesPort: true,
+				Source:      "builtin",
+				Status:      "running_no_url",
+				Detail:      "由 NekoPilot 内置托管，正在建立连接并等待分配公网地址",
 			})
 		}
 	}
@@ -1198,4 +1246,47 @@ func (a *App) GetAppChangelog(limit int) gitinfo.AppChangelog {
 
 func (a *App) GetCommitDiff(commitHash string) gitinfo.GitDiffResult {
 	return gitinfo.GetCommitDiff(a.repoRoot, commitHash)
+}
+
+func (a *App) ensureQuotaMgr() *webquota.Manager {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.quota == nil {
+		a.quota = webquota.New(filepath.Join(a.repoRoot, ".env"))
+	}
+	return a.quota
+}
+
+func (a *App) GetWebQuota(force bool) webquota.QuotaSnapshot {
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	return a.ensureQuotaMgr().FetchAll(ctx, force)
+}
+
+func (a *App) GetWebQuotaCredentialStatus() webquota.CredentialStatus {
+	return a.ensureQuotaMgr().GetCredentialStatus()
+}
+
+func (a *App) SaveWebQuotaCredentials(upd webquota.CredentialsUpdate) (webquota.CredentialStatus, error) {
+	return a.ensureQuotaMgr().SaveCredentials(upd)
+}
+
+func (a *App) ClearWebQuotaCredentials(provider string) (webquota.CredentialStatus, error) {
+	return a.ensureQuotaMgr().ClearProviderCredentials(provider)
+}
+
+func (a *App) StartWebQuotaBrowserAuth(provider string) (webquota.BrowserAuthResult, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := a.ensureQuotaMgr().StartBrowserAuth(ctx, provider, a.OpenExternalURL)
+	if err == nil && res.OK {
+		a.showMainWindow()
+	}
+	return res, err
+}
+
+func (a *App) CancelWebQuotaBrowserAuth() {
+	a.ensureQuotaMgr().CancelBrowserAuth()
 }

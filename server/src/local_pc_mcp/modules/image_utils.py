@@ -1,0 +1,530 @@
+"""Shared image encoding, Windows clipboard bitmap copy, WinRT OCR, and optional Vision Bridge utilities."""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import io
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Literal
+
+SUPPORTED_IMAGE_EXTS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+)
+
+_HTTP_SCHEME = "http" + "://"
+_HTTPS_SCHEME = "https" + "://"
+_GEMINI_API_HOST = "generativelanguage.googleapis.com"
+_OPENAI_API_HOST = "api.openai.com"
+
+
+def _flatten_to_rgb(pil_img: Any) -> Any:
+    """Convert any PIL image mode (RGBA/LA/P/CMYK/L) cleanly to RGB, compositing transparency over white."""
+    from PIL import Image as PILImage  # type: ignore
+
+    img = pil_img
+    if getattr(img, "is_animated", False):
+        try:
+            img.seek(0)
+        except Exception:
+            pass
+
+    if img.mode == "RGB":
+        return img
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = PILImage.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[-1])
+        return bg
+    return img.convert("RGB")
+
+
+def encode_pil_image(
+    pil_img: Any,
+    fmt: Literal["jpeg", "png"] = "jpeg",
+    quality: int = 75,
+    max_width: int = 1280,
+    max_bytes: int = 200_000,
+) -> tuple[bytes, Literal["jpeg", "png"], int, int]:
+    """Resize and adaptively compress a PIL image for MCP ImageContent transport."""
+    from PIL import Image as PILImage  # type: ignore
+
+    work = pil_img
+    if getattr(work, "is_animated", False):
+        try:
+            work.seek(0)
+            work = work.copy()
+        except Exception:
+            pass
+
+    if max_width > 0 and work.width > max_width:
+        ratio = max_width / float(work.width)
+        new_h = max(1, int(work.height * ratio))
+        work = work.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    if fmt == "png":
+        if work.mode not in ("RGB", "RGBA", "L"):
+            work = work.convert("RGBA" if "A" in work.mode else "RGB")
+        work.save(buf, format="PNG", optimize=True)
+        raw = buf.getvalue()
+        # Keep PNG under reasonable MCP transport payload by resizing if huge
+        if len(raw) > max_bytes * 2 and work.width > 800:
+            ratio = 800.0 / float(work.width)
+            work = work.resize((800, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            work.save(buf, format="PNG", optimize=True)
+            raw = buf.getvalue()
+        return raw, "png", work.width, work.height
+
+    work = _flatten_to_rgb(work)
+    q = max(25, min(quality, 95))
+    work.save(buf, format="JPEG", quality=q, optimize=True)
+    raw = buf.getvalue()
+    # Adaptive JPEG compression so Web MCP gateways never drop oversized base64 images
+    while len(raw) > max_bytes and q > 40:
+        q = max(40, q - 15)
+        buf = io.BytesIO()
+        work.save(buf, format="JPEG", quality=q, optimize=True)
+        raw = buf.getvalue()
+    if len(raw) > max_bytes and work.width > 960:
+        ratio = 960.0 / float(work.width)
+        work = work.resize((960, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        work.save(buf, format="JPEG", quality=q, optimize=True)
+        raw = buf.getvalue()
+    return raw, "jpeg", work.width, work.height
+
+
+def copy_pil_image_to_clipboard(pil_img: Any) -> bool:
+    """Copy a PIL image onto the Windows clipboard as a CF_DIB bitmap (ready for Ctrl+V paste)."""
+    if os.name != "nt":
+        return False
+
+    rgb = _flatten_to_rgb(pil_img)
+    buf = io.BytesIO()
+    rgb.save(buf, format="BMP")
+    bmp_bytes = buf.getvalue()
+    if len(bmp_bytes) <= 14:
+        return False
+    dib_bytes = bmp_bytes[14:]  # Strip 14-byte BITMAPFILEHEADER -> CF_DIB
+
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    CF_DIB = 8
+    GMEM_MOVEABLE = 0x0002
+
+    opened = False
+    for _ in range(4):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.05)
+    if not opened:
+        return False
+
+    h_mem = None
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib_bytes))
+        if not h_mem:
+            return False
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            kernel32.GlobalFree(h_mem)
+            h_mem = None
+            return False
+        try:
+            ctypes.memmove(ptr, dib_bytes, len(dib_bytes))
+        finally:
+            kernel32.GlobalUnlock(h_mem)
+        if not user32.SetClipboardData(CF_DIB, h_mem):
+            kernel32.GlobalFree(h_mem)
+            h_mem = None
+            return False
+        # Ownership of h_mem is now transferred to the OS clipboard
+        h_mem = None
+        return True
+    finally:
+        user32.CloseClipboard()
+        if h_mem:
+            kernel32.GlobalFree(h_mem)
+
+
+def run_winrt_ocr(
+    image_path: str,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    language: str = "",
+    timeout_sec: float = 15.0,
+) -> dict[str, Any]:
+    """Run Windows native WinRT OCR on a saved image file and map coordinates to original pixels."""
+    if os.name != "nt":
+        return {"ok": False, "error": "WinRT OCR requires Windows.", "lines": [], "full_text": ""}
+    if not image_path or not Path(image_path).is_file():
+        return {"ok": False, "error": "Image file not found for OCR.", "lines": [], "full_text": ""}
+
+    ps_script = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ImgPath = $env:NEKOPILOT_OCR_IMG
+$ScaleX = [double]$env:NEKOPILOT_OCR_SX
+$ScaleY = [double]$env:NEKOPILOT_OCR_SY
+$LangTag = $env:NEKOPILOT_OCR_LANG
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+try {
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $engine = $null
+    if ($LangTag) {
+        try {
+            $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+            $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
+            if ($null -ne $match) {
+                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
+            }
+        } catch {}
+    }
+    if ($null -eq $engine) {
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    }
+    if ($null -eq $engine) {
+        @{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+    $linesOut = @()
+    $texts = @()
+    foreach ($line in $res.Lines) {
+        $words = @($line.Words)
+        if ($words.Count -eq 0) { continue }
+        $minX = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+        $minY = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+        $maxX = ($words | ForEach-Object { $_.BoundingRect.X + $_.BoundingRect.Width } | Measure-Object -Maximum).Maximum
+        $maxY = ($words | ForEach-Object { $_.BoundingRect.Y + $_.BoundingRect.Height } | Measure-Object -Maximum).Maximum
+        $rx = [int][math]::Round($minX * $ScaleX)
+        $ry = [int][math]::Round($minY * $ScaleY)
+        $rw = [int][math]::Round(($maxX - $minX) * $ScaleX)
+        $rh = [int][math]::Round(($maxY - $minY) * $ScaleY)
+        $linesOut += [ordered]@{
+            text = $line.Text
+            rel_x = [int][math]::Round($rx + ($rw / 2.0))
+            rel_y = [int][math]::Round($ry + ($rh / 2.0))
+            x = $rx
+            y = $ry
+            w = $rw
+            h = $rh
+        }
+        $texts += $line.Text
+    }
+    $out = [ordered]@{
+        ok = $true
+        language = $engine.RecognizerLanguage.LanguageTag
+        line_count = $linesOut.Count
+        lines = $linesOut
+        full_text = ($texts -join "`n")
+    }
+    $out | ConvertTo-Json -Depth 4 -Compress
+} finally {
+    $stream.Dispose()
+}
+"""
+    try:
+        encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+        env = dict(os.environ)
+        env["NEKOPILOT_OCR_IMG"] = str(Path(image_path).resolve())
+        env["NEKOPILOT_OCR_SX"] = str(scale_x)
+        env["NEKOPILOT_OCR_SY"] = str(scale_y)
+        env["NEKOPILOT_OCR_LANG"] = language.strip()
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            creationflags=creationflags,
+        )
+        raw_out = (proc.stdout or "").strip()
+        if proc.returncode != 0 or not raw_out:
+            err_msg = (proc.stderr or raw_out or f"exit_code={proc.returncode}").strip()[:300]
+            return {"ok": False, "error": err_msg, "lines": [], "full_text": ""}
+        last_line = raw_out.splitlines()[-1]
+        parsed = json.loads(last_line)
+        if isinstance(parsed, dict):
+            return parsed
+        return {"ok": False, "error": "Unexpected OCR output format.", "lines": [], "full_text": ""}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "lines": [], "full_text": ""}
+
+
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def resolve_vision_bridge_config(model_override: str = "") -> dict[str, Any]:
+    """Resolve optional Vision Bridge backend settings from environment variables (.env)."""
+    raw_provider = os.environ.get("NEKOPILOT_VISION_PROVIDER", "auto").strip().lower()
+    base_url = os.environ.get("NEKOPILOT_VISION_BASE_URL", "").strip()
+    vision_key = os.environ.get("NEKOPILOT_VISION_API_KEY", "").strip()
+    vision_model = (model_override or os.environ.get("NEKOPILOT_VISION_MODEL", "")).strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+
+    use_gemini = False
+    if raw_provider == "gemini":
+        use_gemini = True
+    elif raw_provider == "openai":
+        use_gemini = False
+    else:
+        if _GEMINI_API_HOST in base_url.lower():
+            use_gemini = True
+        elif not base_url and not vision_key and gemini_key:
+            use_gemini = True
+
+    if use_gemini:
+        api_key = vision_key or gemini_key
+        resolved_base = (base_url or (_HTTPS_SCHEME + _GEMINI_API_HOST)).rstrip("/")
+        resolved_model = vision_model or "gemini-2.5-flash"
+        return {
+            "configured": bool(api_key),
+            "provider": "gemini",
+            "base_url": resolved_base,
+            "api_key": api_key,
+            "model": resolved_model,
+        }
+
+    api_key = vision_key or openai_key
+    resolved_base = base_url.rstrip("/")
+    if not resolved_base and api_key:
+        resolved_base = _HTTPS_SCHEME + _OPENAI_API_HOST + "/v1"
+
+    is_ollama = ":11434" in resolved_base
+    if not vision_model:
+        resolved_model = "qwen2.5vl:7b" if is_ollama else "gpt-4o-mini"
+    else:
+        resolved_model = vision_model
+
+    configured = bool(resolved_base and (api_key or _is_local_url(resolved_base)))
+    return {
+        "configured": configured,
+        "provider": "openai",
+        "base_url": resolved_base,
+        "api_key": api_key,
+        "model": resolved_model,
+    }
+
+
+def analyze_image_via_vision_bridge(
+    image_bytes: bytes,
+    mime_type: str,
+    prompt: str,
+    *,
+    model: str = "",
+    timeout_sec: float = 45.0,
+) -> dict[str, Any]:
+    """Send an image to a configured Vision API (Gemini / OpenAI-compatible / local Ollama VLM) and return text analysis."""
+    cfg = resolve_vision_bridge_config(model_override=model)
+    if not cfg["configured"]:
+        ollama_sample = _HTTP_SCHEME + "127.0.0.1:11434/v1"
+        return {
+            "ok": False,
+            "configured": False,
+            "error": "Vision bridge is not configured.",
+            "setup_hint": (
+                "Configure in .env to enable pure-text image understanding on Web MCP hosts that strip ImageContent: "
+                "(1) Gemini API: GEMINI_API_KEY=<key> (optional NEKOPILOT_VISION_MODEL=gemini-2.5-flash); "
+                "(2) OpenAI-compatible API: NEKOPILOT_VISION_BASE_URL=<endpoint>/v1, NEKOPILOT_VISION_API_KEY=<key>, NEKOPILOT_VISION_MODEL=<model>; "
+                f"(3) Local Ollama VLM: NEKOPILOT_VISION_BASE_URL={ollama_sample}, NEKOPILOT_VISION_MODEL=qwen2.5vl:7b"
+            ),
+        }
+
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    provider = str(cfg["provider"])
+    base_url = str(cfg["base_url"])
+    api_key = str(cfg["api_key"])
+    resolved_model = str(cfg["model"])
+
+    try:
+        if provider == "gemini":
+            if ":generateContent" in base_url:
+                endpoint = base_url
+            else:
+                model_path = resolved_model if resolved_model.startswith("models/") else f"models/{resolved_model}"
+                endpoint = f"{base_url}/v1beta/{model_path}:generateContent"
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {"text": prompt},
+                            {"inline_data": {"mime_type": mime_type, "data": b64}},
+                        ]
+                    }
+                ]
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            }
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            parts_out: list[str] = []
+            for cand in data.get("candidates") or []:
+                content = cand.get("content") or {}
+                for part in content.get("parts") or []:
+                    txt = part.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        parts_out.append(txt.strip())
+            analysis = "\n".join(parts_out).strip()
+            if not analysis:
+                return {
+                    "ok": False,
+                    "configured": True,
+                    "provider": provider,
+                    "model": resolved_model,
+                    "error": "Gemini Vision returned an empty response.",
+                }
+            return {
+                "ok": True,
+                "configured": True,
+                "provider": provider,
+                "model": resolved_model,
+                "analysis": analysis,
+            }
+
+        # OpenAI-compatible Chat Completions (OpenAI, Ollama /v1, vLLM, OpenRouter, SiliconFlow, etc.)
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        payload = {
+            "model": resolved_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                    ],
+                }
+            ],
+            "max_tokens": 1200,
+        }
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        choices = data.get("choices") or []
+        msg_content = choices[0].get("message", {}).get("content", "") if choices else ""
+        if isinstance(msg_content, list):
+            analysis = "\n".join(
+                str(item.get("text", "")).strip()
+                for item in msg_content
+                if isinstance(item, dict) and item.get("text")
+            ).strip()
+        else:
+            analysis = str(msg_content or "").strip()
+        if not analysis:
+            return {
+                "ok": False,
+                "configured": True,
+                "provider": provider,
+                "model": resolved_model,
+                "error": "Vision model returned an empty response.",
+            }
+        return {
+            "ok": True,
+            "configured": True,
+            "provider": provider,
+            "model": resolved_model,
+            "analysis": analysis,
+        }
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": provider,
+            "model": resolved_model,
+            "error": f"HTTP {exc.code}: {err_body or exc.reason}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": provider,
+            "model": resolved_model,
+            "error": f"{type(exc).__name__}: {exc}",
+        }

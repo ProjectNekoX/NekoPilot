@@ -39,6 +39,7 @@ import Tunnel from './pages/Tunnel'
 import Settings from './pages/Settings'
 import UsageGuideModal from './components/UsageGuideModal'
 import ChangelogModal from './components/ChangelogModal'
+import NekoTooltipLayer from './components/NekoTooltipLayer'
 
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
@@ -92,14 +93,67 @@ export default function App() {
   const [approvalBusy, setApprovalBusy] = useState(false)
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [syncTick, setSyncTick] = useState(0)
+  const [anchorTick, setAnchorTick] = useState(0)
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const lastHealthySyncPidRef = useRef<number>(-1)
   const lastFocusSyncAtRef = useRef<number>(0)
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null)
+  const pendingAnchorRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const anchorId = pendingAnchorRef.current
+    if (!anchorId) return
+    let cancelled = false
+    let flashTimer: number | null = null
+    let retryTimer: number | null = null
+
+    const tryScroll = (attempt: number) => {
+      if (cancelled) return
+      const container = scrollAreaRef.current
+      const el = document.getElementById(anchorId)
+      if (!container || !el) {
+        if (attempt < 8) {
+          retryTimer = window.setTimeout(() => tryScroll(attempt + 1), 40)
+        } else {
+          pendingAnchorRef.current = null
+        }
+        return
+      }
+      pendingAnchorRef.current = null
+      const containerRect = container.getBoundingClientRect()
+      const elRect = el.getBoundingClientRect()
+      const targetTop = Math.max(0, container.scrollTop + (elRect.top - containerRect.top) - 12)
+      container.scrollTo({ top: targetTop, behavior: 'smooth' })
+      el.classList.remove('neko-anchor-flash')
+      void el.offsetWidth
+      el.classList.add('neko-anchor-flash')
+      flashTimer = window.setTimeout(() => {
+        el.classList.remove('neko-anchor-flash')
+      }, 1450)
+    }
+
+    const rafId = window.requestAnimationFrame(() => tryScroll(0))
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(rafId)
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      if (flashTimer !== null) window.clearTimeout(flashTimer)
+    }
+  }, [tab, anchorTick])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     window.localStorage.setItem('nekopilot_theme', theme)
+    if (backend.isAvailable()) {
+      backend.setUITheme(theme).catch(() => {})
+    }
   }, [theme])
+
+  useEffect(() => {
+    if (engineState.running && backend.isAvailable()) {
+      backend.setUITheme(theme).catch(() => {})
+    }
+  }, [engineState.running, engineState.pid, theme])
 
   useEffect(() => {
     if (!backend.isAvailable()) return
@@ -385,7 +439,7 @@ export default function App() {
             className={`neko-btn w-full text-xs ${
               isLocked ? 'neko-btn-primary' : 'neko-btn-danger'
             }`}
-            title="全局热键: Ctrl + Alt + Shift + K"
+            data-tooltip="全局热键: Ctrl + Alt + Shift + K"
           >
             <ShieldAlert className="h-3.5 w-3.5" />
             {isLocked ? '解除锁定' : '一键急停'}
@@ -395,10 +449,10 @@ export default function App() {
             onClick={() => setShowChangelog(true)}
             className="neko-sidebar-ver inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1 transition hover:opacity-100 cursor-pointer"
             style={{ background: 'transparent', border: 'none' }}
-            title="查看版本更新日志"
+            data-tooltip="查看版本更新日志"
           >
             <History className="h-3 w-3 opacity-80" />
-            <span>NekoPilot 0.9.1</span>
+            <span>NekoPilot 0.9.2</span>
           </button>
         </div>
       </header>
@@ -417,7 +471,8 @@ export default function App() {
                   color: 'var(--accent)',
                   border: '1px solid var(--line-strong)',
                 }}
-                title="当前以 Windows 管理员权限运行：可免 UAC 静默启动需提权应用并操作高权限窗口"
+                data-tooltip-title="Windows 管理员模式"
+                data-tooltip={"• 可免 UAC 弹窗静默启动需提权的应用\n• 支持截图并操控管理员权限运行的窗口"}
               >
                 <ShieldCheck className="h-3 w-3" />
                 管理员模式
@@ -455,7 +510,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowGuide(true)}
-              title="使用引导"
+              data-tooltip="使用引导"
               aria-label="打开使用引导"
             >
               <BookOpen className="h-3.5 w-3.5" />
@@ -463,7 +518,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              title={theme === 'light' ? '切换为深色星夜模式' : '切换为浅色晴空模式'}
+              data-tooltip={theme === 'light' ? '切换为深色星夜模式' : '切换为浅色晴空模式'}
               aria-label="切换明暗主题"
             >
               {theme === 'light' ? (
@@ -476,7 +531,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => backend.isAvailable() && backend.windowMinimize()}
-              title="最小化"
+              data-tooltip="最小化"
               aria-label="最小化"
             >
               <Minus className="h-3.5 w-3.5" />
@@ -490,7 +545,7 @@ export default function App() {
                   .then((v) => setIsMaximized(Boolean(v)))
                   .catch(() => {})
               }}
-              title={isMaximized ? '向下还原' : '最大化'}
+              data-tooltip={isMaximized ? '向下还原' : '最大化'}
               aria-label={isMaximized ? '向下还原' : '最大化'}
             >
               {isMaximized ? (
@@ -515,7 +570,7 @@ export default function App() {
               type="button"
               className="win-close"
               onClick={() => backend.isAvailable() && backend.windowClose()}
-              title="关闭窗口"
+              data-tooltip="关闭窗口"
               aria-label="关闭窗口"
             >
               <X className="h-3.5 w-3.5" />
@@ -524,7 +579,7 @@ export default function App() {
         </div>
 
         {/* Scrollable Content Frame */}
-        <div className="neko-scroll-area">
+        <div ref={scrollAreaRef} className="neko-scroll-area">
           {tab === 'dashboard' && (
             <Dashboard
               config={config}
@@ -777,7 +832,11 @@ export default function App() {
               }
               setShowGuide(false)
             }}
-            onNavigate={(target) => setTab(target)}
+            onNavigate={(target, anchorId) => {
+              pendingAnchorRef.current = anchorId ?? null
+              setTab(target)
+              setAnchorTick((n) => n + 1)
+            }}
           />,
           document.body,
         )}
@@ -803,6 +862,8 @@ export default function App() {
           <span>{toast.text}</span>
         </div>
       )}
+
+      <NekoTooltipLayer />
     </div>
   )
 }

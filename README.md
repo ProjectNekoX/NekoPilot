@@ -6,7 +6,7 @@
 
 **安全可控的本地电脑操控 MCP 服务器与 Windows 原生桌面控制端**
 
-[![Version](https://img.shields.io/badge/VERSION-v0.9.1-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
+[![Version](https://img.shields.io/badge/VERSION-v0.9.2-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
 [![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-8EC5FC?style=for-the-badge&labelColor=555555)](#环境要求)
 [![Python](https://img.shields.io/badge/PYTHON-3.11%2B-A7F3D0?style=for-the-badge&logo=python&logoColor=white&labelColor=555555)](server/pyproject.toml)
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
@@ -229,7 +229,7 @@ cd desktop
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
 - **改动审查、一键回滚与回收站还原**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并一键还原误删文件；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`) 与本地提交记录（选中提交可查看完整 Commit Diff）。
-- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.1`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
+- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.2`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
@@ -251,7 +251,7 @@ cd desktop
 NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
-│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.1)
+│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.2)
 │   ├── src/local_pc_mcp/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
@@ -295,6 +295,12 @@ cd frontend
 ---
 
 ## 版本记录
+
+### v0.9.2
+- **网页端额度监控**：总览页新增 Claude / ChatGPT Codex / Gemini 动态多窗口额度监控卡片，支持默认浏览器一键网页获取 + 剪贴板智能解析凭据并自动切回应用聚焦，内置 Gemini Cookie 自动续期保活。
+- **本地图片与视觉桥接**：新增 `fs_read_image`（标准 MCP `ImageContent` + 可选 OCR / 图像剪贴板写入）与 `gui_analyze_image`（支持 Gemini / OpenAI 兼容 / 本地 Ollama VLM 纯文本视觉理解，未配置时回退 WinRT OCR），`gui_screenshot` 新增 `copy_to_clipboard` 图像位图复制；取消 `gui_clipboard` 纯文本长度限制。
+- **结构化日志控制台与隧道扫描去重**：隧道进程日志与引擎运行日志统一升级为结构化控制台（时间列、等级徽标、工具/HTTP 标签、异常筛选、单行复制与 QUIC+TUN 诊断）；扫描本机隧道自动排除 NekoPilot 内置托管进程避免重复展示。
+- **交互体验与视觉焕新**：新增全局毛玻璃悬停提示（`NekoTooltipLayer`）与统一确认弹窗（`ConfirmModal`），更新应用图标与视觉素材，精简各模块功能说明。
 
 ### v0.9.1
 - **无状态会话与视觉能力**：启用 `stateless_http=True` 彻底消除长会话 404 断连；新增遮挡窗口 `PrintWindow` 优先截屏与零依赖 WinRT 本地 OCR（`gui_ocr_window`）。

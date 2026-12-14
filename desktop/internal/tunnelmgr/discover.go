@@ -75,10 +75,11 @@ type TunnelDiscoveryResult struct {
 }
 
 type procInfo struct {
-	Name           string `json:"Name"`
-	ProcessId      int    `json:"ProcessId"`
-	CommandLine    string `json:"CommandLine"`
-	ExecutablePath string `json:"ExecutablePath"`
+	Name            string `json:"Name"`
+	ProcessId       int    `json:"ProcessId"`
+	ParentProcessId int    `json:"ParentProcessId"`
+	CommandLine     string `json:"CommandLine"`
+	ExecutablePath  string `json:"ExecutablePath"`
 }
 
 var (
@@ -87,14 +88,39 @@ var (
 	tomlKeyRe   = regexp.MustCompile(`^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$`)
 )
 
+func filterExcludedProcesses(procs []procInfo, excludePIDs []int) []procInfo {
+	if len(procs) == 0 || len(excludePIDs) == 0 {
+		return procs
+	}
+	excluded := make(map[int]bool, len(excludePIDs))
+	for _, pid := range excludePIDs {
+		if pid > 0 {
+			excluded[pid] = true
+		}
+	}
+	if len(excluded) == 0 {
+		return procs
+	}
+	out := make([]procInfo, 0, len(procs))
+	for _, p := range procs {
+		if excluded[p.ProcessId] || (p.ParentProcessId > 0 && excluded[p.ParentProcessId]) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // DiscoverLocalTunnels concurrently probes ngrok, cloudflared, frpc, and cpolar on the local machine.
-func DiscoverLocalTunnels(targetPort int, repoRoot string, fallbackFrpConfig string) TunnelDiscoveryResult {
+// Any process matching excludePIDs (or spawned directly by them, e.g. NekoPilot's built-in managed tunnel)
+// is skipped so built-in tunnels are not duplicated as external processes.
+func DiscoverLocalTunnels(targetPort int, repoRoot string, fallbackFrpConfig string, excludePIDs ...int) TunnelDiscoveryResult {
 	res := TunnelDiscoveryResult{
 		TargetPort: targetPort,
 		ScannedAt:  time.Now().Format(time.RFC3339),
 		Items:      []DiscoveredTunnel{},
 	}
-	procs := listTunnelProcesses()
+	procs := filterExcludedProcesses(listTunnelProcesses(), excludePIDs)
 
 	var (
 		mu    sync.Mutex
@@ -241,7 +267,7 @@ func listTunnelProcesses() []procInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	ps := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ` +
-		`$p = @(Get-CimInstance Win32_Process -Filter "Name='ngrok.exe' OR Name='cloudflared.exe' OR Name='frpc.exe' OR Name='cpolar.exe'" -ErrorAction SilentlyContinue | Select-Object Name,ProcessId,CommandLine,ExecutablePath); ` +
+		`$p = @(Get-CimInstance Win32_Process -Filter "Name='ngrok.exe' OR Name='cloudflared.exe' OR Name='frpc.exe' OR Name='cpolar.exe'" -ErrorAction SilentlyContinue | Select-Object Name,ProcessId,ParentProcessId,CommandLine,ExecutablePath); ` +
 		`if ($p.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $p -Compress }`
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps)
 	cmd.SysProcAttr = &syscall.SysProcAttr{

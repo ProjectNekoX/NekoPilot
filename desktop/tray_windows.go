@@ -118,16 +118,69 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func revealNekoPilotWindow() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	name, _ := syscall.UTF16PtrFromString("NekoPilot")
 	user := syscall.NewLazyDLL("user32.dll")
+	kernel := syscall.NewLazyDLL("kernel32.dll")
+
 	hwnd, _, _ := user.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(name)))
 	if hwnd == 0 {
 		return
 	}
-	show := uintptr(5) // SW_SHOW
+
+	const (
+		swShow       = 5
+		swRestore    = 9
+		swpNoSize    = 0x0001
+		swpNoMove    = 0x0002
+		swpShowWin   = 0x0040
+		hwndTopmost  = ^uintptr(0)     // -1
+		hwndNoTop    = ^uintptr(1)     // -2
+		asfwAny      = ^uintptr(0)     // 0xFFFFFFFF
+	)
+
+	show := uintptr(swShow)
 	if iconic, _, _ := user.NewProc("IsIconic").Call(hwnd); iconic != 0 {
-		show = 9 // SW_RESTORE
+		show = uintptr(swRestore)
 	}
-	user.NewProc("ShowWindowAsync").Call(hwnd, show)
+	user.NewProc("ShowWindow").Call(hwnd, show)
+
+	fgHwnd, _, _ := user.NewProc("GetForegroundWindow").Call()
+	curTid, _, _ := kernel.NewProc("GetCurrentThreadId").Call()
+	var fgTid, winTid uintptr
+	if fgHwnd != 0 {
+		fgTid, _, _ = user.NewProc("GetWindowThreadProcessId").Call(fgHwnd, 0)
+	}
+	winTid, _, _ = user.NewProc("GetWindowThreadProcessId").Call(hwnd, 0)
+
+	attachProc := user.NewProc("AttachThreadInput")
+	attachedFg := false
+	attachedWin := false
+	if fgTid != 0 && fgTid != curTid {
+		if r, _, _ := attachProc.Call(curTid, fgTid, 1); r != 0 {
+			attachedFg = true
+			defer attachProc.Call(curTid, fgTid, 0)
+		}
+	}
+	if winTid != 0 && winTid != curTid && winTid != fgTid {
+		if r, _, _ := attachProc.Call(curTid, winTid, 1); r != 0 {
+			attachedWin = true
+			defer attachProc.Call(curTid, winTid, 0)
+		}
+	}
+	_ = attachedFg
+	_ = attachedWin
+
+	user.NewProc("AllowSetForegroundWindow").Call(asfwAny)
+	// Temporarily raise to topmost then immediately restore normal z-order so the
+	// window reliably surfaces above the active browser without staying pinned.
+	setPos := user.NewProc("SetWindowPos")
+	flags := uintptr(swpNoMove | swpNoSize | swpShowWin)
+	setPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags)
+	setPos.Call(hwnd, hwndNoTop, 0, 0, 0, 0, flags)
+	user.NewProc("BringWindowToTop").Call(hwnd)
 	user.NewProc("SetForegroundWindow").Call(hwnd)
+	user.NewProc("SetActiveWindow").Call(hwnd)
 }

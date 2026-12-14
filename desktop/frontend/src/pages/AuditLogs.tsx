@@ -30,6 +30,7 @@ import type {
 import { backend } from '../wailsBridge'
 import DiffViewer from '../components/DiffViewer'
 import NekoSelect from '../components/NekoSelect'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 
 interface Props {
   events: AuditEvent[]
@@ -193,6 +194,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   const [trashItems, setTrashItems] = useState<TrashItem[]>([])
   const [loadingTrash, setLoadingTrash] = useState(false)
   const [restoringPath, setRestoringPath] = useState<string | null>(null)
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   // 4. Workspace Git changes & commit history
   const [repoRoot, setRepoRoot] = useState('')
@@ -592,40 +595,67 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     }
   }
 
-  const handleRollback = async (rec: FileChangeRecord) => {
-    setRollingBackId(rec.id)
+  const executeConfirm = async () => {
+    if (!confirmState) return
+    setConfirmBusy(true)
     try {
-      const res = await backend.rollbackFileChange(rec.id)
-      const updated = res.record
-      setChanges((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
-      const cached = changeDiffCacheRef.current.get(updated.id)
-      if (cached) {
-        changeDiffCacheRef.current.set(updated.id, { ...cached, ...updated })
-      }
-      setSelectedDiff((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
-      onNotify('ok', res.detail || `已回滚改动: ${rec.path}`)
-      await loadChanges({ silent: true })
-      onReload()
+      await confirmState.onConfirm()
+      setConfirmState(null)
     } catch (e) {
       onNotify('err', String(e))
     } finally {
-      setRollingBackId(null)
+      setConfirmBusy(false)
     }
   }
 
-  const handleRestoreTrash = async (item: TrashItem) => {
-    setRestoringPath(item.trash_path)
-    try {
-      const res = await backend.restoreTrashItem(item.trash_path)
-      onNotify('ok', `已还原文件至 ${res.original_path}`)
-      await loadTrash({ silent: true })
-      await loadChanges({ silent: true })
-      onReload()
-    } catch (e) {
-      onNotify('err', String(e))
-    } finally {
-      setRestoringPath(null)
-    }
+  const handleRollback = (rec: FileChangeRecord) => {
+    setConfirmState({
+      title: '确认回滚该次文件改动？',
+      description: '将把文件恢复到本次 AI 修改前的快照状态；若文件之后还有人工修改，可能会被覆盖。',
+      detail: rec.path,
+      confirmLabel: '确认回滚',
+      tone: 'warn',
+      onConfirm: async () => {
+        setRollingBackId(rec.id)
+        try {
+          const res = await backend.rollbackFileChange(rec.id)
+          const updated = res.record
+          setChanges((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
+          const cached = changeDiffCacheRef.current.get(updated.id)
+          if (cached) {
+            changeDiffCacheRef.current.set(updated.id, { ...cached, ...updated })
+          }
+          setSelectedDiff((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+          onNotify('ok', res.detail || `已回滚改动: ${rec.path}`)
+          await loadChanges({ silent: true })
+          onReload()
+        } finally {
+          setRollingBackId(null)
+        }
+      },
+    })
+  }
+
+  const handleRestoreTrash = (item: TrashItem) => {
+    setConfirmState({
+      title: '确认从回收站还原文件？',
+      description: '将把软删除的文件移回原始位置；若原路径已存在同名文件，可能会覆盖现有内容。',
+      detail: item.original_path || item.trash_path,
+      confirmLabel: '确认还原',
+      tone: 'warn',
+      onConfirm: async () => {
+        setRestoringPath(item.trash_path)
+        try {
+          const res = await backend.restoreTrashItem(item.trash_path)
+          onNotify('ok', `已还原文件至 ${res.original_path}`)
+          await loadTrash({ silent: true })
+          await loadChanges({ silent: true })
+          onReload()
+        } finally {
+          setRestoringPath(null)
+        }
+      },
+    })
   }
 
   const handlePickGitDir = async () => {
@@ -649,7 +679,12 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     const q = query.trim().toLowerCase()
     return activeStreamEvents.filter((e) => {
       if (moduleFilter !== 'all' && e.module !== moduleFilter) return false
-      if (decisionFilter !== 'all' && e.decision !== decisionFilter) return false
+      if (decisionFilter === 'ERROR') {
+        const isErr = e.decision === 'ALLOW' && e.status !== 'OK' && e.status !== 'ROTATED'
+        if (!isErr) return false
+      } else if (decisionFilter !== 'all' && e.decision !== decisionFilter) {
+        return false
+      }
       if (!q) return true
       return (
         e.tool.toLowerCase().includes(q) ||
@@ -713,7 +748,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               type="button"
               aria-pressed={subTab === 'changes'}
               onClick={() => setSubTab('changes')}
-              title={
+              data-tooltip={
                 pendingReviewCount > 0
                   ? `${pendingReviewCount} 条文件改动待检查（共 ${changes.length} 条）`
                   : `全部 ${changes.length} 条文件改动均已处理`
@@ -776,7 +811,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                   style={{ color: isViewingToday ? 'var(--accent)' : 'var(--warn)' }}
                 />
               }
-              title={
+              data-tooltip={
                 selectedDateMeta
                   ? `日志文件: ${selectedDateMeta.filename} (${formatBytes(selectedDateMeta.size_bytes)})`
                   : '按日期切换本地审计日志文件'
@@ -817,13 +852,13 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
               ]}
             />
             <div className="neko-modes">
-              {['all', 'ALLOW', 'DENY'].map((d) => (
+              {['all', 'ALLOW', 'DENY', 'ERROR'].map((d) => (
                 <button
                   key={d}
                   aria-pressed={decisionFilter === d}
                   onClick={() => setDecisionFilter(d)}
                 >
-                  {d === 'all' ? '全部' : d === 'ALLOW' ? '放行' : '拦截'}
+                  {d === 'all' ? '全部' : d === 'ALLOW' ? '放行' : d === 'DENY' ? '拦截' : '异常'}
                 </button>
               ))}
             </div>
@@ -896,6 +931,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 filtered.map((ev) => {
                   const expanded = expandedId === ev.id
                   const isDeny = ev.decision === 'DENY'
+                  const isError = !isDeny && ev.status !== 'OK' && ev.status !== 'ROTATED'
                   return (
                     <div
                       key={ev.id}
@@ -905,12 +941,16 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                           ? '1px solid var(--line-strong)'
                           : isDeny
                             ? '1px solid rgba(220, 53, 69, 0.24)'
-                            : '1px solid transparent',
+                            : isError
+                              ? '1px solid rgba(217, 119, 6, 0.28)'
+                              : '1px solid transparent',
                         background: isDeny
                           ? 'var(--bad-soft)'
-                          : expanded
-                            ? 'var(--accent-soft)'
-                            : 'transparent',
+                          : isError
+                            ? 'var(--warn-soft)'
+                            : expanded
+                              ? 'var(--accent-soft)'
+                              : 'transparent',
                       }}
                     >
                       <button
@@ -920,7 +960,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                         <div
                           className="col-span-2 flex items-center gap-1.5 mono text-[11px]"
                           style={{ color: 'var(--muted)' }}
-                          title={formatLocalDateTime(ev.timestamp)}
+                          data-tooltip={formatLocalDateTime(ev.timestamp)}
                         >
                           {expanded ? (
                             <ChevronDown className="h-3 w-3 shrink-0" />
@@ -929,17 +969,36 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                           )}
                           {formatLocalTime(ev.timestamp)}
                         </div>
-                        <div className="col-span-2 flex items-center gap-1.5">
+                        <div className="col-span-2 flex items-center gap-1.5 min-w-0">
                           <span
-                            className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
                             style={{
-                              background: isDeny ? 'var(--bad-soft)' : 'var(--good-soft)',
-                              color: isDeny ? 'var(--bad)' : 'var(--good)',
+                              background: isDeny
+                                ? 'var(--bad-soft)'
+                                : isError
+                                  ? 'var(--warn-soft)'
+                                  : 'var(--good-soft)',
+                              color: isDeny
+                                ? 'var(--bad)'
+                                : isError
+                                  ? 'var(--warn)'
+                                  : 'var(--good)',
                             }}
                           >
-                            {ev.decision}
+                            {isError ? 'ERROR' : ev.decision}
                           </span>
-                          <span className="truncate text-[11px]" style={{ color: 'var(--muted)' }}>
+                          <span
+                            className="truncate text-[11px]"
+                            style={{
+                              color: isDeny
+                                ? 'var(--bad)'
+                                : isError
+                                  ? 'var(--warn)'
+                                  : 'var(--muted)',
+                              fontWeight: isDeny || isError ? 600 : 400,
+                            }}
+                            data-tooltip={ev.status}
+                          >
                             {ev.status}
                           </span>
                         </div>
@@ -973,7 +1032,15 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                             <span className="mono">{formatLocalDateTime(ev.timestamp)}</span>
                           </div>
                           {ev.message && (
-                            <div style={{ color: isDeny ? 'var(--bad)' : 'var(--ink)' }}>
+                            <div
+                              style={{
+                                color: isDeny
+                                  ? 'var(--bad)'
+                                  : isError
+                                    ? 'var(--warn)'
+                                    : 'var(--ink)',
+                              }}
+                            >
                               <span style={{ color: 'var(--muted)' }}>说明: </span>
                               {ev.message}
                             </div>
@@ -1025,7 +1092,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       color: 'var(--good)',
                       border: '1px solid rgba(14, 165, 122, 0.25)',
                     }}
-                    title="将所有未回滚的待检查改动一次性标记为已通过"
+                    data-tooltip="将所有未回滚的待检查改动一次性标记为已通过"
                   >
                     <CheckCheck className="h-3 w-3" />
                     {reviewingAll ? '处理中...' : '全部通过'}
@@ -1114,14 +1181,14 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                         <span
                           className="mono shrink-0 text-[10.5px]"
                           style={{ color: 'var(--muted)' }}
-                          title={formatLocalDateTime(rec.timestamp)}
+                          data-tooltip={formatLocalDateTime(rec.timestamp)}
                         >
                           {formatLocalTime(rec.timestamp)}
                         </span>
                       </div>
                       <div
                         className="mono mt-1 truncate font-semibold text-[11.5px]"
-                        title={rec.path}
+                        data-tooltip={rec.path}
                       >
                         {rec.path}
                       </div>
@@ -1174,7 +1241,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                         <span
                           className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold"
                           style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
-                          title={
+                          data-tooltip={
                             selectedDiff.reviewed_at
                               ? `通过时间: ${formatLocalDateTime(selectedDiff.reviewed_at)}`
                               : undefined
@@ -1215,7 +1282,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                               }
                             : undefined
                         }
-                        title={
+                        data-tooltip={
                           selectedDiff.reviewed
                             ? '点击可取消已通过标记，重新放回待检查列表'
                             : '确认此文件改动无误并标记为检查通过'
@@ -1238,7 +1305,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       style={{
                         color: selectedDiff.can_rollback ? 'var(--warn)' : 'var(--muted)',
                       }}
-                      title={
+                      data-tooltip={
                         selectedDiff.rolled_back
                           ? '该改动已回滚'
                           : selectedDiff.can_rollback
@@ -1258,6 +1325,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
 
                 <DiffViewer
                   lines={selectedDiff.lines}
+                  images={selectedDiff.images}
                   truncated={selectedDiff.truncated}
                   note={selectedDiff.note}
                   maxHeightClass="max-h-[50vh]"
@@ -1315,7 +1383,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       <span>
                         大小: {item.is_dir ? '文件夹' : formatBytes(item.size_bytes)}
                       </span>
-                      <span className="mono truncate max-w-[340px]" title={item.trash_path}>
+                      <span className="mono truncate max-w-[340px]" data-tooltip={item.trash_path}>
                         暂存: {item.name}
                       </span>
                     </div>
@@ -1367,7 +1435,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
             <code
               className="mono flex-1 truncate rounded-lg px-2.5 py-1.5 text-[11px] select-text"
               style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
-              title={gitStatus?.repo_dir || gitDir}
+              data-tooltip={gitStatus?.repo_dir || gitDir}
             >
               {gitStatus?.repo_dir || gitDir || '未选择目录'}
             </code>
@@ -1452,7 +1520,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                             >
                               {badge.label}
                             </span>
-                            <span className="mono truncate text-[11.5px]" title={f.path}>
+                            <span className="mono truncate text-[11.5px]" data-tooltip={f.path}>
                               {f.path}
                             </span>
                           </div>
@@ -1484,6 +1552,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                     ) : (
                       <DiffViewer
                         lines={gitFileDiff?.lines ?? []}
+                        images={gitFileDiff?.images}
                         truncated={gitFileDiff?.truncated}
                         note={gitFileDiff?.note}
                         maxHeightClass="max-h-[48vh]"
@@ -1544,7 +1613,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                               {c.date}
                             </span>
                           </div>
-                          <div className="mt-1 font-semibold leading-snug line-clamp-2" title={c.subject}>
+                          <div className="mt-1 font-semibold leading-snug line-clamp-2" data-tooltip={c.subject}>
                             {c.subject}
                           </div>
                           <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--muted)' }}>
@@ -1594,6 +1663,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       ) : (
                         <DiffViewer
                           lines={commitDiff?.lines ?? []}
+                          images={commitDiff?.images}
                           truncated={commitDiff?.truncated}
                           note={commitDiff?.note}
                           maxHeightClass="max-h-[48vh]"
@@ -1607,6 +1677,13 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
           )}
         </div>
       )}
+
+      <ConfirmModal
+        state={confirmState}
+        busy={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={executeConfirm}
+      />
     </div>
   )
 }

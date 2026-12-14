@@ -31,7 +31,7 @@ interface Props {
   health: HealthSnapshot | null
   tunnelStatus: TunnelStatus
   onClose: (markSeen?: boolean) => void
-  onNavigate: (tab: GuideTabKey) => void
+  onNavigate: (tab: GuideTabKey, anchorId?: string) => void
 }
 
 const STEPS = [
@@ -113,8 +113,8 @@ export default function UsageGuideModal({
     },
   ]
 
-  const jumpTo = (target: GuideTabKey) => {
-    onNavigate(target)
+  const jumpTo = (target: GuideTabKey, anchorId?: string) => {
+    onNavigate(target, anchorId)
     onClose(true)
   }
 
@@ -170,7 +170,7 @@ export default function UsageGuideModal({
                   className="rounded-full px-2 py-0.5 text-[11px] font-bold"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  v0.9.1
+                  v0.9.2
                 </span>
                 <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                   · 右上角图标可随时重开
@@ -192,7 +192,7 @@ export default function UsageGuideModal({
               border: '1px solid var(--line)',
               cursor: 'pointer',
             }}
-            title="关闭引导 (Esc)"
+            data-tooltip="关闭引导 (Esc)"
             aria-label="关闭引导"
           >
             <X className="h-4 w-4 shrink-0" strokeWidth={2.2} />
@@ -651,7 +651,7 @@ export default function UsageGuideModal({
             {step === 2 && (
               <button
                 type="button"
-                onClick={() => jumpTo('dashboard')}
+                onClick={() => jumpTo('dashboard', 'neko-oauth-section')}
                 className="neko-btn neko-btn-soft py-1.5 px-3 text-xs"
               >
                 查看确认码与信任设备 <ArrowRight className="h-3.5 w-3.5" />

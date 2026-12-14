@@ -26,6 +26,8 @@ import type {
   TunnelStatus,
 } from '../types'
 import { backend } from '../wailsBridge'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
+import WebQuotaCard from '../components/WebQuotaCard'
 
 interface Props {
   config: AppConfig | null
@@ -71,6 +73,21 @@ export default function Dashboard({
   const [editingDeviceKey, setEditingDeviceKey] = useState('')
   const [editingAlias, setEditingAlias] = useState('')
   const [savingAlias, setSavingAlias] = useState(false)
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+
+  const executeConfirm = async () => {
+    if (!confirmState) return
+    setConfirmBusy(true)
+    try {
+      await confirmState.onConfirm()
+      setConfirmState(null)
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
 
   const loadOAuthState = () => {
     if (!backend.isAvailable()) return
@@ -156,17 +173,23 @@ export default function Dashboard({
     }
   }
 
-  const handleRotateToken = async () => {
-    setBusy(true)
-    try {
-      await backend.rotatePrimaryToken()
-      onNotify('ok', '已生成新 Token 并重启引擎')
-      window.setTimeout(onRefresh, 1000)
-    } catch (e) {
-      onNotify('err', String(e))
-    } finally {
-      setBusy(false)
-    }
+  const handleRotateToken = () => {
+    setConfirmState({
+      title: '确认轮换主 Bearer Token？',
+      description: '将生成新的访问令牌并自动重启 MCP 引擎。所有正在使用旧 Token 连接的客户端将立即失效，需重新配置。',
+      confirmLabel: '确认轮换并重启',
+      tone: 'warn',
+      onConfirm: async () => {
+        setBusy(true)
+        try {
+          await backend.rotatePrimaryToken()
+          onNotify('ok', '已生成新 Token 并重启引擎')
+          window.setTimeout(onRefresh, 1000)
+        } finally {
+          setBusy(false)
+        }
+      },
+    })
   }
 
   const handleRotatePasscode = async () => {
@@ -183,14 +206,19 @@ export default function Dashboard({
     }
   }
 
-  const handleRevokeSession = async (tokenId: string) => {
-    try {
-      await backend.revokeOAuthSession(tokenId)
-      onNotify('ok', `已撤销 OAuth 会话 (${tokenId})`)
-      loadOAuthState()
-    } catch (e) {
-      onNotify('err', String(e))
-    }
+  const handleRevokeSession = (tokenId: string, clientName?: string) => {
+    setConfirmState({
+      title: '确认撤销该 OAuth 会话授权？',
+      description: '撤销后该客户端将立即失去访问权限，下次连接需重新进行 OAuth 授权确认。',
+      detail: clientName ? `${clientName} (${tokenId})` : tokenId,
+      confirmLabel: '确认撤销',
+      tone: 'danger',
+      onConfirm: async () => {
+        await backend.revokeOAuthSession(tokenId)
+        onNotify('ok', `已撤销 OAuth 会话 (${tokenId})`)
+        loadOAuthState()
+      },
+    })
   }
 
   const activeEndpoint =
@@ -271,7 +299,7 @@ export default function Dashboard({
               <button
                 onClick={() => copyText('hero_url', activeEndpoint, '已复制 MCP 地址')}
                 className="ml-1 flex h-5 w-5 items-center justify-center rounded-md bg-white/15 hover:bg-white/25"
-                title="复制接入地址"
+                data-tooltip="复制接入地址"
               >
                 {copiedKey === 'hero_url' ? (
                   <Check className="h-3 w-3 text-emerald-300" />
@@ -318,7 +346,17 @@ export default function Dashboard({
             {engineState.running && (
               <button
                 disabled={busy}
-                onClick={() => runAction(() => backend.stopEngine(), 'MCP 引擎已停止')}
+                onClick={() =>
+                  setConfirmState({
+                    title: '确认停止 MCP 引擎服务？',
+                    description: '停止后所有正在连接的智能体客户端将立即断开，需手动重新启动引擎。',
+                    confirmLabel: '确认停止',
+                    tone: 'warn',
+                    onConfirm: async () => {
+                      await runAction(() => backend.stopEngine(), 'MCP 引擎已停止')
+                    },
+                  })
+                }
                 className="neko-hero-glass-btn"
               >
                 <Square className="h-3.5 w-3.5" />
@@ -342,6 +380,9 @@ export default function Dashboard({
           </div>
         </div>
       </section>
+
+      {/* Web Quota Monitor: Claude / ChatGPT / Gemini 5h & Weekly */}
+      <WebQuotaCard onNotify={onNotify} />
 
       {/* Bento Row 1: Credentials & Client JSON Snippet */}
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
@@ -372,14 +413,14 @@ export default function Dashboard({
             <button
               onClick={() => setShowToken((v) => !v)}
               className="p-1 opacity-70 hover:opacity-100 shrink-0"
-              title="显示或隐藏"
+              data-tooltip="显示或隐藏"
             >
               {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
             <button
               onClick={() => copyText('token', primaryToken, '已复制 Bearer Token')}
               className="p-1 opacity-70 hover:opacity-100 shrink-0"
-              title="复制 Token"
+              data-tooltip="复制 Token"
             >
               {copiedKey === 'token' ? (
                 <Check className="h-4 w-4" style={{ color: 'var(--good)' }} />
@@ -504,7 +545,7 @@ export default function Dashboard({
       </div>
 
       {/* Bento Row 2: OAuth 2.1 Authorization & Separate Client ID / Secret Copy */}
-      <div className="neko-card space-y-3">
+      <div id="neko-oauth-section" className="neko-card space-y-3 scroll-mt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -567,7 +608,8 @@ export default function Dashboard({
                       passcodeRemainSec <= 10 ? 'var(--warn-soft)' : 'var(--accent-soft)',
                     color: passcodeRemainSec <= 10 ? 'var(--warn)' : 'var(--accent)',
                   }}
-                  title="每周期自动轮换且授权成功后用后即焚（保留 15 秒宽限期防跳秒）"
+                  data-tooltip-title="动态授权确认码"
+                  data-tooltip={"按周期自动轮换，授权成功后立即失效。\n注：保留 15 秒宽限期，避免切换瞬间验证失败。"}
                 >
                   {passcodeRemainSec}s 后自动刷新
                 </span>
@@ -591,7 +633,7 @@ export default function Dashboard({
                 <button
                   onClick={() => setShowPasscode((v) => !v)}
                   className="p-1 opacity-70 hover:opacity-100"
-                  title="显示/隐藏确认码"
+                  data-tooltip="显示/隐藏确认码"
                 >
                   {showPasscode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
@@ -688,7 +730,7 @@ export default function Dashboard({
                 <button
                   onClick={() => setShowOAuthSecret((v) => !v)}
                   className="p-1 opacity-70 hover:opacity-100"
-                  title="显示/隐藏密钥"
+                  data-tooltip="显示/隐藏密钥"
                 >
                   {showOAuthSecret ? (
                     <EyeOff className="h-3.5 w-3.5" />
@@ -744,7 +786,7 @@ export default function Dashboard({
                           color: 'var(--ink)',
                           border: '1px solid var(--line)',
                         }}
-                        title={
+                        data-tooltip={
                           devId
                             ? `所属设备：${devDisplay ? `${devDisplay} (${devId})` : devId}`
                             : `所属设备：${devDisplay}`
@@ -772,7 +814,7 @@ export default function Dashboard({
                     </div>
                   </div>
                   <button
-                    onClick={() => handleRevokeSession(s.token_id)}
+                    onClick={() => handleRevokeSession(s.token_id, s.client_name)}
                     className="neko-btn py-1 px-2 text-[11px]"
                     style={{ color: 'var(--bad)' }}
                   >
@@ -896,7 +938,7 @@ export default function Dashboard({
                             disabled={savingAlias}
                             onClick={() => setEditingDeviceKey('')}
                             className="neko-btn neko-btn-soft py-0.5 px-1.5 text-[11px]"
-                            title="取消"
+                            data-tooltip="取消"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -909,7 +951,7 @@ export default function Dashboard({
                           <code
                             className="mono rounded-md px-2 py-0.5 text-[11.5px] font-bold select-text"
                             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                            title={`设备 ID (${sourceLabel})`}
+                            data-tooltip={`设备 ID (${sourceLabel})`}
                           >
                             {deviceId}
                           </code>
@@ -917,7 +959,7 @@ export default function Dashboard({
                             type="button"
                             onClick={() => copyText(`dev_${dev.device_key}`, deviceId, '已复制设备 ID')}
                             className="p-0.5 opacity-60 hover:opacity-100"
-                            title="复制设备 ID"
+                            data-tooltip="复制设备 ID"
                           >
                             {copiedKey === `dev_${dev.device_key}` ? (
                               <Check className="h-3 w-3" style={{ color: 'var(--good)' }} />
@@ -932,7 +974,7 @@ export default function Dashboard({
                               setEditingAlias(dev.alias || '')
                             }}
                             className="p-0.5 opacity-60 hover:opacity-100"
-                            title="编辑设备备注名"
+                            data-tooltip="编辑设备备注名"
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -968,10 +1010,20 @@ export default function Dashboard({
                     </div>
                   </div>
                   <button
-                    onClick={async () => {
-                      await onRemoveTrustedDevice(dev.device_key)
-                      loadOAuthState()
-                    }}
+                    onClick={() =>
+                      setConfirmState({
+                        title: '确认移除该信任设备？',
+                        description:
+                          '移除后该设备将被撤销信任状态，若存在关联的 OAuth 会话或后续重新连接，将需要重新通过本机二次确认。',
+                        detail: dev.alias ? `${dev.alias} (${deviceId})` : deviceId,
+                        confirmLabel: '确认移除',
+                        tone: 'danger',
+                        onConfirm: async () => {
+                          await onRemoveTrustedDevice(dev.device_key)
+                          loadOAuthState()
+                        },
+                      })
+                    }
                     className="neko-btn py-1 px-2.5 text-[11px] shrink-0"
                     style={{ color: 'var(--bad)' }}
                   >
@@ -987,6 +1039,13 @@ export default function Dashboard({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        state={confirmState}
+        busy={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={executeConfirm}
+      />
     </div>
   )
 }

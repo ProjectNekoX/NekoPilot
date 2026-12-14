@@ -177,3 +177,26 @@ func TestMergeAndSortDedupesObservedAgainstActive(t *testing.T) {
 		t.Fatalf("expected cpolar hint second, got %#v", merged[1])
 	}
 }
+
+func TestFilterExcludedProcessesSkipsBuiltinTunnelAndChildren(t *testing.T) {
+	procs := []procInfo{
+		{Name: "cloudflared.exe", ProcessId: 1001, ParentProcessId: 900, CommandLine: "cloudflared tunnel --url " + schemeHTTP + "127.0.0.1:8765"},
+		{Name: "cloudflared.exe", ProcessId: 1002, ParentProcessId: 1001, CommandLine: "cloudflared child"},
+		{Name: "cloudflared.exe", ProcessId: 2001, ParentProcessId: 800, CommandLine: "cloudflared tunnel --url " + schemeHTTP + "127.0.0.1:8765"},
+		{Name: "cpolar.exe", ProcessId: 3001, ParentProcessId: 800, CommandLine: "cpolar http 8765"},
+	}
+
+	filtered := filterExcludedProcesses(procs, []int{1001})
+	if len(filtered) != 2 {
+		t.Fatalf("expected 2 remaining external processes, got %d: %#v", len(filtered), filtered)
+	}
+	if filtered[0].ProcessId != 2001 || filtered[1].ProcessId != 3001 {
+		t.Fatalf("unexpected remaining processes: %#v", filtered)
+	}
+
+	// Ensure probeCloudflared only sees the genuinely external process, not the excluded built-in PID
+	onlyBuiltin := filterExcludedProcesses(procs[:2], []int{1001})
+	if got := probeCloudflared(8765, onlyBuiltin); len(got) != 0 {
+		t.Fatalf("expected built-in cloudflared process to be excluded from external probe, got %#v", got)
+	}
+}

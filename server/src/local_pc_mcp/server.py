@@ -21,6 +21,7 @@ from local_pc_mcp.admin_api import create_admin_app
 from local_pc_mcp.config import AppConfig
 from local_pc_mcp.modules.filesystem import register_filesystem_module
 from local_pc_mcp.modules.gui import register_gui_module
+from local_pc_mcp.modules.image_utils import resolve_vision_bridge_config
 from local_pc_mcp.modules.system import register_system_module
 from local_pc_mcp.modules.terminal import register_terminal_module
 from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState
@@ -179,6 +180,7 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
                 "clipboard_enabled": cfg.modules.gui.allow_clipboard,
                 "default_background_mode": cfg.modules.gui.default_background_mode,
                 "show_control_indicator": cfg.modules.gui.show_control_indicator,
+                "vision_bridge_configured": bool(resolve_vision_bridge_config()["configured"]),
                 "allowed_window_rules": [
                     {"process_name": r.process_name, "title_regex": r.title_regex}
                     for r in cfg.modules.gui.allowed_windows
@@ -259,6 +261,48 @@ def build_data_plane_app(mcp: MCPServer, runtime: RuntimeState) -> ASGIApp:
     return McpSecurityMiddleware(app, runtime)
 
 
+def build_startup_banner(config: AppConfig) -> str:
+    """Render a distinctive, fixed-width ASCII startup banner for NekoPilot logs."""
+    inner_w = 70
+
+    def _row(text: str) -> str:
+        if len(text) > inner_w:
+            text = text[: inner_w - 3] + "..."
+        return f"│{text:<{inner_w}}│"
+
+    mode_str = "TURBO UNRESTRICTED" if config.server.turbo_mode else "STRICT SANDBOX"
+    auth_parts: list[str] = []
+    if config.auth.oauth.enabled:
+        auth_parts.append("OAuth2.1")
+    if config.auth.device_trust.enabled:
+        auth_parts.append("2FA")
+    auth_str = " + ".join(auth_parts) if auth_parts else "Bearer Token"
+    sse_str = "Enabled" if config.server.enable_legacy_sse else "Disabled"
+    enabled_mods = ", ".join(config.modules.enabled_module_names()) or "none"
+    data_url = f"http://{config.server.host}:{config.server.port}/mcp"
+    admin_url = f"http://{config.server.admin_host}:{config.server.admin_port} (loopback only)"
+    public_url = config.server.public_base_url.strip().rstrip("/")
+    ver_tag = f"v{__version__}"
+
+    lines = [
+        "╭" + "─" * inner_w + "╮",
+        _row("   _   _      _         ____  _ _       _           /\\_/\\"),
+        _row(f"  | \\ | | ___| | _____ |  _ \\(_) | ___ | |_        ( ^.^ )  {ver_tag}"),
+        _row("  |  \\| |/ _ \\ |/ / _ \\| |_) | | |/ _ \\| __|        > ^ <"),
+        _row("  | |\\  |  __/   < (_) |  __/| | | (_) | |_     Local PC MCP Engine"),
+        _row("  |_| \\_|\\___|_|\\_\\___/|_|   |_|_|\\___/ \\__|    Sakura Control Core"),
+        "├" + "─" * inner_w + "┤",
+        _row(f"  Mode    : {mode_str:<26} | Auth : {auth_str}"),
+        _row(f"  Data    : {data_url:<26} | SSE  : {sse_str}"),
+        _row(f"  Admin   : {admin_url}"),
+    ]
+    if public_url:
+        lines.append(_row(f"  Public  : {public_url}/mcp"))
+    lines.append(_row(f"  Modules : {enabled_mods}"))
+    lines.append("╰" + "─" * inner_w + "╯")
+    return "\n".join(lines)
+
+
 async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -> int:
     """Run MCP Data Plane (8765) and Local Admin Plane (8766) concurrently in one event loop."""
     configure_server_logging(split_streams=True)
@@ -332,6 +376,15 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
         loop.call_soon_threadsafe(loop.call_later, 0.35, _trigger_exit)
 
     runtime.set_restart_callback(_schedule_graceful_restart)
+
+    # Emit distinctive NekoPilot ASCII startup banner to stdout (HTTP mode only; never interferes with stdio)
+    try:
+        sys.stdout.write(build_startup_banner(config) + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+    # Brief yield so stdout pipe delivers the full banner cleanly before stderr logs start
+    await asyncio.sleep(0.08)
 
     if config.server.turbo_mode:
         logger.warning(

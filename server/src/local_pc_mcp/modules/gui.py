@@ -20,9 +20,16 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
 from local_pc_mcp.modules.gui_indicator import notify_gui_control_activity
+from local_pc_mcp.modules.image_utils import (
+    SUPPORTED_IMAGE_EXTS,
+    analyze_image_via_vision_bridge,
+    copy_pil_image_to_clipboard,
+    encode_pil_image,
+    run_winrt_ocr,
+)
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo, ensure_dpi_aware
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
 
 logger = logging.getLogger("local_pc_mcp.gui")
 
@@ -149,43 +156,7 @@ def _encode_pil_image(
     max_width: int,
     max_bytes: int = 200_000,
 ) -> tuple[bytes, Literal["jpeg", "png"], int, int]:
-    from PIL import Image as PILImage  # type: ignore
-
-    work = pil_img
-    if max_width > 0 and work.width > max_width:
-        ratio = max_width / float(work.width)
-        new_h = max(1, int(work.height * ratio))
-        work = work.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
-
-    buf = io.BytesIO()
-    if fmt == "png":
-        work.save(buf, format="PNG", optimize=True)
-        raw = buf.getvalue()
-        # Keep PNG under reasonable MCP transport payload (~900 KB) by resizing if huge
-        if len(raw) > max_bytes * 2 and work.width > 800:
-            ratio = 800.0 / float(work.width)
-            work = work.resize((800, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            work.save(buf, format="PNG", optimize=True)
-            raw = buf.getvalue()
-        return raw, "png", work.width, work.height
-
-    q = max(25, min(quality, 95))
-    work.save(buf, format="JPEG", quality=q, optimize=True)
-    raw = buf.getvalue()
-    # Adaptive JPEG compression so Web MCP gateways never drop oversized base64 images
-    while len(raw) > max_bytes and q > 40:
-        q = max(40, q - 15)
-        buf = io.BytesIO()
-        work.save(buf, format="JPEG", quality=q, optimize=True)
-        raw = buf.getvalue()
-    if len(raw) > max_bytes and work.width > 960:
-        ratio = 960.0 / float(work.width)
-        work = work.resize((960, max(1, int(work.height * ratio))), PILImage.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        work.save(buf, format="JPEG", quality=q, optimize=True)
-        raw = buf.getvalue()
-    return raw, "jpeg", work.width, work.height
+    return encode_pil_image(pil_img, fmt=fmt, quality=quality, max_width=max_width, max_bytes=max_bytes)
 
 
 def _save_cache_screenshot(runtime: RuntimeState, window_id: int, data: bytes, fmt: str) -> str:
@@ -219,129 +190,13 @@ def _run_winrt_ocr(
     timeout_sec: float = 15.0,
 ) -> dict[str, Any]:
     """Run Windows native WinRT OCR on a saved image file and map coordinates to window-relative pixels."""
-    if os.name != "nt":
-        return {"ok": False, "error": "WinRT OCR requires Windows.", "lines": [], "full_text": ""}
-    if not image_path or not Path(image_path).is_file():
-        return {"ok": False, "error": "Screenshot file not found for OCR.", "lines": [], "full_text": ""}
-
-    ps_script = r"""
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-$ImgPath = $env:NEKOPILOT_OCR_IMG
-$ScaleX = [double]$env:NEKOPILOT_OCR_SX
-$ScaleY = [double]$env:NEKOPILOT_OCR_SY
-$LangTag = $env:NEKOPILOT_OCR_LANG
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-})[0]
-function Await($WinRtTask, $ResultType) {
-    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
-    $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
-    $netTask.Result
-}
-[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-try {
-    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $engine = $null
-    if ($LangTag) {
-        try {
-            $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-            $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
-            if ($null -ne $match) {
-                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
-            }
-        } catch {}
-    }
-    if ($null -eq $engine) {
-        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    }
-    if ($null -eq $engine) {
-        @{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress
-        exit 0
-    }
-    $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
-    $linesOut = @()
-    $texts = @()
-    foreach ($line in $res.Lines) {
-        $words = @($line.Words)
-        if ($words.Count -eq 0) { continue }
-        $minX = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
-        $minY = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
-        $maxX = ($words | ForEach-Object { $_.BoundingRect.X + $_.BoundingRect.Width } | Measure-Object -Maximum).Maximum
-        $maxY = ($words | ForEach-Object { $_.BoundingRect.Y + $_.BoundingRect.Height } | Measure-Object -Maximum).Maximum
-        $rx = [int][math]::Round($minX * $ScaleX)
-        $ry = [int][math]::Round($minY * $ScaleY)
-        $rw = [int][math]::Round(($maxX - $minX) * $ScaleX)
-        $rh = [int][math]::Round(($maxY - $minY) * $ScaleY)
-        $linesOut += [ordered]@{
-            text = $line.Text
-            rel_x = [int][math]::Round($rx + ($rw / 2.0))
-            rel_y = [int][math]::Round($ry + ($rh / 2.0))
-            x = $rx
-            y = $ry
-            w = $rw
-            h = $rh
-        }
-        $texts += $line.Text
-    }
-    $out = [ordered]@{
-        ok = $true
-        language = $engine.RecognizerLanguage.LanguageTag
-        line_count = $linesOut.Count
-        lines = $linesOut
-        full_text = ($texts -join "`n")
-    }
-    $out | ConvertTo-Json -Depth 4 -Compress
-} finally {
-    $stream.Dispose()
-}
-"""
-    try:
-        encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-        env = dict(os.environ)
-        env["NEKOPILOT_OCR_IMG"] = str(Path(image_path).resolve())
-        env["NEKOPILOT_OCR_SX"] = str(scale_x)
-        env["NEKOPILOT_OCR_SY"] = str(scale_y)
-        env["NEKOPILOT_OCR_LANG"] = language.strip()
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-                encoded,
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            creationflags=creationflags,
-        )
-        raw_out = (proc.stdout or "").strip()
-        if proc.returncode != 0 or not raw_out:
-            err_msg = (proc.stderr or raw_out or f"exit_code={proc.returncode}").strip()[:300]
-            return {"ok": False, "error": err_msg, "lines": [], "full_text": ""}
-        # Parse last JSON line in case PowerShell printed preamble
-        last_line = raw_out.splitlines()[-1]
-        parsed = json.loads(last_line)
-        if isinstance(parsed, dict):
-            return parsed
-        return {"ok": False, "error": "Unexpected OCR output format.", "lines": [], "full_text": ""}
-    except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "lines": [], "full_text": ""}
+    return run_winrt_ocr(
+        image_path,
+        scale_x=scale_x,
+        scale_y=scale_y,
+        language=language,
+        timeout_sec=timeout_sec,
+    )
 
 
 def _grab_window_pil(win: WindowInfo, *, prefer_background: bool = False) -> tuple[Any, str, bool]:
@@ -399,12 +254,17 @@ def _capture_window_image(
     max_width: int,
     include_ocr: bool = False,
     prefer_background: bool = False,
+    copy_to_clipboard: bool = False,
 ) -> list[ImageContent | TextContent]:
     pil_img, capture_method, is_fg = _grab_window_pil(win, prefer_background=prefer_background)
 
     orig_w, orig_h = pil_img.width, pil_img.height
     raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
     saved_path = _save_cache_screenshot(runtime, win.hwnd, raw, actual_fmt)
+
+    copied = False
+    if copy_to_clipboard:
+        copied = copy_pil_image_to_clipboard(pil_img)
 
     scale_x = round(orig_w / float(max(1, out_w)), 4)
     scale_y = round(orig_h / float(max(1, out_h)), 4)
@@ -426,6 +286,8 @@ def _capture_window_image(
         "capture_method": capture_method,
         "saved_path": saved_path,
     }
+    if copy_to_clipboard:
+        meta["copied_to_clipboard"] = copied
     if include_ocr and saved_path:
         meta["ocr"] = _run_winrt_ocr(saved_path, scale_x=scale_x, scale_y=scale_y)
     return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
@@ -610,12 +472,17 @@ def _capture_fullscreen_image(
     quality: int,
     max_width: int,
     include_ocr: bool = False,
+    copy_to_clipboard: bool = False,
 ) -> list[ImageContent | TextContent]:
     pil_img, capture_method = _grab_fullscreen_pil()
 
     orig_w, orig_h = pil_img.width, pil_img.height
     raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, fmt, quality, max_width)
     saved_path = _save_cache_screenshot(runtime, 0, raw, actual_fmt)
+
+    copied = False
+    if copy_to_clipboard:
+        copied = copy_pil_image_to_clipboard(pil_img)
 
     scale_x = round(orig_w / float(max(1, out_w)), 4)
     scale_y = round(orig_h / float(max(1, out_h)), 4)
@@ -635,6 +502,8 @@ def _capture_fullscreen_image(
         "capture_method": capture_method,
         "saved_path": saved_path,
     }
+    if copy_to_clipboard:
+        meta["copied_to_clipboard"] = copied
     if include_ocr and saved_path:
         meta["ocr"] = _run_winrt_ocr(saved_path, scale_x=scale_x, scale_y=scale_y)
     return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
@@ -1621,11 +1490,20 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
     panic_hk = runtime.config.server.panic_hotkey or "Ctrl+Alt+Shift+K"
 
-    def _notify_gui(action_label: str) -> None:
+    def _notify_gui(
+        action_label: str,
+        *,
+        target_hwnd: int = 0,
+        fullscreen: bool = False,
+        click_point: tuple[int, int] | None = None,
+    ) -> None:
         notify_gui_control_activity(
             enabled=bool(cfg.show_control_indicator),
             action_label=action_label,
             panic_hotkey=panic_hk,
+            target_hwnd=target_hwnd,
+            fullscreen=fullscreen,
+            click_point=click_point,
         )
 
     if _enabled("gui_list_windows"):
@@ -1654,7 +1532,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         @guarded_tool(runtime, "gui", "gui_focus_window")
         def gui_focus_window(window_id: int) -> dict[str, Any]:
             win = guard.verify_window_allowed(window_id)
-            _notify_gui(f"切换焦点 · {win.process_name}")
+            _notify_gui(f"切换焦点 · {win.process_name}", target_hwnd=win.hwnd)
             _focus_hwnd(win.hwnd)
             return {"focused": win.to_dict()}
 
@@ -1666,7 +1544,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "Capture a screenshot of a window by window_id (pass window_id=0 for fullscreen capture when enabled / in Turbo Mode). "
                 "Set include_ocr=true to also attach local OCR text lines with window-relative click coordinates in the text metadata. "
                 "Set background=true to capture via PrintWindow without focusing or disturbing the active window. "
-                "Note: some web MCP hosts filter binary image blocks; in those environments prefer gui_ocr_window or gui_inspect_ui_tree."
+                "Set copy_to_clipboard=true to also place the screenshot bitmap on the Windows clipboard for direct Ctrl+V paste. "
+                "Note: some web MCP hosts filter binary image blocks; in those environments prefer gui_analyze_image, gui_ocr_window, or gui_inspect_ui_tree."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
@@ -1680,20 +1559,31 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             max_width: int = 1280,
             include_ocr: bool = False,
             background: bool | None = None,
+            copy_to_clipboard: bool = False,
         ) -> list[ImageContent | TextContent]:
+            if copy_to_clipboard and not (cfg.allow_clipboard or turbo):
+                raise SandboxViolationError(
+                    "CLIPBOARD_DISABLED",
+                    "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to copy screenshots.",
+                )
             if window_id == 0:
                 if not turbo and not cfg.allow_fullscreen_capture:
                     raise SandboxViolationError(
                         "FULLSCREEN_CAPTURE_BLOCKED",
                         "Fullscreen screenshot is blocked in strict sandbox mode; pass an allowlisted window_id.",
                     )
-                _notify_gui("全屏截图")
+                _notify_gui("全屏截图", fullscreen=True)
                 return _capture_fullscreen_image(
-                    runtime, format, quality, max_width, include_ocr=include_ocr
+                    runtime,
+                    format,
+                    quality,
+                    max_width,
+                    include_ocr=include_ocr,
+                    copy_to_clipboard=copy_to_clipboard,
                 )
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _notify_gui(f"{'后台' if use_bg else '前台'}截屏 · {win.process_name}")
+            _notify_gui(f"{'后台' if use_bg else '前台'}截屏 · {win.process_name}", target_hwnd=win.hwnd)
             if not use_bg:
                 _focus_hwnd(win.hwnd)
                 # Refresh geometry after restoring/focusing
@@ -1706,7 +1596,126 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 max_width,
                 include_ocr=include_ocr,
                 prefer_background=use_bg,
+                copy_to_clipboard=copy_to_clipboard,
             )
+
+    if _enabled("gui_analyze_image"):
+
+        @mcp.tool(
+            name="gui_analyze_image",
+            description=(
+                "Analyze a local image file (via path) or a live window/fullscreen screenshot (via window_id) and return "
+                "pure-text visual understanding plus optional Windows OCR. Designed for Web MCP hosts that strip binary "
+                "ImageContent blocks: routes the image through the configured Vision Bridge (.env GEMINI_API_KEY, "
+                "OpenAI-compatible Vision API, or local Ollama VLM) and falls back cleanly to local OCR when unconfigured."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_analyze_image")
+        def gui_analyze_image(
+            prompt: str = "请详细描述这张图片的内容、关键文字、界面布局和重要细节。",
+            path: str = "",
+            window_id: int | None = None,
+            background: bool | None = None,
+            include_ocr: bool = True,
+            ocr_language: str = "",
+            model: str = "",
+            copy_to_clipboard: bool = False,
+        ) -> dict[str, Any]:
+            if not path and window_id is None:
+                raise ValueError("Provide either 'path' (local image file) or 'window_id' (0 for fullscreen or window ID).")
+            if copy_to_clipboard and not (cfg.allow_clipboard or turbo):
+                raise SandboxViolationError(
+                    "CLIPBOARD_DISABLED",
+                    "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to copy images.",
+                )
+
+            result_meta: dict[str, Any] = {}
+            ocr_target_path = ""
+            pil_img: Any = None
+
+            if path:
+                path_guard = PathGuard(runtime.config)
+                alias, target = path_guard.resolve_and_validate(path, allow_root=False)
+                if not target.exists() or not target.is_file():
+                    raise FileNotFoundError(f"Image file not found: {path}")
+                ext = target.suffix.lower()
+                if ext not in SUPPORTED_IMAGE_EXTS:
+                    raise SandboxViolationError(
+                        "UNSUPPORTED_IMAGE_FORMAT",
+                        f"Unsupported image extension '{ext or '(none)'}'.",
+                    )
+                max_image_bytes = max(runtime.config.modules.filesystem.max_file_size_bytes, 30_000_000)
+                if target.stat().st_size > max_image_bytes:
+                    raise SandboxViolationError(
+                        "FILE_TOO_LARGE",
+                        f"Image file size exceeds limit ({max_image_bytes} bytes).",
+                    )
+                from PIL import Image as PILImage  # type: ignore
+
+                with PILImage.open(target) as opened:
+                    opened.load()
+                    pil_img = opened.copy()
+                ocr_target_path = str(target)
+                result_meta["source"] = "file"
+                result_meta["path"] = path_guard.format_sandbox_path(alias, target)
+            else:
+                wid = int(window_id or 0)
+                if wid == 0:
+                    if not turbo and not cfg.allow_fullscreen_capture:
+                        raise SandboxViolationError(
+                            "FULLSCREEN_CAPTURE_BLOCKED",
+                            "Fullscreen capture is blocked in strict sandbox mode; pass an allowlisted window_id.",
+                        )
+                    _notify_gui("全屏视觉分析", fullscreen=True)
+                    pil_img, capture_method = _grab_fullscreen_pil()
+                    result_meta["source"] = "fullscreen"
+                    result_meta["window_id"] = 0
+                    result_meta["capture_method"] = capture_method
+                else:
+                    use_bg = cfg.default_background_mode if background is None else bool(background)
+                    win = guard.verify_window_allowed(wid)
+                    _notify_gui(f"{'后台' if use_bg else '前台'}视觉分析 · {win.process_name}", target_hwnd=win.hwnd)
+                    if not use_bg:
+                        _focus_hwnd(win.hwnd)
+                        win = guard.verify_window_allowed(wid)
+                        pil_img, capture_method, is_fg = _grab_window_pil(win)
+                    else:
+                        pil_img, capture_method, is_fg = _grab_window_pil(win, prefer_background=True)
+                    result_meta["source"] = "window"
+                    result_meta["window_id"] = win.hwnd
+                    result_meta["title"] = win.title
+                    result_meta["process_name"] = win.process_name
+                    result_meta["is_foreground"] = is_fg
+                    result_meta["background"] = use_bg
+                    result_meta["capture_method"] = capture_method
+                buf = io.BytesIO()
+                pil_img.save(buf, format="PNG")
+                ocr_target_path = _save_cache_screenshot(runtime, wid, buf.getvalue(), "png")
+                result_meta["saved_path"] = ocr_target_path
+
+            orig_w, orig_h = pil_img.width, pil_img.height
+            raw, actual_fmt, out_w, out_h = _encode_pil_image(pil_img, "jpeg", 80, 1280, max_bytes=350_000)
+            mime_type = "image/png" if actual_fmt == "png" else "image/jpeg"
+
+            result_meta["original_size"] = {"width": orig_w, "height": orig_h}
+            result_meta["image_size"] = {"width": out_w, "height": out_h}
+            result_meta["bytes"] = len(raw)
+
+            if copy_to_clipboard:
+                result_meta["copied_to_clipboard"] = copy_pil_image_to_clipboard(pil_img)
+
+            vision = analyze_image_via_vision_bridge(raw, mime_type, prompt, model=model)
+            result_meta["vision"] = vision
+
+            if include_ocr and ocr_target_path:
+                result_meta["ocr"] = _run_winrt_ocr(
+                    ocr_target_path, scale_x=1.0, scale_y=1.0, language=ocr_language
+                )
+
+            return result_meta
 
     if _enabled("gui_ocr_window"):
 
@@ -1733,7 +1742,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         "FULLSCREEN_CAPTURE_BLOCKED",
                         "Fullscreen OCR is blocked in strict sandbox mode; pass an allowlisted window_id.",
                     )
-                _notify_gui("全屏 OCR 识别")
+                _notify_gui("全屏 OCR 识别", fullscreen=True)
                 pil_img, capture_method = _grab_fullscreen_pil()
                 buf = io.BytesIO()
                 pil_img.save(buf, format="PNG")
@@ -1751,7 +1760,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _notify_gui(f"{'后台' if use_bg else '前台'} OCR · {win.process_name}")
+            _notify_gui(f"{'后台' if use_bg else '前台'} OCR · {win.process_name}", target_hwnd=win.hwnd)
             if not use_bg:
                 _focus_hwnd(win.hwnd)
                 win = guard.verify_window_allowed(window_id)
@@ -1820,9 +1829,13 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             ensure_dpi_aware()
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _notify_gui(f"{'后台' if use_bg else '前台'}鼠标 {action} · {win.process_name}")
             if use_bg:
                 abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
+                _notify_gui(
+                    f"后台鼠标 {action} · {win.process_name}",
+                    target_hwnd=win.hwnd,
+                    click_point=(abs_x, abs_y),
+                )
                 return _bg_mouse_action(
                     win, action, abs_x, abs_y, rel_x, rel_y, scroll_delta=scroll_delta
                 )
@@ -1833,6 +1846,11 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             _focus_hwnd(win.hwnd)
             win = guard.verify_window_allowed(window_id)
             abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
+            _notify_gui(
+                f"前台鼠标 {action} · {win.process_name}",
+                target_hwnd=win.hwnd,
+                click_point=(abs_x, abs_y),
+            )
 
             if action == "click":
                 pyautogui.click(abs_x, abs_y)
@@ -1879,7 +1897,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 raise ValueError("Provide either 'text' or 'keys'.")
             use_bg = cfg.default_background_mode if background is None else bool(background)
             win = guard.verify_window_allowed(window_id)
-            _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}")
+            _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}", target_hwnd=win.hwnd)
 
             if use_bg:
                 if keys:
@@ -1926,7 +1944,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
         @mcp.tool(
             name="gui_clipboard",
-            description="Read or write plain text on the local clipboard (opt-in only, size limited).",
+            description="Read or write plain text on the local clipboard (opt-in only, no length limit).",
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
             ),
@@ -1941,16 +1959,11 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             _notify_gui(f"剪贴板 {'读取' if action == 'read' else '写入'}")
             if action == "read":
                 content = pyperclip.paste() or ""
-                truncated = len(content) > cfg.max_clipboard_chars
                 return {
                     "action": "read",
-                    "text": content[: cfg.max_clipboard_chars],
-                    "truncated": truncated,
+                    "text": content,
+                    "truncated": False,
+                    "chars_read": len(content),
                 }
-            if len(text) > cfg.max_clipboard_chars:
-                raise SandboxViolationError(
-                    "CLIPBOARD_LIMIT_EXCEEDED",
-                    f"Text exceeds max_clipboard_chars ({cfg.max_clipboard_chars}).",
-                )
             pyperclip.copy(text)
             return {"action": "write", "chars_written": len(text)}

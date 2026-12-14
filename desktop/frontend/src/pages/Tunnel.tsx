@@ -26,6 +26,8 @@ import type {
 } from '../types'
 import { backend } from '../wailsBridge'
 import NekoSelect from '../components/NekoSelect'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
+import TunnelLogPanel from '../components/TunnelLogPanel'
 
 function isLikelyLocalIP(ip: string): boolean {
   const c = ip.trim().toLowerCase()
@@ -197,7 +199,7 @@ function ObservedTrafficPanel({
                       ? '1px solid rgba(217, 119, 6, 0.35)'
                       : '1px solid var(--line)',
                 }}
-                title={
+                data-tooltip={
                   isUnauth
                     ? '存在未认证的外部请求（可能为扫描器或首次探测），可展开明细查看来源 IP'
                     : `${cs.label} 已通过认证，共使用 ${cs.unique_ips} 个出口 IP 访问 ${cs.hits} 次`
@@ -352,7 +354,7 @@ function ObservedTrafficPanel({
                       background: rec.is_local ? 'var(--warn-soft)' : 'var(--surface-soft)',
                       color: rec.is_local ? 'var(--warn)' : 'var(--ink)',
                     }}
-                    title={
+                    data-tooltip={
                       rec.is_local
                         ? `${localIpKindText(rec.local_kind)} · 命中 ${rec.hits ?? 1} 次`
                         : `命中 ${rec.hits ?? 1} 次 · 调用方: ${(rec.clients ?? []).join(', ') || '未知'}`
@@ -425,6 +427,21 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
   const [scanning, setScanning] = useState(false)
   const [discovery, setDiscovery] = useState<TunnelDiscoveryResult | null>(null)
   const [expandedIpKeys, setExpandedIpKeys] = useState<Record<string, boolean>>({})
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+
+  const executeConfirm = async () => {
+    if (!confirmState) return
+    setConfirmBusy(true)
+    try {
+      await confirmState.onConfirm()
+      setConfirmState(null)
+    } catch (e) {
+      onNotify('err', String(e))
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
 
   const toggleIpExpand = (key: string) => {
     setExpandedIpKeys((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -535,16 +552,30 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
   }
 
   const handleToggleTunnel = async () => {
+    if (tunnelStatus.running) {
+      setConfirmState({
+        title: '确认停止公网安全隧道？',
+        description: '停止后当前公网入口将立即断开，通过公网连接的云端智能体将无法继续调用本机 MCP 服务。',
+        detail: tunnelStatus.public_url || tunnelStatus.provider,
+        confirmLabel: '确认停止隧道',
+        tone: 'warn',
+        onConfirm: async () => {
+          setBusy(true)
+          try {
+            await backend.stopTunnel()
+            onNotify('ok', '隧道已停止')
+          } finally {
+            setBusy(false)
+          }
+        },
+      })
+      return
+    }
     setBusy(true)
     try {
-      if (tunnelStatus.running) {
-        await backend.stopTunnel()
-        onNotify('ok', '隧道已停止')
-      } else {
-        await onSaveConfig(draft)
-        await backend.startTunnel()
-        onNotify('ok', '隧道启动中，公网域名分配后将自动同步至 Host 白名单')
-      }
+      await onSaveConfig(draft)
+      await backend.startTunnel()
+      onNotify('ok', '隧道启动中，公网域名分配后将自动同步至 Host 白名单')
     } catch (e) {
       onNotify('err', String(e))
     } finally {
@@ -651,7 +682,7 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
             disabled={scanning}
             onClick={handleScanTunnels}
             className="neko-btn neko-btn-soft shrink-0 text-xs"
-            title="并发扫描本机 ngrok、cloudflared、frpc、cpolar 进程/接口，并汇总引擎已捕获的外部入口"
+            data-tooltip="并发扫描本机 ngrok、cloudflared、frpc、cpolar 进程/接口，并汇总引擎已捕获的外部入口"
           >
             {scanning ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -896,7 +927,7 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
                             type="button"
                             onClick={() => handleOpenDashboard(item.dashboard_url)}
                             className="neko-btn neko-btn-soft py-1 px-2 text-[11px]"
-                            title={`在浏览器中打开 ${item.dashboard_url}`}
+                            data-tooltip={`在浏览器中打开 ${item.dashboard_url}`}
                           >
                             <ExternalLink className="h-3 w-3" /> 打开面板
                           </button>
@@ -1084,28 +1115,14 @@ export default function Tunnel({ config, health, tunnelStatus, onSaveConfig, onN
       </div>
 
       {/* Tunnel Logs */}
-      <div className="neko-card">
-        <div className="mb-2 flex items-center justify-between text-xs font-bold">
-          <span>隧道进程日志</span>
-          {tunnelStatus.last_error && (
-            <span style={{ color: 'var(--bad)' }}>{tunnelStatus.last_error}</span>
-          )}
-        </div>
-        <div
-          className="neko-subbox mono h-36 overflow-y-auto p-3 text-[11px] space-y-1"
-          style={{ color: 'var(--muted)' }}
-        >
-          {tunnelStatus.logs.length === 0 ? (
-            <div>隧道未启动...</div>
-          ) : (
-            tunnelStatus.logs.map((line, i) => (
-              <div key={i} className="break-all">
-                {line}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      <TunnelLogPanel tunnelStatus={tunnelStatus} onNotify={onNotify} />
+
+      <ConfirmModal
+        state={confirmState}
+        busy={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={executeConfirm}
+      />
     </div>
   )
 }

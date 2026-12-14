@@ -11,12 +11,34 @@ from mcp.types import ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
 from local_pc_mcp.runtime import RuntimeState
+from local_pc_mcp.security.audit import redact_secrets_in_text
 from local_pc_mcp.security.cmd_guard import CmdGuard, CommandResult
 from local_pc_mcp.security.path_guard import PathGuard
 
 
+def _build_command_error_summary(result: CommandResult) -> str:
+    if result.timed_out:
+        return f"Command timed out after {result.duration_ms:.0f}ms (exit_code={result.exit_code})."
+    if result.exit_code == 0:
+        return ""
+    snippet = ""
+    for stream_text in (result.stderr, result.stdout):
+        for raw_line in (stream_text or "").splitlines():
+            cleaned = raw_line.strip()
+            if cleaned:
+                snippet = redact_secrets_in_text(cleaned)[:240]
+                break
+        if snippet:
+            break
+    if snippet:
+        return f"Command exited with code {result.exit_code}: {snippet}"
+    return f"Command exited with code {result.exit_code}."
+
+
 def _format_result_payload(result: CommandResult) -> dict[str, Any]:
-    return {
+    ok = (not result.timed_out) and result.exit_code == 0
+    payload: dict[str, Any] = {
+        "ok": ok,
         "command_id": result.command_id,
         "trace_id": result.trace_id,
         "executed_command": result.executed_command,
@@ -30,6 +52,9 @@ def _format_result_payload(result: CommandResult) -> dict[str, Any]:
         "duration_ms": result.duration_ms,
         "transcript": result.format_transcript(),
     }
+    if not ok:
+        payload["error"] = _build_command_error_summary(result)
+    return payload
 
 
 async def _emit_progress(ctx: Context, line_no: int, message: str) -> None:

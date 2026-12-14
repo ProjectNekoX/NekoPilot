@@ -1,6 +1,9 @@
 package gitinfo
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,5 +104,44 @@ func TestRepoStatusAndChangelogInTempRepo(t *testing.T) {
 	cDiff := GetCommitDiff(dir, cl.Commits[0].Hash)
 	if len(cDiff.Lines) == 0 {
 		t.Fatalf("expected commit diff lines, got note=%q", cDiff.Note)
+	}
+
+	// Add and commit a real PNG image, then modify it in working tree to verify image preview diff
+	makePNG := func(w, h int) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	imgPath := filepath.Join(dir, "logo.png")
+	if err := os.WriteFile(imgPath, makePNG(2, 3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "logo.png")
+	run("commit", "-m", "add logo")
+
+	if err := os.WriteFile(imgPath, makePNG(4, 5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imgDiff := GetWorkingFileDiff(dir, "logo.png")
+	if len(imgDiff.Images) != 1 {
+		t.Fatalf("expected 1 image preview item, got %d (note=%q)", len(imgDiff.Images), imgDiff.Note)
+	}
+	im := imgDiff.Images[0]
+	if im.Mime != "image/png" || im.BeforeWidth != 2 || im.BeforeHeight != 3 || im.AfterWidth != 4 || im.AfterHeight != 5 {
+		t.Fatalf("unexpected image metadata: %#v", im)
+	}
+	if im.BeforeDataURL == "" || im.AfterDataURL == "" {
+		t.Fatalf("expected non-empty before and after data URLs")
+	}
+	// Also verify commit diff returns image preview for the added logo commit
+	commitsAfter := GetRepoCommits(dir, 5)
+	if len(commitsAfter) < 2 {
+		t.Fatalf("expected at least 2 commits, got %d", len(commitsAfter))
+	}
+	imgCommitDiff := GetCommitDiff(dir, commitsAfter[0].Hash)
+	if len(imgCommitDiff.Images) != 1 || imgCommitDiff.Images[0].Status != "A" || imgCommitDiff.Images[0].AfterWidth != 2 || imgCommitDiff.Images[0].AfterHeight != 3 {
+		t.Fatalf("unexpected commit image diff: %#v", imgCommitDiff.Images)
 	}
 }

@@ -19,6 +19,7 @@ import {
 import type { AppConfig, DiscoveredWindow } from '../types'
 import { backend } from '../wailsBridge'
 import NekoSelect from '../components/NekoSelect'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 
 interface Props {
   config: AppConfig
@@ -64,6 +65,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   const [newOrigin, setNewOrigin] = useState('')
   const [discoveredWins, setDiscoveredWins] = useState<DiscoveredWindow[]>([])
   const [scanningWins, setScanningWins] = useState(false)
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
 
   const handleSave = async () => {
     setSaving(true)
@@ -103,13 +105,25 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   }
 
   const removeWorkspace = (alias: string) => {
-    const next = { ...draft.modules.filesystem.allowed_roots }
-    delete next[alias]
-    setDraft({
-      ...draft,
-      modules: {
-        ...draft.modules,
-        filesystem: { ...draft.modules.filesystem, allowed_roots: next },
+    const dir = draft.modules.filesystem.allowed_roots[alias] || ''
+    setConfirmState({
+      title: `确认移除工作区目录「${alias}」？`,
+      description: '移除后需点击「保存并重启生效」才会应用到文件沙箱策略中。',
+      detail: dir ? `${alias} → ${dir}` : alias,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+      onConfirm: () => {
+        setDraft((prev) => {
+          const next = { ...prev.modules.filesystem.allowed_roots }
+          delete next[alias]
+          return {
+            ...prev,
+            modules: {
+              ...prev.modules,
+              filesystem: { ...prev.modules.filesystem, allowed_roots: next },
+            },
+          }
+        })
       },
     })
   }
@@ -150,11 +164,23 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   }
 
   const removeCommandRule = (id: string) => {
-    const next = { ...draft.modules.terminal.commands }
-    delete next[id]
-    setDraft({
-      ...draft,
-      modules: { ...draft.modules, terminal: { ...draft.modules.terminal, commands: next } },
+    const exe = draft.modules.terminal.commands[id]?.executable || ''
+    setConfirmState({
+      title: `确认移除终端命令规则「${id}」？`,
+      description: '移除后智能体将无法通过 term_exec 调用该命令规则（需点击「保存并重启生效」）。',
+      detail: exe ? `${id} → ${exe}` : id,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+      onConfirm: () => {
+        setDraft((prev) => {
+          const next = { ...prev.modules.terminal.commands }
+          delete next[id]
+          return {
+            ...prev,
+            modules: { ...prev.modules, terminal: { ...prev.modules.terminal, commands: next } },
+          }
+        })
+      },
     })
   }
 
@@ -191,10 +217,25 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   }
 
   const removeWindowRule = (idx: number) => {
-    const next = draft.modules.gui.allowed_windows.filter((_, i) => i !== idx)
-    setDraft({
-      ...draft,
-      modules: { ...draft.modules, gui: { ...draft.modules.gui, allowed_windows: next } },
+    const target = draft.modules.gui.allowed_windows[idx]
+    setConfirmState({
+      title: '确认移除 GUI 窗口白名单规则？',
+      description: '移除后智能体将无法对该进程窗口进行截图或键鼠操控（需点击「保存并重启生效」）。',
+      detail: target ? `${target.process_name} (${target.title_regex || '.*'})` : undefined,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+      onConfirm: () => {
+        setDraft((prev) => ({
+          ...prev,
+          modules: {
+            ...prev.modules,
+            gui: {
+              ...prev.modules.gui,
+              allowed_windows: prev.modules.gui.allowed_windows.filter((_, i) => i !== idx),
+            },
+          },
+        }))
+      },
     })
   }
 
@@ -229,11 +270,23 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   }
 
   const removeAppAlias = (alias: string) => {
-    const next = { ...draft.modules.system.allowed_apps }
-    delete next[alias]
-    setDraft({
-      ...draft,
-      modules: { ...draft.modules, system: { ...draft.modules.system, allowed_apps: next } },
+    const exe = draft.modules.system.allowed_apps[alias]?.executable || ''
+    setConfirmState({
+      title: `确认移除允许应用「${alias}」？`,
+      description: '移除后将不再允许通过此别名启动该应用程序（需点击「保存并重启生效」）。',
+      detail: exe ? `${alias} → ${exe}` : alias,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+      onConfirm: () => {
+        setDraft((prev) => {
+          const next = { ...prev.modules.system.allowed_apps }
+          delete next[alias]
+          return {
+            ...prev,
+            modules: { ...prev.modules, system: { ...prev.modules.system, allowed_apps: next } },
+          }
+        })
+      },
     })
   }
 
@@ -255,9 +308,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
       {/* Heading */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="m-0 text-[18px] font-extrabold tracking-tight">沙箱策略与模块按需开关</h1>
+          <h1 className="m-0 text-[18px] font-extrabold tracking-tight">沙箱策略与功能开关</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            未开启模块不会向智能体暴露任何工具；默认严格沙箱，按需可切换至 Turbo 完全权限模式。
+            按需开放各项本机能力，未开启的模块不会向智能体暴露；默认处于严格沙箱保护。
           </p>
         </div>
         <button
@@ -309,7 +362,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 </span>
               </div>
               <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--muted)' }}>
-                开启后解除工作区目录、命令白名单、窗口白名单与应用别名限制，并新增自由 Shell 执行 (`term_run_shell`)、全屏截屏与剪贴板读写（鉴权、审计日志与 Ctrl+Alt+Shift+K 急停仍保持生效）。
+                解除目录、命令、窗口与应用白名单限制，开放自由终端、全屏截屏与剪贴板读写；鉴权、审计日志与快捷键急停始终有效。
               </div>
             </div>
           </div>
@@ -344,9 +397,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               <FolderOpen className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="m-0 text-[13.5px] font-bold">文件系统模块 (Filesystem)</h2>
+              <h2 className="m-0 text-[13.5px] font-bold">文件系统</h2>
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-                严格限制在工作区根目录内，防路径穿越、符号链接逃逸与 ADS 注入
+                仅允许访问下方授权的工作区目录，防止越权读写与路径逃逸
               </div>
             </div>
           </div>
@@ -401,8 +454,13 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           <button onClick={pickAndAddWorkspace} className="neko-btn neko-btn-soft">
             <FolderPlus className="h-3.5 w-3.5" /> 选择本地目录
           </button>
-          <div className="ml-auto flex items-center gap-2 text-xs" style={{ color: 'var(--muted)' }}>
-            <span>软删除至 .mcp_trash</span>
+          <div
+            className="ml-auto flex items-center gap-2 text-xs"
+            style={{ color: 'var(--muted)' }}
+            data-tooltip-title="删除保护（软删除）"
+            data-tooltip="删除工作区文件时默认移入 .mcp_trash 回收站，可在「实时审计 → 回收站」一键还原。"
+          >
+            <span className="neko-tip-hint">删除时移入回收站</span>
             <PillSwitch
               label="软删除"
               checked={draft.modules.filesystem.soft_delete}
@@ -431,9 +489,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               <Terminal className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="m-0 text-[13.5px] font-bold">终端命令模块 (Terminal)</h2>
+              <h2 className="m-0 text-[13.5px] font-bold">终端命令</h2>
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-                强制 shell=False 结构化白名单 + Windows Job Object 超时回收
+                仅允许执行白名单内的命令与子命令，并自动回收超时子进程
               </div>
             </div>
           </div>
@@ -529,9 +587,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 }}
               />
               <div>
-                <div className="font-bold">高危指令拦截（含 Turbo 模式）</div>
+                <div className="font-bold">高危指令拦截（Turbo 模式同样生效）</div>
                 <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  默认拦截破坏性磁盘/根目录强删、引导/卷影/注册表凭据篡改、关机重启、防火墙/Defender 关闭、远程管道脚本、混淆载荷及 NekoPilot/核心进程强杀
+                  默认拦截磁盘格式化、系统目录强删、关机重启、关闭安全防护、远程脚本执行及强杀本程序等高危命令
                 </div>
               </div>
             </div>
@@ -569,23 +627,31 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                     <span>{pat}</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        const next = (draft.modules.terminal.custom_blocked_patterns ?? []).filter(
-                          (_, i) => i !== idx,
-                        )
-                        setDraft({
-                          ...draft,
-                          modules: {
-                            ...draft.modules,
-                            terminal: {
-                              ...draft.modules.terminal,
-                              custom_blocked_patterns: next,
-                            },
+                      onClick={() =>
+                        setConfirmState({
+                          title: '确认移除自定义高危拦截词？',
+                          description: '移除后匹配该关键词或正则的命令将不再被额外拦截（需点击「保存并重启生效」）。',
+                          detail: pat,
+                          confirmLabel: '确认移除',
+                          tone: 'warn',
+                          onConfirm: () => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              modules: {
+                                ...prev.modules,
+                                terminal: {
+                                  ...prev.modules.terminal,
+                                  custom_blocked_patterns: (
+                                    prev.modules.terminal.custom_blocked_patterns ?? []
+                                  ).filter((_, i) => i !== idx),
+                                },
+                              },
+                            }))
                           },
                         })
-                      }}
+                      }
                       className="opacity-70 hover:opacity-100"
-                      title="移除规则"
+                      data-tooltip="移除规则"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -665,9 +731,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               <Monitor className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="m-0 text-[13.5px] font-bold">桌面 GUI 操控模块 (Desktop GUI)</h2>
+              <h2 className="m-0 text-[13.5px] font-bold">桌面界面操控</h2>
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-                窗口级白名单截屏、UIA 控件树读取、相对坐标钳制与危险热键拦截
+                仅允许操作下方白名单窗口，支持画面识别、控件读取与危险热键拦截
               </div>
             </div>
           </div>
@@ -718,8 +784,12 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
             {scanningWins ? '扫描中...' : '扫描当前窗口并加白'}
           </button>
           <div className="ml-auto flex flex-wrap items-center gap-4 text-xs" style={{ color: 'var(--muted)' }}>
-            <div className="flex items-center gap-2" title="默认使用 Win32 窗口消息与 PrintWindow 后台操控，不抢焦点、不移动主机光标（少数直连输入的游戏可单次传 background=false 回退前台）">
-              <span>默认后台静默操控（不占光标）</span>
+            <div
+              className="flex items-center gap-2"
+              data-tooltip-title="后台静默操控"
+              data-tooltip={"• 默认在后台截屏并向目标窗口发送键鼠指令\n• 不抢占当前焦点，也不移动主机鼠标光标\n注：极少数直连输入的程序可按需单次切换回前台操控"}
+            >
+              <span className="neko-tip-hint">默认后台静默操控</span>
               <PillSwitch
                 label="默认后台静默操控"
                 checked={Boolean(draft.modules.gui.default_background_mode)}
@@ -734,10 +804,14 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 }
               />
             </div>
-            <div className="flex items-center gap-2" title="MCP 调用 GUI 操控电脑时，在屏幕正上方显示不抢焦点、鼠标可穿透的提醒条（截屏自动排除），几秒无操作后自动隐藏">
-              <span>操控时屏幕上方提醒</span>
+            <div
+              className="flex items-center gap-2"
+              data-tooltip-title="操控时屏幕提醒"
+              data-tooltip={"• 操控桌面时在屏幕四周显示流光边框与顶部状态条\n• 同步呈现点击波纹，不抢焦点、不影响操作且截屏自动隐藏\n注：数秒无操作后自动平滑淡出"}
+            >
+              <span className="neko-tip-hint">操控时屏幕提醒</span>
               <PillSwitch
-                label="操控时屏幕上方提醒"
+                label="操控时屏幕提醒"
                 checked={draft.modules.gui.show_control_indicator ?? true}
                 onChange={(checked) =>
                   setDraft({
@@ -750,8 +824,12 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                 }
               />
             </div>
-            <div className="flex items-center gap-2">
-              <span>允许纯文本剪贴板</span>
+            <div
+              className="flex items-center gap-2"
+              data-tooltip-title="纯文本剪贴板权限"
+              data-tooltip="允许智能体读取或写入系统纯文本剪贴板（无长度限制，不读取图片或文件）。"
+            >
+              <span className="neko-tip-hint">允许剪贴板读写</span>
               <PillSwitch
                 label="剪贴板权限"
                 checked={draft.modules.gui.allow_clipboard}
@@ -807,9 +885,9 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               <Cpu className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="m-0 text-[13.5px] font-bold">系统与应用管理模块 (System)</h2>
+              <h2 className="m-0 text-[13.5px] font-bold">系统与应用管理</h2>
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
-                白名单别名启动应用、PID 归属追踪防误杀、脱敏系统遥测
+                按白名单启停应用、追踪受管进程防止误杀，并提供脱敏系统状态
               </div>
             </div>
           </div>
@@ -830,13 +908,13 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
 
         <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
           <div>
-            <div className="font-semibold">允许远程提权启动应用 (allow_elevated_launch)</div>
+            <div className="font-semibold">允许以管理员权限启动应用</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开启后允许 Agent 调用 sys_launch_app(..., elevate=true)：NekoPilot 处于管理员模式时静默无弹窗直开并追踪 PID，普通权限下回退为弹本机 UAC 框
+              开启后智能体可请求提权启动应用：当前处于管理员模式时静默直开，普通权限下会弹出本机 UAC 确认框
             </div>
           </div>
           <PillSwitch
-            label="允许远程提权启动应用"
+            label="允许以管理员权限启动应用"
             checked={Boolean(draft.modules.system.allow_elevated_launch)}
             onChange={(checked) =>
               setDraft({
@@ -852,13 +930,13 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
 
         <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
           <div>
-            <div className="font-semibold">允许远程受控重启引擎 (allow_engine_restart)</div>
+            <div className="font-semibold">允许智能体受控重启引擎</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              默认关闭；开启后允许 Agent 调用 sys_restart_engine 优雅重启 Python 引擎并由桌面端自动重新拉起（sys_close_app 始终禁止关闭 NekoPilot 自身进程树）
+              默认关闭；开启后允许智能体触发引擎重启并由客户端自动拉起，普通关闭指令始终禁止结束 NekoPilot 自身
             </div>
           </div>
           <PillSwitch
-            label="允许远程受控重启引擎"
+            label="允许智能体受控重启引擎"
             checked={Boolean(draft.modules.system.allow_engine_restart)}
             onChange={(checked) =>
               setDraft({
@@ -911,7 +989,8 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                     color: app.allow_elevate ? 'var(--accent)' : 'var(--muted)',
                     border: '1px solid var(--line)',
                   }}
-                  title="仅允许此应用在 elevate=true 时提权启动，无需开启全局提权开关"
+                  data-tooltip-title="单应用提权授权"
+                  data-tooltip="仅允许此应用在请求管理员权限时提权启动，无需开启上方的全局提权开关。"
                 >
                   {app.allow_elevate ? '已允许提权' : '禁止提权'}
                 </button>
@@ -942,10 +1021,19 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
 
       {/* OAuth 2.1 & CORS Allowed Origins */}
       <section className="neko-card space-y-3">
-        <h2 className="m-0 text-[13.5px] font-bold">OAuth 2.1 认证与 Web 端跨域来源白名单 (CORS + PNA)</h2>
+        <div>
+          <h2 className="m-0 text-[13.5px] font-bold">OAuth 2.1 授权与 Web 跨域白名单</h2>
+          <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--muted)' }}>
+            管理远程客户端的 OAuth 授权登录、新设备二次确认及允许跨域访问的网页来源
+          </div>
+        </div>
         <div className="neko-subbox flex flex-wrap items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
-          <div className="flex items-center gap-2.5">
-            <span className="font-semibold">启用 OAuth 2.1 (PKCE + 自动发现)</span>
+          <div
+            className="flex items-center gap-2.5"
+            data-tooltip-title="OAuth 2.1 授权"
+            data-tooltip="支持标准 OAuth 2.1（PKCE）与自动发现，方便云端 Web 智能体安全连接。"
+          >
+            <span className="font-semibold neko-tip-hint">启用 OAuth 2.1 授权</span>
             <PillSwitch
               label="启用 OAuth 2.1"
               checked={Boolean(draft.auth.oauth?.enabled)}
@@ -960,8 +1048,12 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               }
             />
           </div>
-          <div className="flex items-center gap-2.5">
-            <span style={{ color: 'var(--muted)' }}>允许动态客户端注册 (RFC 7591)</span>
+          <div
+            className="flex items-center gap-2.5"
+            data-tooltip-title="动态客户端注册"
+            data-tooltip="允许未预配 Client ID 的合规客户端按需自动注册（RFC 7591）。"
+          >
+            <span className="neko-tip-hint" style={{ color: 'var(--muted)' }}>允许动态客户端注册</span>
             <PillSwitch
               label="允许动态客户端注册"
               checked={Boolean(draft.auth.oauth?.allow_dynamic_registration)}
@@ -976,8 +1068,12 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               }
             />
           </div>
-          <div className="flex items-center gap-2.5">
-            <span className="font-semibold">新设备本地二次确认 (信任设备名单)</span>
+          <div
+            className="flex items-center gap-2.5"
+            data-tooltip-title="新设备本地二次确认"
+            data-tooltip="未知设备首次接入时弹出本机确认窗口，放行后自动加入信任设备名单。"
+          >
+            <span className="font-semibold neko-tip-hint">新设备本地二次确认</span>
             <PillSwitch
               label="新设备本地二次确认"
               checked={draft.auth.device_trust?.enabled ?? true}
@@ -998,7 +1094,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
             />
           </div>
           <div className="flex items-center gap-2.5">
-            <span style={{ color: 'var(--muted)' }}>授权确认码自动刷新</span>
+            <span style={{ color: 'var(--muted)' }}>确认码刷新周期</span>
             <NekoSelect<number>
               value={draft.auth.oauth?.passcode_refresh_interval_sec ?? 60}
               onChange={(val) =>
@@ -1034,13 +1130,22 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
               <span>{origin}</span>
               <button
                 onClick={() =>
-                  setDraft({
-                    ...draft,
-                    server: {
-                      ...draft.server,
-                      cors_allowed_origins: draft.server.cors_allowed_origins.filter(
-                        (o) => o !== origin,
-                      ),
+                  setConfirmState({
+                    title: '确认移除 CORS 允许来源？',
+                    description: '移除后来自该域名的浏览器跨域请求将被拒绝（需点击「保存并重启生效」）。',
+                    detail: origin,
+                    confirmLabel: '确认移除',
+                    tone: 'warn',
+                    onConfirm: () => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        server: {
+                          ...prev.server,
+                          cors_allowed_origins: prev.server.cors_allowed_origins.filter(
+                            (o) => o !== origin,
+                          ),
+                        },
+                      }))
                     },
                   })
                 }
@@ -1168,6 +1273,15 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           </div>,
           document.body,
         )}
+
+      <ConfirmModal
+        state={confirmState}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          confirmState?.onConfirm()
+          setConfirmState(null)
+        }}
+      />
     </div>
   )
 }

@@ -23,6 +23,10 @@ import type {
   TrashRestoreResult,
   TunnelDiscoveryResult,
   TunnelStatus,
+  QuotaSnapshot,
+  WebQuotaBrowserAuthResult,
+  WebQuotaCredentialStatus,
+  WebQuotaCredentialsUpdate,
 } from './types'
 
 interface WailsAppBinding {
@@ -38,6 +42,7 @@ interface WailsAppBinding {
     runAsAdmin: boolean,
   ): Promise<DesktopSettings>
   RelaunchAsAdmin(): Promise<void>
+  SetUITheme(theme: string): Promise<void>
   OpenCacheFolder(): Promise<void>
   OpenConfigFolder(): Promise<void>
   GetCacheStats(): Promise<CacheStats>
@@ -90,9 +95,16 @@ interface WailsAppBinding {
   StartTunnel(): Promise<void>
   StopTunnel(): Promise<void>
   GetTunnelStatus(): Promise<TunnelStatus>
+  ClearTunnelLogs(): Promise<TunnelStatus>
   DiscoverExternalTunnels(): Promise<TunnelDiscoveryResult>
   OpenExternalURL(rawURL: string): Promise<void>
   GetConnectionSnippets(): Promise<Record<string, string>>
+  GetWebQuota(force: boolean): Promise<QuotaSnapshot>
+  GetWebQuotaCredentialStatus(): Promise<WebQuotaCredentialStatus>
+  SaveWebQuotaCredentials(upd: WebQuotaCredentialsUpdate): Promise<WebQuotaCredentialStatus>
+  ClearWebQuotaCredentials(provider: string): Promise<WebQuotaCredentialStatus>
+  StartWebQuotaBrowserAuth(provider: string): Promise<WebQuotaBrowserAuthResult>
+  CancelWebQuotaBrowserAuth(): Promise<void>
 }
 
 interface WailsRuntime {
@@ -133,6 +145,7 @@ export const backend = {
     runAsAdmin: boolean,
   ) => getApp().SaveDesktopSettings(closeAction, startMinimized, autoStart, runAsAdmin),
   relaunchAsAdmin: () => getApp().RelaunchAsAdmin(),
+  setUITheme: (theme: 'light' | 'dark') => getApp().SetUITheme(theme),
   openCacheFolder: () => getApp().OpenCacheFolder(),
   openConfigFolder: () => getApp().OpenConfigFolder(),
   getCacheStats: () => getApp().GetCacheStats(),
@@ -187,9 +200,17 @@ export const backend = {
   startTunnel: () => getApp().StartTunnel(),
   stopTunnel: () => getApp().StopTunnel(),
   getTunnelStatus: () => getApp().GetTunnelStatus(),
+  clearTunnelLogs: () => getApp().ClearTunnelLogs(),
   discoverExternalTunnels: () => getApp().DiscoverExternalTunnels(),
   openExternalURL: (rawURL: string) => getApp().OpenExternalURL(rawURL),
   getConnectionSnippets: () => getApp().GetConnectionSnippets(),
+  getWebQuota: (force = false) => getApp().GetWebQuota(force),
+  getWebQuotaCredentialStatus: () => getApp().GetWebQuotaCredentialStatus(),
+  saveWebQuotaCredentials: (upd: WebQuotaCredentialsUpdate) =>
+    getApp().SaveWebQuotaCredentials(upd),
+  clearWebQuotaCredentials: (provider: string) => getApp().ClearWebQuotaCredentials(provider),
+  startWebQuotaBrowserAuth: (provider: string) => getApp().StartWebQuotaBrowserAuth(provider),
+  cancelWebQuotaBrowserAuth: () => getApp().CancelWebQuotaBrowserAuth(),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

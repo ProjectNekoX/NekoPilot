@@ -1,6 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, RefreshCw, Search, Terminal as TerminalIcon, Trash2 } from 'lucide-react'
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowDown,
+  Check,
+  Copy,
+  RefreshCw,
+  Search,
+  Terminal as TerminalIcon,
+  Trash2,
+} from 'lucide-react'
 import type { EngineState } from '../types'
+import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 
 interface Props {
   engineState: EngineState
@@ -10,23 +19,325 @@ interface Props {
   onNotify: (type: 'ok' | 'err', text: string) => void
 }
 
-function classifyLogLine(line: string): 'error' | 'warn' | 'info' | 'other' {
-  const upper = line.toUpperCase()
+type LogLevel = 'err' | 'warn' | 'ok' | 'info' | 'debug' | 'raw'
+type FilterMode = 'all' | 'tool' | 'info' | 'warn'
+
+interface ParsedEngineLog {
+  kind: 'entry'
+  index: number
+  raw: string
+  stream: string
+  timeLabel: string
+  fullTime: string
+  level: LogLevel
+  levelText: string
+  loggerFull: string
+  loggerShort: string
+  message: string
+  // Structured fields for tool / HTTP entries
+  toolDecision?: 'ALLOW' | 'DENY' | 'ERROR'
+  toolName?: string
+  httpMethod?: string
+  httpPath?: string
+  httpStatus?: number
+  metaChips: string[]
+}
+
+interface ParsedBannerBlock {
+  kind: 'banner'
+  index: number
+  rawLines: string[]
+  lines: string[]
+}
+
+type RenderItem = ParsedEngineLog | ParsedBannerBlock
+
+const AUTO_SCROLL_KEY = 'nekopilot_engine_logs_autoscroll'
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]/g
+const STREAM_PREFIX_RE = /^\[(stdout|stderr|supervisor)\]\s?/i
+const ENGINE_STD_RE =
+  /^(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2})(?:\.\d+)?)\s+\[(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\]\s+([^:\s]+):\s*(.*)$/i
+const TOOL_MSG_RE = /^(ALLOW|DENY|ERROR)\s+([^\s(]+)(?:\s+\(([^)]+)\))?(.*)$/
+const HTTP_MSG_RE = /^(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\s+(\S+)\s*->\s*(\d{3})(?:\s+\(([^)]+)\))?(.*)$/
+
+function readPersistedAutoScroll(): boolean {
+  try {
+    const raw = window.localStorage.getItem(AUTO_SCROLL_KEY)
+    if (raw === '0' || raw === 'false') return false
+    if (raw === '1' || raw === 'true') return true
+  } catch {
+    // ignore storage errors
+  }
+  return true
+}
+
+function stripStreamPrefix(line: string): { stream: string; body: string } {
+  const m = STREAM_PREFIX_RE.exec(line)
+  if (!m) return { stream: '', body: line }
+  return { stream: m[1].toLowerCase(), body: line.slice(m[0].length) }
+}
+
+function isBannerLine(line: string): boolean {
+  const { body } = stripStreamPrefix(line)
+  return /^[╭├╰│]/.test(body)
+}
+
+function shortenLogger(loggerName: string): string {
+  const low = loggerName.toLowerCase()
+  if (low === 'local_pc_mcp.tool') return 'TOOL'
+  if (low === 'local_pc_mcp.http') return 'HTTP'
+  if (low === 'local_pc_mcp.server') return 'SERVER'
+  if (low === 'local_pc_mcp.oauth') return 'OAUTH'
+  if (low === 'local_pc_mcp.gui' || low === 'local_pc_mcp.gui_indicator') return 'GUI'
+  if (low === 'local_pc_mcp.admin') return 'ADMIN'
+  if (low.includes('streamable_http')) return 'MCP'
+  if (low.startsWith('uvicorn')) return 'UVICORN'
+  const parts = loggerName.split('.')
+  const tail = parts[parts.length - 1] || loggerName
+  return tail.length > 10 ? tail.slice(0, 10).toUpperCase() : tail.toUpperCase()
+}
+
+function normalizeLevel(rawLevel: string): { level: LogLevel; text: string } {
+  const up = rawLevel.toUpperCase()
+  if (up === 'ERROR' || up === 'CRITICAL') {
+    return { level: 'err', text: up === 'CRITICAL' ? 'CRT' : 'ERR' }
+  }
+  if (up === 'WARNING' || up === 'WARN') {
+    return { level: 'warn', text: 'WRN' }
+  }
+  if (up === 'DEBUG') {
+    return { level: 'debug', text: 'DBG' }
+  }
+  if (up === 'INFO') {
+    return { level: 'info', text: 'INF' }
+  }
+  return { level: 'raw', text: 'LOG' }
+}
+
+function splitMetaChips(rawMeta?: string): string[] {
+  if (!rawMeta) return []
+  return rawMeta
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => part.replace(/^client=/i, ''))
+}
+
+function parseEngineLogLine(rawLine: string, index: number): ParsedEngineLog {
+  const cleaned = rawLine.replace(ANSI_ESCAPE_RE, '').trimEnd()
+  const { stream, body } = stripStreamPrefix(cleaned)
+  const m = ENGINE_STD_RE.exec(body)
+
+  if (m) {
+    const fullTime = m[1]
+    const timeLabel = m[2]
+    const norm = normalizeLevel(m[3])
+    const loggerFull = m[4].trim()
+    const loggerShort = shortenLogger(loggerFull)
+    const msg = m[5].trim()
+
+    let level = norm.level
+    let levelText = norm.text
+    let toolDecision: 'ALLOW' | 'DENY' | 'ERROR' | undefined
+    let toolName: string | undefined
+    let httpMethod: string | undefined
+    let httpPath: string | undefined
+    let httpStatus: number | undefined
+    let metaChips: string[] = []
+    let displayMessage = msg
+
+    const tm = TOOL_MSG_RE.exec(msg)
+    if (tm && loggerShort === 'TOOL') {
+      toolDecision = tm[1] as 'ALLOW' | 'DENY' | 'ERROR'
+      toolName = tm[2]
+      metaChips = splitMetaChips(tm[3])
+      displayMessage = (tm[4] || '').trim()
+      if (toolDecision === 'DENY' && level === 'info') {
+        level = 'warn'
+        levelText = 'WRN'
+      } else if (toolDecision === 'ERROR' && level === 'info') {
+        level = 'err'
+        levelText = 'ERR'
+      }
+    } else {
+      const hm = HTTP_MSG_RE.exec(msg)
+      if (hm && loggerShort === 'HTTP') {
+        httpMethod = hm[1]
+        httpPath = hm[2]
+        httpStatus = Number(hm[3])
+        metaChips = splitMetaChips(hm[4])
+        displayMessage = (hm[5] || '').trim()
+        if (httpStatus >= 500 && level === 'info') {
+          level = 'err'
+          levelText = 'ERR'
+        } else if (httpStatus >= 400 && level === 'info') {
+          level = 'warn'
+          levelText = 'WRN'
+        }
+      } else if (
+        level === 'info' &&
+        (msg.toLowerCase().includes('session manager started') ||
+          msg.toLowerCase().includes('starting nekopilot data plane'))
+      ) {
+        level = 'ok'
+        levelText = 'OK'
+      }
+    }
+
+    return {
+      kind: 'entry',
+      index,
+      raw: cleaned,
+      stream,
+      timeLabel,
+      fullTime,
+      level,
+      levelText,
+      loggerFull,
+      loggerShort,
+      message: displayMessage,
+      toolDecision,
+      toolName,
+      httpMethod,
+      httpPath,
+      httpStatus,
+      metaChips,
+    }
+  }
+
+  // Fallback for non-standard lines (tracebacks, supervisor notices, raw stderr)
+  const upper = body.toUpperCase()
+  let level: LogLevel = 'raw'
+  let levelText = stream === 'stderr' ? 'ERR' : 'LOG'
   if (
     upper.includes('[ERROR]') ||
     upper.includes('[CRITICAL]') ||
     upper.includes('TRACEBACK (MOST RECENT CALL LAST)') ||
-    /\b(ERROR|CRITICAL):/.test(upper)
+    /\b(ERROR|CRITICAL|EXCEPTION):/.test(upper)
   ) {
-    return 'error'
+    level = 'err'
+    levelText = 'ERR'
+  } else if (
+    upper.includes('[WARNING]') ||
+    upper.includes('[WARN]') ||
+    /\bWARNING:/.test(upper)
+  ) {
+    level = 'warn'
+    levelText = 'WRN'
+  } else if (upper.includes('[INFO]')) {
+    level = 'info'
+    levelText = 'INF'
+  } else if (stream === 'stderr') {
+    level = 'err'
+    levelText = 'ERR'
   }
-  if (upper.includes('[WARNING]') || upper.includes('[WARN]') || /\bWARNING:/.test(upper)) {
-    return 'warn'
+
+  return {
+    kind: 'entry',
+    index,
+    raw: cleaned,
+    stream,
+    timeLabel: '',
+    fullTime: '',
+    level,
+    levelText,
+    loggerFull: stream ? `[${stream}]` : '',
+    loggerShort: stream === 'supervisor' ? 'SUPV' : '',
+    message: body,
+    metaChips: [],
   }
-  if (upper.includes('[INFO]')) {
-    return 'info'
+}
+
+function levelBadgeStyle(level: LogLevel): { bg: string; color: string; border: string } {
+  switch (level) {
+    case 'err':
+      return {
+        bg: 'var(--bad-soft)',
+        color: 'var(--bad)',
+        border: '1px solid rgba(220, 53, 69, 0.28)',
+      }
+    case 'warn':
+      return {
+        bg: 'var(--warn-soft)',
+        color: 'var(--warn)',
+        border: '1px solid rgba(217, 119, 6, 0.3)',
+      }
+    case 'ok':
+      return {
+        bg: 'var(--good-soft)',
+        color: 'var(--good)',
+        border: '1px solid rgba(14, 165, 122, 0.28)',
+      }
+    case 'info':
+      return {
+        bg: 'var(--accent-soft)',
+        color: 'var(--accent)',
+        border: '1px solid var(--line)',
+      }
+    default:
+      return {
+        bg: 'var(--surface-soft)',
+        color: 'var(--muted)',
+        border: '1px solid var(--line)',
+      }
   }
-  return 'other'
+}
+
+function rowStyle(level: LogLevel): CSSProperties {
+  if (level === 'err') {
+    return { background: 'var(--bad-soft)' }
+  }
+  if (level === 'warn') {
+    return { background: 'var(--warn-soft)' }
+  }
+  if (level === 'ok') {
+    return { background: 'var(--good-soft)' }
+  }
+  return {}
+}
+
+function decisionPillStyle(decision: 'ALLOW' | 'DENY' | 'ERROR'): CSSProperties {
+  if (decision === 'ALLOW') {
+    return {
+      background: 'var(--good-soft)',
+      color: 'var(--good)',
+      border: '1px solid rgba(14, 165, 122, 0.26)',
+    }
+  }
+  if (decision === 'DENY') {
+    return {
+      background: 'var(--warn-soft)',
+      color: 'var(--warn)',
+      border: '1px solid rgba(217, 119, 6, 0.3)',
+    }
+  }
+  return {
+    background: 'var(--bad-soft)',
+    color: 'var(--bad)',
+    border: '1px solid rgba(220, 53, 69, 0.28)',
+  }
+}
+
+function httpStatusStyle(status: number): CSSProperties {
+  if (status >= 500) {
+    return {
+      background: 'var(--bad-soft)',
+      color: 'var(--bad)',
+      border: '1px solid rgba(220, 53, 69, 0.28)',
+    }
+  }
+  if (status >= 400) {
+    return {
+      background: 'var(--warn-soft)',
+      color: 'var(--warn)',
+      border: '1px solid rgba(217, 119, 6, 0.3)',
+    }
+  }
+  return {
+    background: 'var(--good-soft)',
+    color: 'var(--good)',
+    border: '1px solid rgba(14, 165, 122, 0.26)',
+  }
 }
 
 export default function EngineLogs({
@@ -37,39 +348,134 @@ export default function EngineLogs({
   onNotify,
 }: Props) {
   const [query, setQuery] = useState('')
-  const [levelFilter, setLevelFilter] = useState<'all' | 'info' | 'warn'>('all')
-  const [autoScroll, setAutoScroll] = useState(true)
+  const [levelFilter, setLevelFilter] = useState<FilterMode>('all')
+  const [autoScroll, setAutoScroll] = useState<boolean>(readPersistedAutoScroll)
+  const [atBottom, setAtBottom] = useState(true)
   const [copied, setCopied] = useState(false)
-  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const [copiedRowIdx, setCopiedRowIdx] = useState<number | null>(null)
+  const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+  const logBoxRef = useRef<HTMLDivElement | null>(null)
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return engineLogs.filter((line) => {
-      const level = classifyLogLine(line)
-      if (levelFilter === 'warn') {
-        if (level !== 'error' && level !== 'warn') {
-          return false
+  const toggleAutoScroll = () => {
+    setAutoScroll((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(AUTO_SCROLL_KEY, next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
+
+  const { items, errCount, warnCount, toolCount } = useMemo(() => {
+    const out: RenderItem[] = []
+    let errs = 0
+    let warns = 0
+    let tools = 0
+    let bannerBuf: { index: number; rawLines: string[]; lines: string[] } | null = null
+
+    const flushBanner = () => {
+      if (bannerBuf) {
+        out.push({ kind: 'banner', ...bannerBuf })
+        bannerBuf = null
+      }
+    }
+
+    engineLogs.forEach((line, idx) => {
+      if (isBannerLine(line)) {
+        const { body } = stripStreamPrefix(line)
+        if (!bannerBuf) {
+          bannerBuf = { index: idx, rawLines: [line], lines: [body] }
+        } else {
+          bannerBuf.rawLines.push(line)
+          bannerBuf.lines.push(body)
         }
+        return
+      }
+      flushBanner()
+      const parsed = parseEngineLogLine(line, idx)
+      if (parsed.level === 'err') errs++
+      if (parsed.level === 'warn') warns++
+      if (parsed.loggerShort === 'TOOL') tools++
+      out.push(parsed)
+    })
+    flushBanner()
+
+    return { items: out, errCount: errs, warnCount: warns, toolCount: tools }
+  }, [engineLogs])
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return items.filter((item) => {
+      if (item.kind === 'banner') {
+        if (levelFilter !== 'all') return false
+        if (!q) return true
+        return item.rawLines.some((l) => l.toLowerCase().includes(q))
+      }
+      if (levelFilter === 'warn') {
+        if (item.level !== 'err' && item.level !== 'warn') return false
       } else if (levelFilter === 'info') {
-        if (level !== 'info') return false
+        if (item.level !== 'info' && item.level !== 'ok') return false
+      } else if (levelFilter === 'tool') {
+        if (item.loggerShort !== 'TOOL') return false
       }
       if (!q) return true
-      return line.toLowerCase().includes(q)
+      return item.raw.toLowerCase().includes(q)
     })
-  }, [engineLogs, query, levelFilter])
+  }, [items, query, levelFilter])
+
+  const filteredRawLines = useMemo(() => {
+    const lines: string[] = []
+    for (const item of filteredItems) {
+      if (item.kind === 'banner') {
+        lines.push(...item.rawLines)
+      } else {
+        lines.push(item.raw)
+      }
+    }
+    return lines
+  }, [filteredItems])
 
   useEffect(() => {
-    if (autoScroll && bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth' })
+    if (autoScroll && logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight
+      setAtBottom(true)
     }
-  }, [filtered.length, autoScroll])
+  }, [filteredItems.length, autoScroll])
+
+  const handleScroll = () => {
+    const el = logBoxRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 32
+    setAtBottom(nearBottom)
+  }
+
+  const scrollToBottom = () => {
+    const el = logBoxRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    setAtBottom(true)
+  }
 
   const copyAll = async () => {
-    await navigator.clipboard.writeText(filtered.join('\n'))
+    if (filteredRawLines.length === 0) return
+    await navigator.clipboard.writeText(filteredRawLines.join('\n'))
     setCopied(true)
-    onNotify('ok', `已复制 ${filtered.length} 行引擎日志`)
+    onNotify('ok', `已复制 ${filteredRawLines.length} 行引擎日志`)
     window.setTimeout(() => setCopied(false), 1800)
   }
+
+  const copySingleLine = async (raw: string, rowIdx: number) => {
+    await navigator.clipboard.writeText(raw)
+    setCopiedRowIdx(rowIdx)
+    onNotify('ok', '已复制该行日志')
+    window.setTimeout(() => {
+      setCopiedRowIdx((cur) => (cur === rowIdx ? null : cur))
+    }, 1400)
+  }
+
+  const issueCount = errCount + warnCount
 
   return (
     <div className="flex h-full flex-col gap-3.5 pb-2">
@@ -78,17 +484,23 @@ export default function EngineLogs({
           <div className="flex items-center gap-2.5">
             <h1 className="m-0 text-[18px] font-extrabold tracking-tight">引擎运行日志</h1>
             <span
-              className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
               style={{
                 background: engineState.running ? 'var(--good-soft)' : 'var(--surface-soft)',
                 color: engineState.running ? 'var(--good)' : 'var(--muted)',
               }}
             >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{
+                  background: engineState.running ? 'var(--good)' : 'var(--muted)',
+                }}
+              />
               {engineState.running ? `PID ${engineState.pid} 运行中` : '已停止'}
             </span>
           </div>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            Python MCP 核心引擎标准输出与错误流实时监控（stdout / stderr）
+            Python MCP 核心引擎实时运行输出、工具调用与请求记录
           </p>
         </div>
 
@@ -98,7 +510,7 @@ export default function EngineLogs({
           </button>
           <button
             onClick={copyAll}
-            disabled={filtered.length === 0}
+            disabled={filteredRawLines.length === 0}
             className="neko-btn neko-btn-soft"
           >
             {copied ? (
@@ -109,7 +521,18 @@ export default function EngineLogs({
             复制日志
           </button>
           <button
-            onClick={onClearLogs}
+            onClick={() =>
+              setConfirmState({
+                title: '确认清空引擎日志控制台？',
+                description: `将清空当前界面中显示的 ${engineLogs.length} 行实时输出（不影响本地 logs/server.log 文件记录）。`,
+                confirmLabel: '确认清屏',
+                tone: 'warn',
+                onConfirm: () => {
+                  onClearLogs()
+                  onNotify('ok', '已清空引擎日志控制台')
+                },
+              })
+            }
             disabled={engineLogs.length === 0}
             className="neko-btn neko-btn-soft"
             style={{ color: 'var(--bad)' }}
@@ -129,7 +552,7 @@ export default function EngineLogs({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="过滤关键词（如 HTTP、Session、OAuth、ERROR）..."
+            placeholder="过滤关键词（如工具名、HTTP、OAuth、ERROR）..."
             className="neko-input neko-input-with-icon w-full"
           />
         </div>
@@ -138,34 +561,88 @@ export default function EngineLogs({
           <button aria-pressed={levelFilter === 'all'} onClick={() => setLevelFilter('all')}>
             全部 ({engineLogs.length})
           </button>
+          <button aria-pressed={levelFilter === 'tool'} onClick={() => setLevelFilter('tool')}>
+            工具{toolCount > 0 ? ` (${toolCount})` : ''}
+          </button>
           <button aria-pressed={levelFilter === 'info'} onClick={() => setLevelFilter('info')}>
             INFO
           </button>
           <button aria-pressed={levelFilter === 'warn'} onClick={() => setLevelFilter('warn')}>
-            警告 / 错误
+            异常{issueCount > 0 ? ` (${issueCount})` : ''}
           </button>
         </div>
 
-        <label className="flex items-center gap-2 text-xs font-medium cursor-pointer" style={{ color: 'var(--muted)' }}>
+        <div
+          className="flex items-center gap-2 text-xs font-medium"
+          style={{ color: 'var(--muted)' }}
+          data-tooltip-title="日志自动滚动"
+          data-tooltip={"开启后有新日志时自动滚至底部。\n注：关闭后会记住当前偏好，切换页面返回也不会重置。"}
+        >
           <button
             type="button"
             role="switch"
+            aria-label="自动滚底"
             aria-checked={autoScroll}
-            onClick={() => setAutoScroll((v) => !v)}
+            onClick={toggleAutoScroll}
             className="neko-switch"
           >
             <span />
           </button>
-          <span>自动滚底</span>
-        </label>
+          <span
+            role="button"
+            tabIndex={-1}
+            onClick={toggleAutoScroll}
+            className="cursor-pointer select-none"
+          >
+            自动滚底
+          </span>
+        </div>
       </div>
 
-      {/* Full-Height Log Console */}
+      {/* Full-Height Structured Log Console */}
       <div className="neko-card flex min-h-0 flex-1 flex-col p-3.5">
-        <div className="mb-2 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2 font-bold">
-            <TerminalIcon className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-            <span>控制台输出</span>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="flex h-6 w-6 items-center justify-center rounded-lg shrink-0"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <TerminalIcon className="h-3.5 w-3.5" />
+            </div>
+            <span className="text-[13px] font-bold">控制台输出</span>
+            <span className="mono text-[11px]" style={{ color: 'var(--muted)' }}>
+              {filteredRawLines.length} 条
+            </span>
+            {errCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setLevelFilter((cur) => (cur === 'warn' ? 'all' : 'warn'))}
+                className="rounded-full px-2 py-0.5 text-[10.5px] font-bold transition hover:opacity-90"
+                style={{
+                  background: 'var(--bad-soft)',
+                  color: 'var(--bad)',
+                  border: '1px solid rgba(220, 53, 69, 0.25)',
+                }}
+                data-tooltip="点击切换仅查看异常日志"
+              >
+                {errCount} 错误
+              </button>
+            )}
+            {warnCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setLevelFilter((cur) => (cur === 'warn' ? 'all' : 'warn'))}
+                className="rounded-full px-2 py-0.5 text-[10.5px] font-bold transition hover:opacity-90"
+                style={{
+                  background: 'var(--warn-soft)',
+                  color: 'var(--warn)',
+                  border: '1px solid rgba(217, 119, 6, 0.25)',
+                }}
+                data-tooltip="点击切换仅查看异常日志"
+              >
+                {warnCount} 警告
+              </button>
+            )}
           </div>
           {engineState.last_error && (
             <span className="font-semibold" style={{ color: 'var(--bad)' }}>
@@ -174,36 +651,279 @@ export default function EngineLogs({
           )}
         </div>
 
-        <div
-          className="neko-subbox mono flex-1 overflow-y-auto p-3.5 text-[11.5px] leading-relaxed select-text space-y-1"
-          style={{ color: 'var(--ink)' }}
-        >
-          {filtered.length === 0 ? (
-            <div style={{ color: 'var(--muted)' }}>暂无匹配的引擎日志...</div>
-          ) : (
-            filtered.map((line, i) => {
-              const level = classifyLogLine(line)
-              return (
-                <div
-                  key={i}
-                  className="break-all"
-                  style={{
-                    color:
-                      level === 'error'
-                        ? 'var(--bad)'
-                        : level === 'warn'
-                          ? 'var(--warn)'
-                          : 'var(--ink)',
-                  }}
-                >
-                  {line}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={logBoxRef}
+            onScroll={handleScroll}
+            className="neko-subbox flex-1 overflow-y-auto px-2 py-2 select-text"
+          >
+            {filteredItems.length === 0 ? (
+              <div
+                className="flex h-full flex-col items-center justify-center gap-2 text-xs"
+                style={{ color: 'var(--muted)' }}
+              >
+                <TerminalIcon className="h-5 w-5 opacity-45" />
+                <div>
+                  {engineLogs.length === 0
+                    ? '暂无引擎运行日志...'
+                    : '当前筛选条件下暂无匹配的引擎日志'}
                 </div>
-              )
-            })
+                {engineLogs.length > 0 && (levelFilter !== 'all' || query.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLevelFilter('all')
+                      setQuery('')
+                    }}
+                    className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+                  >
+                    重置筛选
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {filteredItems.map((item) => {
+                  if (item.kind === 'banner') {
+                    return (
+                      <div
+                        key={`banner-${item.index}`}
+                        className="my-1 overflow-x-auto rounded-xl px-3 py-2.5"
+                        style={{
+                          background: 'var(--surface-strong)',
+                          border: '1px solid var(--line)',
+                        }}
+                      >
+                        <div className="mono text-[11px]">
+                          {item.lines.map((body, bIdx) => {
+                            const isInfoRow = /^│\s+(Mode|Data|Admin|Public|Modules)\s*:/.test(body)
+                            if (isInfoRow && body.startsWith('│') && body.endsWith('│')) {
+                              const inner = body.slice(1, -1)
+                              return (
+                                <div
+                                  key={bIdx}
+                                  className="whitespace-pre leading-[1.22]"
+                                  style={{ color: 'var(--ink)', fontWeight: 500 }}
+                                >
+                                  <span style={{ color: 'var(--accent)', fontWeight: 700 }}>│</span>
+                                  <span>{inner}</span>
+                                  <span style={{ color: 'var(--accent)', fontWeight: 700 }}>│</span>
+                                </div>
+                              )
+                            }
+                            return (
+                              <div
+                                key={bIdx}
+                                className="whitespace-pre leading-[1.22]"
+                                style={{ color: 'var(--accent)', fontWeight: 700 }}
+                              >
+                                {body}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                  }
+
+                  const badge = levelBadgeStyle(item.level)
+                  const timeTooltip = item.fullTime
+                    ? `${item.fullTime}${item.stream ? ` · ${item.stream}` : ''}`
+                    : undefined
+
+                  return (
+                    <div
+                      key={item.index}
+                      className="group relative flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[1.55] transition-colors hover:bg-[var(--surface-soft)]"
+                      style={rowStyle(item.level)}
+                    >
+                      {/* Time column */}
+                      {item.timeLabel && (
+                        <span
+                          className="mono shrink-0 pt-[1px] text-[10.5px] tabular-nums"
+                          style={{ color: 'var(--muted)', minWidth: '54px' }}
+                          data-tooltip={timeTooltip}
+                        >
+                          {item.timeLabel}
+                        </span>
+                      )}
+
+                      {/* Level badge */}
+                      <span
+                        className="mono shrink-0 mt-[1px] inline-flex items-center justify-center rounded px-1.5 py-[1px] text-[9.5px] font-bold tracking-wider"
+                        style={{
+                          background: badge.bg,
+                          color: badge.color,
+                          border: badge.border,
+                          minWidth: '34px',
+                        }}
+                      >
+                        {item.levelText}
+                      </span>
+
+                      {/* Logger source chip */}
+                      {item.loggerShort && (
+                        <span
+                          className="mono shrink-0 mt-[1px] inline-flex items-center justify-center rounded px-1.5 py-[1px] text-[9.5px] font-semibold"
+                          style={{
+                            background: 'var(--surface-strong)',
+                            color: 'var(--muted)',
+                            border: '1px solid var(--line)',
+                            minWidth: '46px',
+                          }}
+                          data-tooltip={item.loggerFull || undefined}
+                        >
+                          {item.loggerShort}
+                        </span>
+                      )}
+
+                      {/* Structured message body */}
+                      <div className="min-w-0 flex-1 pr-6">
+                        {item.toolDecision && item.toolName ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="mono inline-flex items-center rounded px-1.5 py-[1px] text-[9.5px] font-bold"
+                              style={decisionPillStyle(item.toolDecision)}
+                            >
+                              {item.toolDecision}
+                            </span>
+                            <span
+                              className="mono font-semibold break-words"
+                              style={{ color: 'var(--ink)' }}
+                            >
+                              {item.toolName}
+                            </span>
+                            {item.metaChips.map((chip, cIdx) => (
+                              <span
+                                key={cIdx}
+                                className="mono inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-[1px] text-[10px]"
+                                style={{
+                                  background: 'var(--surface-strong)',
+                                  border: '1px solid var(--line)',
+                                  color: 'var(--muted)',
+                                }}
+                              >
+                                {chip}
+                              </span>
+                            ))}
+                            {item.message && (
+                              <span
+                                className="mono break-words text-[11px]"
+                                style={{
+                                  color:
+                                    item.level === 'err'
+                                      ? 'var(--bad)'
+                                      : item.level === 'warn'
+                                        ? 'var(--warn)'
+                                        : 'var(--muted)',
+                                }}
+                              >
+                                {item.message}
+                              </span>
+                            )}
+                          </div>
+                        ) : item.httpMethod && item.httpPath && item.httpStatus !== undefined ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="mono font-bold"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              {item.httpMethod}
+                            </span>
+                            <span className="mono break-words" style={{ color: 'var(--ink)' }}>
+                              {item.httpPath}
+                            </span>
+                            <span
+                              className="mono inline-flex items-center rounded px-1.5 py-[1px] text-[10px] font-bold tabular-nums"
+                              style={httpStatusStyle(item.httpStatus)}
+                            >
+                              {item.httpStatus}
+                            </span>
+                            {item.metaChips.map((chip, cIdx) => (
+                              <span
+                                key={cIdx}
+                                className="mono inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-[1px] text-[10px]"
+                                style={{
+                                  background: 'var(--surface-strong)',
+                                  border: '1px solid var(--line)',
+                                  color: 'var(--muted)',
+                                }}
+                              >
+                                {chip}
+                              </span>
+                            ))}
+                            {item.message && (
+                              <span
+                                className="mono break-words text-[11px]"
+                                style={{ color: 'var(--muted)' }}
+                              >
+                                {item.message}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div
+                            className="mono break-words"
+                            style={{
+                              color:
+                                item.level === 'err'
+                                  ? 'var(--bad)'
+                                  : item.level === 'warn'
+                                    ? 'var(--warn)'
+                                    : item.level === 'ok'
+                                      ? 'var(--good)'
+                                      : 'var(--ink)',
+                              fontWeight: item.level === 'err' || item.level === 'ok' ? 600 : 400,
+                            }}
+                          >
+                            {item.message}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Hover single-line copy button */}
+                      <button
+                        type="button"
+                        onClick={() => copySingleLine(item.raw, item.index)}
+                        className="absolute right-1.5 top-1.5 rounded-md p-1 opacity-0 transition group-hover:opacity-100 hover:bg-[var(--surface-strong)]"
+                        style={{
+                          color: copiedRowIdx === item.index ? 'var(--good)' : 'var(--muted)',
+                        }}
+                        data-tooltip="复制此行原始日志"
+                      >
+                        {copiedRowIdx === item.index ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {!atBottom && filteredItems.length > 0 && (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="neko-btn neko-btn-primary absolute bottom-3 right-3 py-1 px-2.5 text-[11px] shadow-md"
+            >
+              <ArrowDown className="h-3 w-3" /> 最新日志
+            </button>
           )}
-          <div ref={bottomRef} />
         </div>
       </div>
+
+      <ConfirmModal
+        state={confirmState}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          confirmState?.onConfirm()
+          setConfirmState(null)
+        }}
+      />
     </div>
   )
 }

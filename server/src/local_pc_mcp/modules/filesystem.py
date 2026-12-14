@@ -11,12 +11,19 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.server.mcpserver import Image
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from local_pc_mcp.modules.base import guarded_tool
+from local_pc_mcp.modules.image_utils import (
+    SUPPORTED_IMAGE_EXTS,
+    copy_pil_image_to_clipboard,
+    encode_pil_image,
+    run_winrt_ocr,
+)
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.auth import get_current_principal
 from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
@@ -166,6 +173,90 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "end_line": e,
                 "content": "\n".join(sliced),
             }
+
+    if _enabled("fs_read_image"):
+
+        @mcp.tool(
+            name="fs_read_image",
+            description=(
+                "Read a local image file (.png/.jpg/.jpeg/.webp/.bmp/.gif/.tif/.tiff) inside the sandbox workspace "
+                "(or anywhere in Turbo Mode) and return standard MCP ImageContent plus JSON metadata. "
+                "Set include_ocr=true to attach local Windows OCR text with pixel coordinates, or "
+                "copy_to_clipboard=true to copy the image bitmap to the Windows clipboard for direct Ctrl+V paste "
+                "into Web AI chat hosts that strip binary ImageContent blocks."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "filesystem", "fs_read_image")
+        def fs_read_image(
+            path: str,
+            format: Literal["jpeg", "png"] = "jpeg",
+            quality: int = 75,
+            max_width: int = 1280,
+            include_ocr: bool = False,
+            ocr_language: str = "",
+            copy_to_clipboard: bool = False,
+        ) -> list[ImageContent | TextContent]:
+            alias, target = guard.resolve_and_validate(path, allow_root=False)
+            if not target.exists() or not target.is_file():
+                raise FileNotFoundError(f"Image file not found: {path}")
+
+            ext = target.suffix.lower()
+            if ext not in SUPPORTED_IMAGE_EXTS:
+                raise SandboxViolationError(
+                    "UNSUPPORTED_IMAGE_FORMAT",
+                    f"Unsupported image extension '{ext or '(none)'}'.",
+                )
+
+            max_image_bytes = max(max_file_bytes, 30_000_000)
+            size = target.stat().st_size
+            if size > max_image_bytes:
+                raise SandboxViolationError(
+                    "FILE_TOO_LARGE",
+                    f"Image file size ({size} bytes) exceeds limit ({max_image_bytes} bytes).",
+                )
+
+            if copy_to_clipboard and not (runtime.config.modules.gui.allow_clipboard or turbo):
+                raise SandboxViolationError(
+                    "CLIPBOARD_DISABLED",
+                    "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to copy images.",
+                )
+
+            from PIL import Image as PILImage  # type: ignore
+
+            with PILImage.open(target) as opened:
+                opened.load()
+                pil_img = opened.copy()
+
+            orig_w, orig_h = pil_img.width, pil_img.height
+            raw, actual_fmt, out_w, out_h = encode_pil_image(pil_img, format, quality, max_width)
+            img_content = Image(data=raw, format=actual_fmt).to_image_content()
+
+            copied = False
+            if copy_to_clipboard:
+                copied = copy_pil_image_to_clipboard(pil_img)
+
+            meta: dict[str, Any] = {
+                "path": guard.format_sandbox_path(alias, target),
+                "source_format": ext.lstrip("."),
+                "source_bytes": size,
+                "original_size": {"width": orig_w, "height": orig_h},
+                "image_size": {"width": out_w, "height": out_h},
+                "coord_scale": {
+                    "x": round(orig_w / float(max(1, out_w)), 4),
+                    "y": round(orig_h / float(max(1, out_h)), 4),
+                },
+                "format": actual_fmt,
+                "bytes": len(raw),
+            }
+            if copy_to_clipboard:
+                meta["copied_to_clipboard"] = copied
+            if include_ocr:
+                meta["ocr"] = run_winrt_ocr(str(target), scale_x=1.0, scale_y=1.0, language=ocr_language)
+
+            return [img_content, TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
 
     if _enabled("fs_search_files"):
 

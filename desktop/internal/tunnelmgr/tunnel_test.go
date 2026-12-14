@@ -80,3 +80,16 @@ func TestStopWhenNotRunningIsNoOp(t *testing.T) {
 		t.Fatalf("expected nil error on Stop when not running, got: %v", err)
 	}
 }
+
+func TestClearLogsEmptiesBufferAndNotifies(t *testing.T) {
+	var notified TunnelStatus
+	mgr := New(nil, func(st TunnelStatus) { notified = st })
+	mgr.scanPipe(strings.NewReader("2026-12-14T06:37:41Z INF line 1\n2026-12-14T06:37:42Z ERR line 2\n"))
+	if len(mgr.Status().Logs) != 2 {
+		t.Fatalf("expected 2 logs before clear, got %d", len(mgr.Status().Logs))
+	}
+	st := mgr.ClearLogs()
+	if len(st.Logs) != 0 || len(notified.Logs) != 0 || len(mgr.Status().Logs) != 0 {
+		t.Fatalf("expected empty logs after ClearLogs, got st=%d notified=%d", len(st.Logs), len(notified.Logs))
+	}
+}

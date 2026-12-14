@@ -334,6 +334,21 @@ export interface DiffLine {
   text: string
 }
 
+export interface ImageDiffItem {
+  path: string
+  status: 'M' | 'A' | 'D' | string
+  mime: string
+  before_data_url?: string
+  after_data_url?: string
+  before_size: number
+  after_size: number
+  before_width?: number
+  before_height?: number
+  after_width?: number
+  after_height?: number
+  note?: string
+}
+
 export interface FileChangeRecord {
   id: string
   timestamp: string
@@ -360,6 +375,7 @@ export interface FileChangeRecord {
 
 export interface FileChangeDiff extends FileChangeRecord {
   lines: DiffLine[]
+  images?: ImageDiffItem[]
   truncated: boolean
   note: string
 }
@@ -420,6 +436,7 @@ export interface GitDiffResult {
   repo_dir: string
   target: string
   lines: DiffLine[]
+  images?: ImageDiffItem[]
   truncated: boolean
   note?: string
 }
@@ -497,4 +514,70 @@ export interface TunnelStatus {
   public_url: string
   last_error: string
   logs: string[]
+}
+
+export interface QuotaWindow {
+  label: string
+  scope?: string
+  used_percent: number
+  resets_at: string
+  reset_in_sec: number
+  available: boolean
+}
+
+export interface ProviderQuota {
+  provider: 'claude' | 'chatgpt' | 'gemini' | string
+  name: string
+  status: 'ok' | 'unconfigured' | 'error' | 'stale' | string
+  source: string
+  source_label: string
+  plan: string
+  scope_label?: string
+  windows?: QuotaWindow[]
+  five_hour?: QuotaWindow
+  weekly?: QuotaWindow
+  extra_label?: string
+  updated_at: string
+  error?: string
+  hint?: string
+  manual_set: boolean
+  auto_detected: boolean
+  auto_detect_note?: string
+  web_url: string
+}
+
+export interface QuotaSnapshot {
+  providers: ProviderQuota[]
+  fetched_at: string
+  cached: boolean
+}
+
+export interface WebQuotaCredentialStatus {
+  claude_session_key_set: boolean
+  claude_session_hint: string
+  claude_org_id: string
+  chatgpt_token_set: boolean
+  chatgpt_token_hint: string
+  chatgpt_account_id: string
+  gemini_cookie_set: boolean
+  gemini_cookie_hint: string
+  claude_auto_detected: boolean
+  chatgpt_auto_detected: boolean
+  gemini_auto_detected: boolean
+}
+
+export interface WebQuotaCredentialsUpdate {
+  claude_session_key?: string
+  claude_org_id?: string
+  chatgpt_token?: string
+  chatgpt_account_id?: string
+  gemini_cookie?: string
+}
+
+export interface WebQuotaBrowserAuthResult {
+  ok: boolean
+  provider: string
+  browser: string
+  message: string
+  credential_status: WebQuotaCredentialStatus
 }

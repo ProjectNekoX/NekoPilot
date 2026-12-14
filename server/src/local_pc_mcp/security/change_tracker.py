@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import difflib
 import json
 import os
 import shutil
+import struct
 import tempfile
 import threading
 import uuid
@@ -14,9 +16,118 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_SNAPSHOT_BYTES = 512 * 1024  # 512 KB per snapshot file
+MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024  # 2 MB per snapshot file
+MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024  # 8 MB per image side
 MAX_HISTORY_RECORDS = 200
-MAX_DIFF_LINES = 1200
+MAX_DIFF_LINES = 20000
+
+_IMAGE_MIME_BY_EXT: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
+def _image_mime_for_path(path_str: str) -> tuple[str, str]:
+    ext = Path(path_str).suffix.lower()
+    return ext, _IMAGE_MIME_BY_EXT.get(ext, "")
+
+
+def _detect_image_dimensions(ext: str, data: bytes) -> tuple[int, int]:
+    if not data:
+        return 0, 0
+    try:
+        if ext == ".png" and len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", data[16:24])
+            return int(w), int(h)
+        if ext == ".gif" and len(data) >= 10 and data[:6] in (b"GIF87a", b"GIF89a"):
+            w, h = struct.unpack("<HH", data[6:10])
+            return int(w), int(h)
+        if ext == ".bmp" and len(data) >= 26 and data[:2] == b"BM":
+            w, h = struct.unpack("<ii", data[18:26])
+            return abs(int(w)), abs(int(h))
+        if ext == ".ico" and len(data) >= 22 and data[:4] == b"\x00\x00\x01\x00":
+            count = struct.unpack("<H", data[4:6])[0]
+            max_w, max_h = 0, 0
+            for i in range(count):
+                off = 6 + i * 16
+                if off + 16 > len(data):
+                    break
+                w = data[off] or 256
+                h = data[off + 1] or 256
+                if w * h > max_w * max_h:
+                    max_w, max_h = w, h
+            return max_w, max_h
+        if ext == ".webp" and len(data) >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8X":
+                w = 1 + (data[24] | (data[25] << 8) | (data[26] << 16))
+                h = 1 + (data[27] | (data[28] << 8) | (data[29] << 16))
+                return w, h
+            if chunk == b"VP8L" and data[20] == 0x2F:
+                bits = struct.unpack("<I", data[21:25])[0]
+                return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+            if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+                w, h = struct.unpack("<HH", data[26:30])
+                return w & 0x3FFF, h & 0x3FFF
+        if ext in (".jpg", ".jpeg"):
+            try:
+                from PIL import Image  # type: ignore
+                import io
+
+                with Image.open(io.BytesIO(data)) as im:
+                    return int(im.width), int(im.height)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return 0, 0
+
+
+def _build_image_diff_item(
+    path_str: str,
+    action: str,
+    before_bytes: bytes | None,
+    after_bytes: bytes | None,
+) -> dict[str, Any]:
+    ext, mime = _image_mime_for_path(path_str)
+    status = "M"
+    if action == "create" or (not before_bytes and after_bytes):
+        status = "A"
+    elif action == "delete" or (before_bytes and not after_bytes):
+        status = "D"
+    item: dict[str, Any] = {
+        "path": path_str,
+        "status": status,
+        "mime": mime,
+        "before_size": len(before_bytes) if before_bytes else 0,
+        "after_size": len(after_bytes) if after_bytes else 0,
+    }
+    if before_bytes:
+        bw, bh = _detect_image_dimensions(ext, before_bytes)
+        if bw > 0 and bh > 0:
+            item["before_width"] = bw
+            item["before_height"] = bh
+        if len(before_bytes) <= MAX_IMAGE_PREVIEW_BYTES:
+            item["before_data_url"] = f"data:{mime};base64,{base64.b64encode(before_bytes).decode('ascii')}"
+        else:
+            item["note"] = "修改前图片体积超过 8 MB，跳过预览"
+    if after_bytes:
+        aw, ah = _detect_image_dimensions(ext, after_bytes)
+        if aw > 0 and ah > 0:
+            item["after_width"] = aw
+            item["after_height"] = ah
+        if len(after_bytes) <= MAX_IMAGE_PREVIEW_BYTES:
+            item["after_data_url"] = f"data:{mime};base64,{base64.b64encode(after_bytes).decode('ascii')}"
+        elif not item.get("note"):
+            item["note"] = "修改后图片体积超过 8 MB，跳过预览"
+    return item
 
 
 def _now_iso() -> str:
@@ -449,10 +560,31 @@ class ChangeTracker:
                 return None
 
             meta = rec.to_public_dict()
+            ext, img_mime = _image_mime_for_path(rec.path)
+            images: list[dict[str, Any]] = []
+            if img_mime and rec.action != "move":
+                before_bytes: bytes | None = None
+                after_bytes: bytes | None = None
+                if rec.before_snapshot:
+                    bp = self._dir / rec.before_snapshot
+                    if bp.is_file():
+                        before_bytes = bp.read_bytes()
+                if rec.after_snapshot:
+                    ap = self._dir / rec.after_snapshot
+                    if ap.is_file():
+                        after_bytes = ap.read_bytes()
+                elif rec.action in ("create", "modify") and not rec.rolled_back:
+                    disk_p = Path(rec.abs_path)
+                    if disk_p.is_file() and disk_p.stat().st_size <= MAX_IMAGE_PREVIEW_BYTES:
+                        after_bytes = disk_p.read_bytes()
+                if before_bytes or after_bytes:
+                    images.append(_build_image_diff_item(rec.path, rec.action, before_bytes, after_bytes))
+
             if rec.action == "move":
                 return {
                     **meta,
                     "lines": [],
+                    "images": images,
                     "truncated": False,
                     "note": f"路径从 {rec.path} 移动至 {rec.dst_path}",
                 }
@@ -460,15 +592,19 @@ class ChangeTracker:
                 return {
                     **meta,
                     "lines": [],
+                    "images": images,
                     "truncated": False,
-                    "note": "二进制文件暂不支持文本行级 Diff 预览",
+                    "note": "" if images else "二进制文件暂不支持文本行级 Diff 预览",
                 }
             if rec.snapshot_truncated:
                 return {
                     **meta,
                     "lines": [],
+                    "images": images,
                     "truncated": True,
-                    "note": f"文件体积超过快照上限 ({MAX_SNAPSHOT_BYTES // 1024} KB)，未保存完整文本快照",
+                    "note": ""
+                    if images
+                    else f"文件体积超过快照上限 ({MAX_SNAPSHOT_BYTES // 1024} KB)，未保存完整文本快照",
                 }
 
             before_text = ""
@@ -491,8 +627,9 @@ class ChangeTracker:
             return {
                 **meta,
                 "lines": lines,
+                "images": images,
                 "truncated": truncated,
-                "note": "" if lines else "文件内容无行级差异",
+                "note": "" if (lines or images) else "文件内容无行级差异",
             }
 
     def review_change(self, change_id: str, *, reviewed: bool = True) -> dict[str, Any]:
