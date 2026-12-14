@@ -1019,3 +1019,114 @@ def test_gui_indicator_win32_apis_use_64bit_safe_handles() -> None:
     assert gdi32.CreateCompatibleDC.restype is wintypes.HDC
     assert gdi32.CreateDIBSection.restype is wintypes.HBITMAP
     assert gdi32.SelectObject.restype is wintypes.HGDIOBJ
+
+
+@pytest.mark.asyncio
+async def test_turbo_gui_global_desktop_drag_modifiers_and_window_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from local_pc_mcp.security import gui_guard as gg_mod
+
+    _, mcp = _make_gui_server(tmp_path, turbo=True, allow_clipboard=True)
+    mock_win = WindowInfo(
+        hwnd=222333,
+        title="Target App",
+        process_name="demo.exe",
+        pid=54321,
+        left=100,
+        top=100,
+        width=800,
+        height=600,
+        is_minimized=False,
+        is_foreground=True,
+        is_elevated=False,
+    )
+    monkeypatch.setattr(gg_mod, "get_virtual_screen_bounds", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(GuiGuard, "verify_window_allowed", lambda self, wid, include_untitled=False: mock_win)
+    monkeypatch.setattr(GuiGuard, "list_allowed_windows", lambda self, include_untitled=False: [mock_win])
+    monkeypatch.setattr(gui_mod, "_focus_hwnd", lambda hwnd: None)
+    monkeypatch.setattr(gui_mod, "ensure_dpi_aware", lambda: None)
+
+    events: list[tuple] = []
+    fake_pyautogui = SimpleNamespace(
+        FAILSAFE=True,
+        click=lambda x, y: events.append(("click", x, y)),
+        doubleClick=lambda x, y: events.append(("double_click", x, y)),
+        rightClick=lambda x, y: events.append(("right_click", x, y)),
+        middleClick=lambda x, y: events.append(("middle_click", x, y)),
+        moveTo=lambda x, y, duration=0: events.append(("move", x, y)),
+        dragTo=lambda x, y, duration=0, button="left": events.append(("drag", x, y, button)),
+        scroll=lambda d: events.append(("scroll", d)),
+        hscroll=lambda d: events.append(("hscroll", d)),
+        mouseDown=lambda x, y, button="left": events.append(("mouse_down", x, y)),
+        mouseUp=lambda x, y, button="left": events.append(("mouse_up", x, y)),
+        keyDown=lambda k: events.append(("key_down", k)),
+        keyUp=lambda k: events.append(("key_up", k)),
+        press=lambda k: events.append(("press", k)),
+        hotkey=lambda *ks: events.append(("hotkey", ks)),
+        write=lambda txt, interval=0: events.append(("write", txt)),
+    )
+    monkeypatch.setitem(sys.modules, "pyautogui", fake_pyautogui)
+
+    clip_state = {"val": "original_clip"}
+    fake_pyperclip = SimpleNamespace(
+        paste=lambda: clip_state["val"],
+        copy=lambda v: clip_state.__setitem__("val", v),
+    )
+    monkeypatch.setitem(sys.modules, "pyperclip", fake_pyperclip)
+
+    # 1. Global virtual screen drag with modifier in Turbo mode (window_id=0)
+    res_drag = await mcp.call_tool(
+        "gui_mouse_action",
+        {
+            "window_id": 0,
+            "action": "drag",
+            "rel_x": 50,
+            "rel_y": 60,
+            "end_rel_x": 300,
+            "end_rel_y": 400,
+            "modifiers": ["ctrl"],
+        },
+    )
+    drag_data = json.loads(res_drag.content[0].text)
+    assert drag_data["scope"] == "virtual_screen"
+    assert drag_data["end_abs_x"] == 300 and drag_data["end_abs_y"] == 400
+    assert fake_pyautogui.FAILSAFE is False
+    assert ("key_down", "ctrl") in events
+    assert ("drag", 300, 400, "left") in events
+    assert ("key_up", "ctrl") in events
+
+    # 2. Global keyboard hotkey (window_id=0) & bulk paste with clipboard restoration
+    res_hk = await mcp.call_tool("gui_keyboard_input", {"window_id": 0, "keys": ["win", "s"]})
+    assert json.loads(res_hk.content[0].text)["keys_sent"] == ["win", "s"]
+    assert ("hotkey", ("win", "s")) in events
+
+    long_text = "A" * 3500  # > 2000 strict cap, allowed up to 20000 in Turbo
+    res_paste = await mcp.call_tool(
+        "gui_keyboard_input",
+        {"window_id": 0, "text": long_text, "paste_via_clipboard": True},
+    )
+    assert json.loads(res_paste.content[0].text)["method"] == "clipboard_paste"
+    assert clip_state["val"] == "original_clip"
+
+    # 3. gui_manage_window delegates cleanly and protects system/NekoPilot windows
+    managed_calls: list[tuple] = []
+    monkeypatch.setattr(
+        gui_mod,
+        "_manage_hwnd",
+        lambda win, action, **kw: managed_calls.append((win.hwnd, action, kw))
+        or {"window_id": win.hwnd, "action": action, "ok": True},
+    )
+    res_mgr = await mcp.call_tool(
+        "gui_manage_window", {"window_id": 222333, "action": "resize", "width": 1000, "height": 700}
+    )
+    assert json.loads(res_mgr.content[0].text)["ok"] is True
+    assert managed_calls[0][1] == "resize"
+
+    # 4. gui_wait_for finds matching window immediately
+    res_wait = await mcp.call_tool(
+        "gui_wait_for", {"target_type": "window", "query": "Target App", "timeout_sec": 1.0}
+    )
+    wait_data = json.loads(res_wait.content[0].text)
+    assert wait_data["found"] is True
+    assert wait_data["window"]["window_id"] == 222333

@@ -72,6 +72,56 @@ _HARD_BLOCKED_HOTKEYS = {
 }
 
 
+def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
+    """Return Windows virtual desktop bounds (left, top, width, height), supporting multi-monitor layouts."""
+    if os.name != "nt":
+        return 0, 0, 1920, 1080
+    ensure_dpi_aware()
+    user32 = ctypes.windll.user32
+    left = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+    top = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+    width = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+    height = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+    if width <= 0 or height <= 0:
+        left, top = 0, 0
+        width = max(1, int(user32.GetSystemMetrics(0)))
+        height = max(1, int(user32.GetSystemMetrics(1)))
+    return left, top, width, height
+
+
+def _is_pid_elevated(pid: int) -> bool | None:
+    """Best-effort check whether a Windows process is running elevated (returns None if inaccessible)."""
+    if os.name != "nt" or pid <= 4:
+        return None
+    kernel32 = ctypes.windll.kernel32
+    advapi32 = ctypes.windll.advapi32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h_proc:
+        return None
+    h_tok = ctypes.c_void_p()
+    try:
+        if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+            return None
+        elev = ctypes.c_uint(0)
+        ret_len = ctypes.c_uint(0)
+        ok = advapi32.GetTokenInformation(
+            h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)
+        )
+        if not ok:
+            return None
+        return bool(elev.value)
+    except Exception:
+        return None
+    finally:
+        if h_tok.value:
+            kernel32.CloseHandle(h_tok)
+        kernel32.CloseHandle(h_proc)
+
+
 @dataclass
 class WindowInfo:
     hwnd: int
@@ -82,9 +132,12 @@ class WindowInfo:
     top: int
     width: int
     height: int
+    is_minimized: bool = False
+    is_foreground: bool = False
+    is_elevated: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "window_id": self.hwnd,
             "title": self.title,
             "process_name": self.process_name,
@@ -93,7 +146,12 @@ class WindowInfo:
             "top": self.top,
             "width": self.width,
             "height": self.height,
+            "is_minimized": self.is_minimized,
+            "is_foreground": self.is_foreground,
         }
+        if self.is_elevated is not None:
+            data["is_elevated"] = self.is_elevated
+        return data
 
 
 def normalize_hotkey(keys: list[str]) -> frozenset[str]:
@@ -169,8 +227,23 @@ class GuiGuard:
             )
         return win.left + rel_x, win.top + rel_y
 
-    def discover_all_windows(self) -> list[WindowInfo]:
-        """Enumerate all visible top-level desktop windows (used by Admin UI discovery)."""
+    def clamp_virtual_screen_coords(self, abs_x: int, abs_y: int) -> tuple[int, int]:
+        if not self._turbo:
+            raise SandboxViolationError(
+                "FULLSCREEN_INPUT_BLOCKED",
+                "Global screen-coordinate input (window_id=0) requires Turbo Mode.",
+            )
+        v_left, v_top, v_w, v_h = get_virtual_screen_bounds()
+        if abs_x < v_left or abs_y < v_top or abs_x >= v_left + v_w or abs_y >= v_top + v_h:
+            raise SandboxViolationError(
+                "COORDS_OUT_OF_SCREEN",
+                f"Screen coords ({abs_x}, {abs_y}) are outside virtual desktop bounds "
+                f"({v_left}, {v_top}, {v_w}x{v_h}).",
+            )
+        return int(abs_x), int(abs_y)
+
+    def discover_all_windows(self, *, include_untitled: bool = False) -> list[WindowInfo]:
+        """Enumerate visible top-level desktop windows (used by Admin UI discovery and gui_list_windows)."""
         if os.name != "nt":
             return []
         ensure_dpi_aware()
@@ -178,13 +251,18 @@ class GuiGuard:
         import win32process  # type: ignore
 
         found: list[WindowInfo] = []
+        try:
+            fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+        except Exception:
+            fg_hwnd = 0
+        elev_cache: dict[int, bool | None] = {}
 
         def _enum_cb(hwnd: int, _extra: Any) -> bool:
             try:
                 if not win32gui.IsWindowVisible(hwnd):
                     return True
                 title = win32gui.GetWindowText(hwnd) or ""
-                if not title.strip():
+                if not include_untitled and not title.strip():
                     return True
                 rect = win32gui.GetWindowRect(hwnd)
                 left, top, right, bottom = rect
@@ -193,20 +271,27 @@ class GuiGuard:
                 if width <= 10 or height <= 10:
                     return True
                 _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                pid_int = int(pid)
                 try:
-                    proc_name = psutil.Process(pid).name()
+                    proc_name = psutil.Process(pid_int).name()
                 except Exception:
                     proc_name = "unknown"
+                if pid_int not in elev_cache:
+                    elev_cache[pid_int] = _is_pid_elevated(pid_int)
+                is_min = bool(win32gui.IsIconic(hwnd))
                 found.append(
                     WindowInfo(
                         hwnd=int(hwnd),
                         title=title,
                         process_name=proc_name,
-                        pid=int(pid),
+                        pid=pid_int,
                         left=int(left),
                         top=int(top),
                         width=int(width),
                         height=int(height),
+                        is_minimized=is_min,
+                        is_foreground=(int(hwnd) == fg_hwnd),
+                        is_elevated=elev_cache[pid_int],
                     )
                 )
             except Exception:
@@ -216,15 +301,17 @@ class GuiGuard:
         win32gui.EnumWindows(_enum_cb, None)
         return found
 
-    def list_allowed_windows(self) -> list[WindowInfo]:
+    def list_allowed_windows(self, *, include_untitled: bool = False) -> list[WindowInfo]:
         return [
             w
-            for w in self.discover_all_windows()
+            for w in self.discover_all_windows(include_untitled=include_untitled)
             if self.matches_window_rule(w.process_name, w.title)
         ]
 
-    def verify_window_allowed(self, window_id: int) -> WindowInfo:
-        for w in self.discover_all_windows():
+    def verify_window_allowed(
+        self, window_id: int, *, include_untitled: bool = False
+    ) -> WindowInfo:
+        for w in self.discover_all_windows(include_untitled=include_untitled):
             if w.hwnd == window_id:
                 if not self.matches_window_rule(w.process_name, w.title):
                     raise SandboxViolationError(
@@ -232,6 +319,10 @@ class GuiGuard:
                         f"Window '{w.process_name}' is not in gui.allowed_windows.",
                     )
                 return w
+        if self._turbo and not include_untitled:
+            for w in self.discover_all_windows(include_untitled=True):
+                if w.hwnd == window_id:
+                    return w
         raise SandboxViolationError(
             "WINDOW_NOT_FOUND",
             f"Visible window with id {window_id} was not found.",

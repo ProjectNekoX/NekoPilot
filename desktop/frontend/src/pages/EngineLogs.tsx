@@ -92,6 +92,7 @@ function shortenLogger(loggerName: string): string {
   if (low === 'local_pc_mcp.server') return 'SERVER'
   if (low === 'local_pc_mcp.oauth') return 'OAUTH'
   if (low === 'local_pc_mcp.gui' || low === 'local_pc_mcp.gui_indicator') return 'GUI'
+  if (low === 'local_pc_mcp.browser') return 'BROWSER'
   if (low === 'local_pc_mcp.admin') return 'ADMIN'
   if (low.includes('streamable_http')) return 'MCP'
   if (low.startsWith('uvicorn')) return 'UVICORN'

@@ -43,9 +43,11 @@ _SANDBOX_HINTS: dict[str, str] = {
     "WINDOW_NOT_ALLOWED": "Call gui_list_windows to get a visible allowlisted window_id.",
     "WINDOW_NOT_FOUND": "Call gui_list_windows to refresh currently available windows.",
     "FULLSCREEN_CAPTURE_BLOCKED": "Pass an allowlisted window_id from gui_list_windows, or enable allow_fullscreen_capture.",
+    "FULLSCREEN_INPUT_BLOCKED": "Pass a specific allowlisted window_id, or enable Turbo Mode for global desktop input (window_id=0).",
+    "COORDS_OUT_OF_SCREEN": "Use virtual desktop coordinates within screen bounds returned by gui_screenshot(window_id=0).",
     "GUI_BG_POST_FAILED": "Target window may be elevated (UIPI) or ignore background messages; run NekoPilot as Admin or retry with background=false.",
     "HOTKEY_BLOCKED": "This system hotkey is blocked by GUI safety rules.",
-    "TEXT_TOO_LONG": "Split text input into chunks of at most 2000 characters.",
+    "TEXT_TOO_LONG": "Split text input into smaller chunks or use paste_via_clipboard=true in Turbo Mode.",
     "CLIPBOARD_LIMIT_EXCEEDED": "Shorten clipboard text or increase modules.gui.max_clipboard_chars.",
     "APP_NOT_ALLOWED": "Call sys_get_capabilities or read resource 'sandbox://capabilities' to inspect configured system.allowed_apps.",
     "APP_ARGS_FORBIDDEN": "Arguments are disabled for this app alias in Sandbox Config.",
@@ -53,6 +55,11 @@ _SANDBOX_HINTS: dict[str, str] = {
     "RESTART_NOT_ALLOWED": "Enable modules.system.allow_engine_restart in Sandbox Config.",
     "SYSTEM_PROCESS_PROTECTED": "System processes and NekoPilot's own process tree cannot be closed.",
     "PROCESS_NOT_OWNED_OR_ALLOWED": "Only processes launched by NekoPilot or allowlisted apps can be closed.",
+    "BROWSER_URL_BLOCKED": "Target URL/protocol or domain is blocked by browser sandbox rules (127.0.0.1:8766 admin plane is always forbidden).",
+    "BROWSER_JS_DISABLED": "Enable modules.browser.allow_eval_js in Sandbox Config (or Turbo Mode) to run JavaScript.",
+    "BROWSER_NOT_FOUND": "Install Microsoft Edge / Google Chrome or set modules.browser.executable_path in Sandbox Config.",
+    "BROWSER_ELEMENT_NOT_FOUND": "Call browser_snapshot to refresh interactive @eN element refs before clicking or typing.",
+    "BROWSER_SESSION_ERROR": "Call browser_tabs(action='list') or check whether the local browser debugging port is reachable.",
 }
 
 

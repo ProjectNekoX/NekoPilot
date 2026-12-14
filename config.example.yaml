@@ -35,6 +35,7 @@ auth:
         - "terminal"
         - "gui"
         - "system"
+        - "browser"
   oauth:
     enabled: true
     allow_dynamic_registration: true
@@ -127,6 +128,19 @@ modules:
         allow_args: false
         allow_elevate: false
         description: "Windows 记事本"
+
+  browser:
+    enabled: false
+    mode: "managed" # managed (独立托管配置目录) | attach (接管已开启远程调试端口的本机浏览器)
+    executable_path: "" # 留空自动探测 Microsoft Edge / Google Chrome / Brave
+    debug_port: 9222
+    headless: false
+    allow_eval_js: false
+    allowed_domains: [] # 严格模式域名白名单，留空允许公网 http/https（永久禁止 127.0.0.1:8766 管理面）
+    denied_domains: [] # 域名黑名单（严格与 Turbo 模式均生效）
+    download_dir: "" # 留空自动隔离至 workspace/YYYY-MM-DD/downloads
+    action_timeout_sec: 20
+    disabled_tools: []
 
 tunnel:
   provider: "none" # none | cloudflare | frp

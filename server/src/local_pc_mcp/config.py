@@ -57,7 +57,7 @@ class TokenEntry(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     token_env: str = ""
     token: str = ""
-    allowed_modules: list[Literal["filesystem", "terminal", "gui", "system"]] = Field(
+    allowed_modules: list[Literal["filesystem", "terminal", "gui", "system", "browser"]] = Field(
         default_factory=lambda: ["filesystem", "system"]
     )
 
@@ -206,11 +206,26 @@ class SystemModuleConfig(BaseModel):
     allowed_apps: dict[str, AppAliasConfig] = Field(default_factory=dict)
 
 
+class BrowserModuleConfig(BaseModel):
+    enabled: bool = False
+    mode: Literal["managed", "attach"] = "managed"
+    executable_path: str = ""
+    debug_port: int = Field(default=9222, ge=1024, le=65535)
+    headless: bool = False
+    allow_eval_js: bool = False
+    allowed_domains: list[str] = Field(default_factory=list)
+    denied_domains: list[str] = Field(default_factory=list)
+    download_dir: str = ""
+    action_timeout_sec: int = Field(default=20, ge=3, le=120)
+    disabled_tools: list[str] = Field(default_factory=list)
+
+
 class ModulesConfig(BaseModel):
     filesystem: FilesystemModuleConfig = Field(default_factory=FilesystemModuleConfig)
     terminal: TerminalModuleConfig = Field(default_factory=TerminalModuleConfig)
     gui: GuiModuleConfig = Field(default_factory=GuiModuleConfig)
     system: SystemModuleConfig = Field(default_factory=SystemModuleConfig)
+    browser: BrowserModuleConfig = Field(default_factory=BrowserModuleConfig)
 
     def enabled_module_names(self) -> list[str]:
         names: list[str] = []
@@ -222,6 +237,8 @@ class ModulesConfig(BaseModel):
             names.append("gui")
         if self.system.enabled:
             names.append("system")
+        if self.browser.enabled:
+            names.append("browser")
         return names
 
 
@@ -393,7 +410,7 @@ def init_workspace_config(
                     id="default-web-agent",
                     token_env="LOCAL_PC_MCP_TOKEN",
                     token="",
-                    allowed_modules=["filesystem", "terminal", "gui", "system"],
+                    allowed_modules=["filesystem", "terminal", "gui", "system", "browser"],
                 )
             ],
             oauth=OAuthConfig(

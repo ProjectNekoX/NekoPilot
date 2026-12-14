@@ -64,3 +64,28 @@ def test_hotkey_blocking() -> None:
     ):
         with pytest.raises(SandboxViolationError):
             guard.validate_hotkey(blocked)
+
+
+def test_virtual_screen_coords_require_turbo_and_validate_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from local_pc_mcp.config import ServerConfig
+    from local_pc_mcp.security import gui_guard as gg_mod
+
+    monkeypatch.setattr(gg_mod, "get_virtual_screen_bounds", lambda: (-1920, 0, 3840, 1080))
+
+    strict_guard = _make_gui_guard()
+    with pytest.raises(SandboxViolationError) as exc:
+        strict_guard.clamp_virtual_screen_coords(100, 100)
+    assert exc.value.code == "FULLSCREEN_INPUT_BLOCKED"
+
+    turbo_cfg = AppConfig(
+        server=ServerConfig(turbo_mode=True),
+        modules=ModulesConfig(gui=GuiModuleConfig(enabled=True)),
+    )
+    turbo_guard = GuiGuard(turbo_cfg)
+    assert turbo_guard.clamp_virtual_screen_coords(-500, 300) == (-500, 300)
+    assert turbo_guard.clamp_virtual_screen_coords(1919, 1079) == (1919, 1079)
+    with pytest.raises(SandboxViolationError) as exc_oob:
+        turbo_guard.clamp_virtual_screen_coords(1920, 100)
+    assert exc_oob.value.code == "COORDS_OUT_OF_SCREEN"

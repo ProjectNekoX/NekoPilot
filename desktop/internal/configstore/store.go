@@ -132,11 +132,26 @@ type SystemModuleConfig struct {
 	AllowedApps          map[string]AppAliasConfig `yaml:"allowed_apps" json:"allowed_apps"`
 }
 
+type BrowserModuleConfig struct {
+	Enabled          bool     `yaml:"enabled" json:"enabled"`
+	Mode             string   `yaml:"mode" json:"mode"`
+	ExecutablePath   string   `yaml:"executable_path" json:"executable_path"`
+	DebugPort        int      `yaml:"debug_port" json:"debug_port"`
+	Headless         bool     `yaml:"headless" json:"headless"`
+	AllowEvalJS      bool     `yaml:"allow_eval_js" json:"allow_eval_js"`
+	AllowedDomains   []string `yaml:"allowed_domains" json:"allowed_domains"`
+	DeniedDomains    []string `yaml:"denied_domains" json:"denied_domains"`
+	DownloadDir      string   `yaml:"download_dir" json:"download_dir"`
+	ActionTimeoutSec int      `yaml:"action_timeout_sec" json:"action_timeout_sec"`
+	DisabledTools    []string `yaml:"disabled_tools" json:"disabled_tools"`
+}
+
 type ModulesConfig struct {
 	Filesystem FilesystemModuleConfig `yaml:"filesystem" json:"filesystem"`
 	Terminal   TerminalModuleConfig   `yaml:"terminal" json:"terminal"`
 	Gui        GuiModuleConfig        `yaml:"gui" json:"gui"`
 	System     SystemModuleConfig     `yaml:"system" json:"system"`
+	Browser    BrowserModuleConfig    `yaml:"browser" json:"browser"`
 }
 
 type CloudflareTunnelConfig struct {
@@ -234,7 +249,7 @@ func DefaultConfig(baseDir string) AppConfig {
 					ID:             "default-web-agent",
 					TokenEnv:       DefaultTokenEnvVar,
 					Token:          token,
-					AllowedModules: []string{"filesystem", "terminal", "gui", "system"},
+					AllowedModules: []string{"filesystem", "terminal", "gui", "system", "browser"},
 				},
 			},
 			OAuth: OAuthConfig{
@@ -307,6 +322,19 @@ func DefaultConfig(baseDir string) AppConfig {
 						Description: "Windows 记事本",
 					},
 				},
+			},
+			Browser: BrowserModuleConfig{
+				Enabled:          false,
+				Mode:             "managed",
+				ExecutablePath:   "",
+				DebugPort:        9222,
+				Headless:         false,
+				AllowEvalJS:      false,
+				AllowedDomains:   []string{},
+				DeniedDomains:    []string{},
+				DownloadDir:      "",
+				ActionTimeoutSec: 20,
+				DisabledTools:    []string{},
 			},
 		},
 		Tunnel: TunnelConfig{
@@ -394,6 +422,56 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	}
 	if cfg.Modules.Terminal.CustomBlockedPatterns == nil {
 		cfg.Modules.Terminal.CustomBlockedPatterns = []string{}
+	}
+	// Backfill Browser module defaults for existing config.yaml created before browser module support
+	if cfg.Modules.Browser.Mode != "managed" && cfg.Modules.Browser.Mode != "attach" {
+		cfg.Modules.Browser.Mode = "managed"
+	}
+	if cfg.Modules.Browser.DebugPort < 1024 || cfg.Modules.Browser.DebugPort > 65535 {
+		cfg.Modules.Browser.DebugPort = 9222
+	}
+	if cfg.Modules.Browser.ActionTimeoutSec < 3 || cfg.Modules.Browser.ActionTimeoutSec > 120 {
+		cfg.Modules.Browser.ActionTimeoutSec = 20
+	}
+	if cfg.Modules.Browser.AllowedDomains == nil {
+		cfg.Modules.Browser.AllowedDomains = []string{}
+	}
+	if cfg.Modules.Browser.DeniedDomains == nil {
+		cfg.Modules.Browser.DeniedDomains = []string{}
+	}
+	if cfg.Modules.Browser.DisabledTools == nil {
+		cfg.Modules.Browser.DisabledTools = []string{}
+	}
+	// Auto-grant "browser" scope to legacy full-access tokens that already hold all 4 original modules
+	for i := range cfg.Auth.Tokens {
+		mods := cfg.Auth.Tokens[i].AllowedModules
+		hasAllLegacy := true
+		for _, reqMod := range []string{"filesystem", "terminal", "gui", "system"} {
+			found := false
+			for _, m := range mods {
+				if m == reqMod {
+					found = true
+					break
+				}
+			}
+			if !found {
+				hasAllLegacy = false
+				break
+			}
+		}
+		if hasAllLegacy {
+			hasBrowser := false
+			for _, m := range mods {
+				if m == "browser" {
+					hasBrowser = true
+					break
+				}
+			}
+			if !hasBrowser {
+				cfg.Auth.Tokens[i].AllowedModules = append(mods, "browser")
+				needsSave = true
+			}
+		}
 	}
 	// Backfill DeviceTrust defaults for existing config.yaml created before Device Trust 2FA
 	if cfg.Auth.DeviceTrust.StorePath == "" && cfg.Auth.DeviceTrust.ApprovalTimeoutSec == 0 {

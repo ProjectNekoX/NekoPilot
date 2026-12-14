@@ -84,6 +84,20 @@ export interface SystemModuleConfig {
   allowed_apps: Record<string, AppAliasConfig>
 }
 
+export interface BrowserModuleConfig {
+  enabled: boolean
+  mode: 'managed' | 'attach' | string
+  executable_path: string
+  debug_port: number
+  headless: boolean
+  allow_eval_js: boolean
+  allowed_domains: string[]
+  denied_domains: string[]
+  download_dir: string
+  action_timeout_sec: number
+  disabled_tools: string[]
+}
+
 export interface TunnelConfig {
   provider: 'none' | 'cloudflare' | 'frp' | string
   cloudflare: {
@@ -205,6 +219,7 @@ export interface AppConfig {
     terminal: TerminalModuleConfig
     gui: GuiModuleConfig
     system: SystemModuleConfig
+    browser?: BrowserModuleConfig
   }
   tunnel: TunnelConfig
 }

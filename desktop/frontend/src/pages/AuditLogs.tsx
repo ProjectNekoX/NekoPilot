@@ -940,6 +940,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 { value: 'filesystem', label: 'filesystem' },
                 { value: 'terminal', label: 'terminal' },
                 { value: 'gui', label: 'gui' },
+                { value: 'browser', label: 'browser' },
                 { value: 'system', label: 'system' },
                 { value: 'security', label: 'security' },
               ]}

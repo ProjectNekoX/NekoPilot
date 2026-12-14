@@ -20,6 +20,7 @@ from starlette.types import ASGIApp
 from local_pc_mcp import __version__
 from local_pc_mcp.admin_api import create_admin_app
 from local_pc_mcp.config import AppConfig
+from local_pc_mcp.modules.browser import register_browser_module
 from local_pc_mcp.modules.filesystem import register_filesystem_module
 from local_pc_mcp.modules.gui import register_gui_module
 from local_pc_mcp.modules.image_utils import resolve_vision_bridge_config
@@ -163,8 +164,19 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
                 )
                 + "gui_ocr_window 或 gui_inspect_ui_tree 获取文字与窗口相对点击坐标 (rel_x, rel_y)。"
                 "执行鼠标/键盘操作时默认优先使用 background=true 后台静默派发（不抢用户鼠标和前台焦点）；"
+                "Turbo 模式下可传 window_id=0 进行全桌面坐标/全局热键操作，亦可使用 gui_manage_window 与 gui_wait_for。"
                 "若目标窗口为管理员提权窗口（Windows UIPI 隔离）或 DirectInput/自绘界面导致后台无响应，"
                 "再开启 NekoPilot 管理员模式或改用 background=false，并在每步操作后重新读取界面确认状态。"
+            ),
+        },
+        {
+            "id": "browser_semantic_automation",
+            "title": "网页任务优先使用 browser 模块的 @eN 语义快照",
+            "rule": (
+                "当 browser 模块已启用时，操控网页请优先使用 browser_navigate + browser_snapshot 获取带 @e1/@e2 编号的"
+                "纯文本交互元素列表，再通过 browser_click / browser_type / browser_select / browser_wait 精确操作，"
+                "避免用像素截屏盲猜坐标；需要查看页面画面时可用 browser_screenshot（支持 full_page 与 analyze_prompt 纯文本回退）。"
+                "注意：浏览器模块永久禁止访问 127.0.0.1:8766 本地管理面。"
             ),
         },
         {
@@ -211,8 +223,9 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
         },
         "gui": {
             "enabled": cfg.modules.gui.enabled,
-            "window_scoped_only": not cfg.modules.gui.allow_fullscreen_capture,
-            "clipboard_enabled": cfg.modules.gui.allow_clipboard,
+            "window_scoped_only": not (turbo or cfg.modules.gui.allow_fullscreen_capture),
+            "global_desktop_input": turbo,
+            "clipboard_enabled": cfg.modules.gui.allow_clipboard or turbo,
             "default_background_mode": cfg.modules.gui.default_background_mode,
             "show_control_indicator": cfg.modules.gui.show_control_indicator,
             "vision_bridge_configured": vision_configured,
@@ -226,6 +239,15 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "allow_elevated_launch": cfg.modules.system.allow_elevated_launch,
             "allow_engine_restart": cfg.modules.system.allow_engine_restart,
             "allowed_app_aliases": list(cfg.modules.system.allowed_apps.keys()),
+        },
+        "browser": {
+            "enabled": cfg.modules.browser.enabled,
+            "mode": cfg.modules.browser.mode,
+            "debug_port": cfg.modules.browser.debug_port,
+            "headless": cfg.modules.browser.headless,
+            "allow_eval_js": cfg.modules.browser.allow_eval_js or turbo,
+            "allowed_domains": list(cfg.modules.browser.allowed_domains),
+            "denied_domains": list(cfg.modules.browser.denied_domains),
         },
         "usage_guidelines": guidelines,
     }
@@ -312,6 +334,7 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     register_terminal_module(mcp, runtime)
     register_gui_module(mcp, runtime)
     register_system_module(mcp, runtime)
+    register_browser_module(mcp, runtime)
 
     return mcp
 

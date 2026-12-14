@@ -6,6 +6,7 @@ import {
   Cpu,
   FolderOpen,
   FolderPlus,
+  Globe,
   Monitor,
   Plus,
   Save,
@@ -16,7 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import type { AppConfig, DiscoveredWindow } from '../types'
+import type { AppConfig, BrowserModuleConfig, DiscoveredWindow } from '../types'
 import { backend } from '../wailsBridge'
 import NekoSelect from '../components/NekoSelect'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
@@ -62,10 +63,83 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
   const [newCmdSubs, setNewCmdSubs] = useState('')
   const [newBlockedPattern, setNewBlockedPattern] = useState('')
   const [newAppAlias, setNewAppAlias] = useState('')
+  const [newAllowedDomain, setNewAllowedDomain] = useState('')
+  const [newDeniedDomain, setNewDeniedDomain] = useState('')
   const [newOrigin, setNewOrigin] = useState('')
   const [discoveredWins, setDiscoveredWins] = useState<DiscoveredWindow[]>([])
   const [scanningWins, setScanningWins] = useState(false)
   const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
+
+  const browserCfg: BrowserModuleConfig = {
+    enabled: false,
+    mode: 'managed',
+    executable_path: '',
+    debug_port: 9222,
+    headless: false,
+    allow_eval_js: false,
+    allowed_domains: [],
+    denied_domains: [],
+    download_dir: '',
+    action_timeout_sec: 20,
+    disabled_tools: [],
+    ...(draft.modules.browser ?? {}),
+  }
+
+  const updateBrowser = (patch: Partial<BrowserModuleConfig>) => {
+    setDraft((prev) => ({
+      ...prev,
+      modules: {
+        ...prev.modules,
+        browser: {
+          enabled: false,
+          mode: 'managed',
+          executable_path: '',
+          debug_port: 9222,
+          headless: false,
+          allow_eval_js: false,
+          allowed_domains: [],
+          denied_domains: [],
+          download_dir: '',
+          action_timeout_sec: 20,
+          disabled_tools: [],
+          ...(prev.modules.browser ?? {}),
+          ...patch,
+        },
+      },
+    }))
+  }
+
+  const pickBrowserExe = async () => {
+    try {
+      const exe = await backend.pickExecutableFile()
+      if (!exe) return
+      updateBrowser({ executable_path: exe })
+    } catch (e) {
+      onNotify('err', String(e))
+    }
+  }
+
+  const pickBrowserDownloadDir = async () => {
+    try {
+      const dir = await backend.pickWorkspaceDirectory()
+      if (!dir) return
+      updateBrowser({ download_dir: dir })
+    } catch (e) {
+      onNotify('err', String(e))
+    }
+  }
+
+  const addBrowserDomain = (kind: 'allowed' | 'denied') => {
+    const raw = (kind === 'allowed' ? newAllowedDomain : newDeniedDomain).trim().toLowerCase()
+    if (!raw) return
+    const key = kind === 'allowed' ? 'allowed_domains' : 'denied_domains'
+    const current = browserCfg[key] ?? []
+    if (!current.includes(raw)) {
+      updateBrowser({ [key]: [...current, raw] })
+    }
+    if (kind === 'allowed') setNewAllowedDomain('')
+    else setNewDeniedDomain('')
+  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -1020,6 +1094,271 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
         </div>
       </section>
 
+      {/* 5. Browser Automation (Native CDP) */}
+      <section className="neko-card space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-8 w-8 items-center justify-center rounded-xl shrink-0"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <Globe className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="m-0 text-[13.5px] font-bold">浏览器操控 (Browser / Native CDP)</h2>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  @eN 语义快照 · 12 工具
+                </span>
+              </div>
+              <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                零额外依赖原生 CDP 驱动本机 Edge/Chrome/Brave，支持 @eN 语义点击、填表、后台截屏、文件直传与控制台排障；永久禁止访问 127.0.0.1:8766 管理面。
+              </div>
+            </div>
+          </div>
+          <PillSwitch
+            label="启用浏览器操控模块"
+            checked={Boolean(browserCfg.enabled)}
+            onChange={(checked) => updateBrowser({ enabled: checked })}
+          />
+        </div>
+
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold" style={{ color: 'var(--muted)' }}>
+                运行模式
+              </span>
+              <NekoSelect<string>
+                value={browserCfg.mode === 'attach' ? 'attach' : 'managed'}
+                onChange={(val) => updateBrowser({ mode: val })}
+                ariaLabel="浏览器运行模式"
+                style={{ minWidth: 210 }}
+                options={[
+                  { value: 'managed', label: '独立托管实例 (.cache/browser_profile)', badge: '推荐' },
+                  { value: 'attach', label: '接管本机已开启调试端口的浏览器' },
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span style={{ color: 'var(--muted)' }}>CDP 端口</span>
+              <input
+                type="number"
+                min={1024}
+                max={65535}
+                value={browserCfg.debug_port}
+                onChange={(e) => {
+                  const v = Number(e.target.value)
+                  if (!Number.isNaN(v)) updateBrowser({ debug_port: v })
+                }}
+                className="neko-input mono w-24 py-1 text-xs"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span style={{ color: 'var(--muted)' }}>超时(秒)</span>
+              <input
+                type="number"
+                min={3}
+                max={120}
+                value={browserCfg.action_timeout_sec}
+                onChange={(e) => {
+                  const v = Number(e.target.value)
+                  if (!Number.isNaN(v)) updateBrowser({ action_timeout_sec: v })
+                }}
+                className="neko-input mono w-20 py-1 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <div
+              className="flex items-center gap-2"
+              data-tooltip-title="无头模式 (Headless)"
+              data-tooltip="仅在独立托管模式下生效：不弹出可见浏览器窗口，全程后台运行。"
+            >
+              <span className="neko-tip-hint" style={{ color: 'var(--muted)' }}>
+                无头后台运行
+              </span>
+              <PillSwitch
+                label="浏览器无头运行"
+                checked={Boolean(browserCfg.headless)}
+                onChange={(checked) => updateBrowser({ headless: checked })}
+              />
+            </div>
+
+            <div
+              className="flex items-center gap-2"
+              data-tooltip-title="允许执行页面 JavaScript"
+              data-tooltip="开启后允许智能体调用 browser_eval_js 在当前标签页运行自定义 JS 表达式（Turbo 模式自动开放）。"
+            >
+              <span className="neko-tip-hint" style={{ color: 'var(--muted)' }}>
+                允许 eval_js
+              </span>
+              <PillSwitch
+                label="允许 browser_eval_js"
+                checked={Boolean(browserCfg.allow_eval_js)}
+                onChange={(checked) => updateBrowser({ allow_eval_js: checked })}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 text-xs">
+          <div className="space-y-1">
+            <div className="font-semibold text-[11.5px]" style={{ color: 'var(--muted)' }}>
+              浏览器可执行文件（留空自动探测 Edge / Chrome / Brave）
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={browserCfg.executable_path}
+                onChange={(e) => updateBrowser({ executable_path: e.target.value })}
+                placeholder="自动探测 msedge.exe / chrome.exe"
+                className="neko-input mono flex-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={pickBrowserExe}
+                className="neko-btn neko-btn-soft px-2.5 text-xs shrink-0"
+              >
+                选择 .exe
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="font-semibold text-[11.5px]" style={{ color: 'var(--muted)' }}>
+              下载隔离目录（留空自动存入 workspace/YYYY-MM-DD/downloads）
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={browserCfg.download_dir}
+                onChange={(e) => updateBrowser({ download_dir: e.target.value })}
+                placeholder="默认按当天日期隔离至工作区 downloads"
+                className="neko-input mono flex-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={pickBrowserDownloadDir}
+                className="neko-btn neko-btn-soft px-2.5 text-xs shrink-0"
+              >
+                选择目录
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+          <div className="neko-subbox p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">严格模式域名白名单 (allowed_domains)</span>
+              <span className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                留空=允许公网 HTTP/HTTPS
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {browserCfg.allowed_domains.length === 0 ? (
+                <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  未限制域名（仅拦截非 HTTP/HTTPS 协议、云元数据与 8766 管理面）
+                </span>
+              ) : (
+                browserCfg.allowed_domains.map((dom) => (
+                  <span
+                    key={dom}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium mono"
+                    style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                  >
+                    {dom}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateBrowser({
+                          allowed_domains: browserCfg.allowed_domains.filter((x) => x !== dom),
+                        })
+                      }
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={newAllowedDomain}
+                onChange={(e) => setNewAllowedDomain(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && addBrowserDomain('allowed')}
+                placeholder="例如 github.com 或 docs.python.org"
+                className="neko-input mono flex-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => addBrowserDomain('allowed')}
+                className="neko-btn neko-btn-soft px-2.5 text-xs"
+              >
+                添加
+              </button>
+            </div>
+          </div>
+
+          <div className="neko-subbox p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">域名黑名单 (denied_domains)</span>
+              <span className="text-[10.5px]" style={{ color: 'var(--bad)' }}>
+                严格 & Turbo 模式均强制拦截
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {browserCfg.denied_domains.length === 0 ? (
+                <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  暂无黑名单域名（可添加网银、支付或内部管理后台域名）
+                </span>
+              ) : (
+                browserCfg.denied_domains.map((dom) => (
+                  <span
+                    key={dom}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium mono"
+                    style={{ background: 'var(--bad-soft)', color: 'var(--bad)' }}
+                  >
+                    {dom}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateBrowser({
+                          denied_domains: browserCfg.denied_domains.filter((x) => x !== dom),
+                        })
+                      }
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={newDeniedDomain}
+                onChange={(e) => setNewDeniedDomain(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && addBrowserDomain('denied')}
+                placeholder="例如 bank.example.com"
+                className="neko-input mono flex-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => addBrowserDomain('denied')}
+                className="neko-btn neko-btn-soft px-2.5 text-xs"
+              >
+                添加
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* OAuth 2.1 & CORS Allowed Origins */}
       <section className="neko-card space-y-3">
         <div>
@@ -1218,10 +1557,10 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
                   <b>任意 Shell 命令执行</b>：开放 <code className="mono">term_run_shell</code>，可执行任意 PowerShell / CMD 命令与脚本。
                 </li>
                 <li>
-                  <b>全桌面 GUI 操控</b>：可对任意可见窗口与全屏截图、发送键鼠输入及读写系统剪贴板。
+                  <b>全桌面 GUI 操控</b>：开放任意可见/无标题窗口、<code className="mono">window_id=0</code> 全桌面绝对坐标键鼠、全局热键、拖拽、窗口状态管理与剪贴板读写（默认单窗操作仍优先后台静默）。
                 </li>
                 <li>
-                  <b>任意应用启停</b>：可按任意路径启动程序、查看完整进程命令行并结束其他用户进程。
+                  <b>任意应用启停与浏览器增强</b>：可按任意路径/.lnk/URI 启动程序、开放 <code className="mono">browser_eval_js</code> 并放宽浏览器域名白名单（域名黑名单与 8766 管理面保护始终有效）。
                 </li>
               </ul>
 

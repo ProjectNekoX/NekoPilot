@@ -448,3 +448,49 @@ async def test_sys_restart_engine_opt_in_guard_and_callback(tmp_path: Path) -> N
     data2 = json.loads(res2.content[0].text)
     assert data2["already_scheduled"] is True
     assert triggered == [True]
+
+
+@pytest.mark.asyncio
+async def test_sys_launch_app_turbo_exe_and_uri_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy_exe = tmp_path / "turbo_demo.exe"
+    dummy_exe.write_bytes(b"MZ")
+
+    _, mcp_turbo = _make_system_server(tmp_path, turbo=True)
+
+    launched: list[list[str]] = []
+
+    class _FakePopen:
+        def __init__(self, cmd: list[str], **_kwargs):
+            launched.append(cmd)
+            self.pid = 43210
+
+    monkeypatch.setattr(sys_mod.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(
+        psutil,
+        "Process",
+        lambda pid: SimpleNamespace(pid=pid, create_time=lambda: 1700000999.0),
+    )
+
+    # Regular executable path in Turbo mode should NOT be treated as shell URI
+    res_exe = await mcp_turbo.call_tool("sys_launch_app", {"app_alias": str(dummy_exe)})
+    data_exe = json.loads(res_exe.content[0].text)
+    assert data_exe["launched"] is True
+    assert data_exe["pid"] == 43210
+    assert launched == [[str(dummy_exe)]]
+
+    # URI target in Turbo mode should dispatch via ShellExecuteW on Windows
+    if os.name == "nt":
+        shell_calls: list[tuple] = []
+        fake_shell32 = SimpleNamespace(
+            ShellExecuteW=lambda hwnd, verb, file, params, directory, show: (
+                shell_calls.append((verb, file, params)) or 42
+            )
+        )
+        monkeypatch.setattr(sys_mod.ctypes, "windll", SimpleNamespace(shell32=fake_shell32))
+        res_uri = await mcp_turbo.call_tool("sys_launch_app", {"app_alias": "ms-settings:display"})
+        data_uri = json.loads(res_uri.content[0].text)
+        assert data_uri["launched"] is True
+        assert data_uri["launch_method"] == "shell_execute"
+        assert shell_calls == [("open", "ms-settings:display", None)]

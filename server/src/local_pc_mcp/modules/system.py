@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -272,8 +273,10 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="sys_launch_app",
             description=(
                 "Launch a persistent desktop application (detached from temporary shell Job Objects so it stays running) "
-                "by configured alias (or executable path in Turbo Mode) and track its PID. "
-                "Always use this instead of term_exec/term_run_shell when launching GUI apps or long-lived background apps. "
+                "by configured alias (or executable path, .lnk shortcut, or URI protocol like 'ms-settings:' in Turbo Mode) "
+                "and track its PID. Always use this instead of term_exec/term_run_shell when launching GUI apps or "
+                "long-lived background apps. Set wait_window_sec (e.g. 2.0) to detect the newly opened visible window_id "
+                "and real PID (useful for Windows Store/launcher apps like Win11 Notepad or Steam). "
                 "Set elevate=true on Windows (requires modules.system.allow_elevated_launch or per-app allow_elevate) "
                 "to launch admin-required apps: launches silently without a UAC prompt if NekoPilot is already running as admin, "
                 "otherwise triggers a local UAC confirmation prompt."
@@ -287,7 +290,10 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             app_alias: str,
             args: list[str] | None = None,
             elevate: bool = False,
+            wait_window_sec: float = 0.0,
         ) -> dict[str, Any]:
+            import time as _time
+
             clean_args: list[str] = []
             app_rule = cfg.allowed_apps.get(app_alias)
             if app_rule is not None:
@@ -305,13 +311,52 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                             raise SandboxViolationError("INVALID_ARG", "Control chars forbidden in app args.")
                         clean_args.append(a)
             elif turbo:
-                exe_str = app_alias
+                exe_str = app_alias.strip()
+                if not exe_str:
+                    raise ValueError("app_alias must be non-empty.")
                 clean_args = [str(a) for a in (args or [])]
             else:
                 raise SandboxViolationError(
                     "APP_NOT_ALLOWED",
                     f"Application alias '{app_alias}' is not in system.allowed_apps.",
                 )
+
+            wait_sec = max(0.0, min(float(wait_window_sec or 0.0), 10.0))
+            before_hwnds: set[int] = set()
+            if wait_sec > 0.0 and os.name == "nt":
+                try:
+                    from local_pc_mcp.security.gui_guard import GuiGuard
+
+                    before_hwnds = {w.hwnd for w in GuiGuard(runtime.config).discover_all_windows()}
+                except Exception:
+                    before_hwnds = set()
+
+            def _attach_new_window(payload: dict[str, Any]) -> dict[str, Any]:
+                if wait_sec <= 0.0 or os.name != "nt":
+                    return payload
+                try:
+                    from local_pc_mcp.security.gui_guard import GuiGuard
+
+                    gg = GuiGuard(runtime.config)
+                    deadline = _time.monotonic() + wait_sec
+                    while _time.monotonic() < deadline:
+                        _time.sleep(0.25)
+                        for w in gg.discover_all_windows():
+                            if w.hwnd not in before_hwnds:
+                                payload["window"] = w.to_dict()
+                                return payload
+                except Exception:
+                    pass
+                return payload
+
+            is_shell_target = (
+                turbo
+                and os.name == "nt"
+                and (
+                    exe_str.lower().endswith(".lnk")
+                    or bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,20}:(?!\\|/)", exe_str))
+                )
+            )
 
             popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
             if os.name == "nt":
@@ -329,34 +374,54 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     )
                 if os.name != "nt":
                     raise NotImplementedError("UAC elevation (elevate=True) is only supported on Windows.")
-                if is_process_elevated():
+                if is_process_elevated() and not is_shell_target:
                     proc = subprocess.Popen([exe_str, *clean_args], **popen_kwargs)
                     mp = runtime.track_managed_process(proc.pid, app_alias, exe_str)
-                    return {
-                        "app_alias": app_alias,
-                        "pid": mp.pid,
-                        "launched": True,
-                        "elevated": True,
-                        "uac_prompted": False,
-                    }
+                    return _attach_new_window(
+                        {
+                            "app_alias": app_alias,
+                            "pid": mp.pid,
+                            "launched": True,
+                            "elevated": True,
+                            "uac_prompted": False,
+                        }
+                    )
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
                 rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_str, params, None, 1))
                 if rc <= 32:
                     raise PermissionError(
                         f"UAC elevation failed or was cancelled on the local desktop (ShellExecuteW code={rc})."
                     )
-                return {
-                    "app_alias": app_alias,
-                    "pid": 0,
-                    "launched": True,
-                    "elevated": True,
-                    "uac_prompted": True,
-                    "note": (
-                        "Triggered local Windows UAC 'runas' prompt. Note: elevated windows cannot "
-                        "receive GUI input from a non-admin NekoPilot engine due to Windows UIPI. "
-                        "Enable Administrator Mode in NekoPilot Settings for silent elevated launches."
-                    ),
-                }
+                return _attach_new_window(
+                    {
+                        "app_alias": app_alias,
+                        "pid": 0,
+                        "launched": True,
+                        "elevated": True,
+                        "uac_prompted": not is_process_elevated(),
+                        "note": (
+                            "Triggered local Windows UAC 'runas' prompt. Note: elevated windows cannot "
+                            "receive GUI input from a non-admin NekoPilot engine due to Windows UIPI. "
+                            "Enable Administrator Mode in NekoPilot Settings for silent elevated launches."
+                        )
+                        if not is_process_elevated()
+                        else "Launched via ShellExecuteW in Administrator Mode.",
+                    }
+                )
+
+            if is_shell_target:
+                params = subprocess.list2cmdline(clean_args) if clean_args else None
+                rc = int(ctypes.windll.shell32.ShellExecuteW(None, "open", exe_str, params, None, 1))
+                if rc <= 32:
+                    raise OSError(f"Failed to open shell target '{exe_str}' (ShellExecuteW code={rc}).")
+                return _attach_new_window(
+                    {
+                        "app_alias": app_alias,
+                        "pid": 0,
+                        "launched": True,
+                        "launch_method": "shell_execute",
+                    }
+                )
 
             try:
                 proc = subprocess.Popen([exe_str, *clean_args], **popen_kwargs)
@@ -370,11 +435,13 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 raise
 
             mp = runtime.track_managed_process(proc.pid, app_alias, exe_str)
-            return {
-                "app_alias": app_alias,
-                "pid": mp.pid,
-                "launched": True,
-            }
+            return _attach_new_window(
+                {
+                    "app_alias": app_alias,
+                    "pid": mp.pid,
+                    "launched": True,
+                }
+            )
 
     if _enabled("sys_close_app"):
 

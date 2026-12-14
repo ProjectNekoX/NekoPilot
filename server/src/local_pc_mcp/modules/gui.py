@@ -1476,6 +1476,252 @@ def _bg_keyboard_input(
     }
 
 
+def _send_unicode_text_foreground(text: str) -> bool:
+    """Send arbitrary Unicode text to the active foreground window via Win32 SendInput(KEYEVENTF_UNICODE).
+
+    Bypasses IME interference and pywinauto.send_keys special-character escaping issues.
+    Returns True if dispatched via SendInput, False if caller should fall back.
+    """
+    if os.name != "nt" or not text:
+        return False
+    try:
+        from ctypes import wintypes
+
+        INPUT_KEYBOARD = 1
+        KEYEVENTF_KEYUP = 0x0002
+        KEYEVENTF_UNICODE = 0x0004
+        VK_RETURN = 0x0D
+        VK_TAB = 0x09
+
+        class _KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [
+                ("uMsg", wintypes.DWORD),
+                ("wParamL", wintypes.WORD),
+                ("wParamH", wintypes.WORD),
+            ]
+
+        class _INPUT_UNION(ctypes.Union):
+            _fields_ = [
+                ("mi", _MOUSEINPUT),
+                ("ki", _KEYBDINPUT),
+                ("hi", _HARDWAREINPUT),
+            ]
+
+        class _INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+        send_input = ctypes.windll.user32.SendInput
+        send_input.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+        send_input.restype = wintypes.UINT
+
+        events: list[_INPUT] = []
+        for ch in text:
+            if ch == "\r":
+                continue
+            if ch == "\n":
+                for flg in (0, KEYEVENTF_KEYUP):
+                    ev = _INPUT()
+                    ev.type = INPUT_KEYBOARD
+                    ev.union.ki = _KEYBDINPUT(VK_RETURN, 0, flg, 0, 0)
+                    events.append(ev)
+                continue
+            if ch == "\t":
+                for flg in (0, KEYEVENTF_KEYUP):
+                    ev = _INPUT()
+                    ev.type = INPUT_KEYBOARD
+                    ev.union.ki = _KEYBDINPUT(VK_TAB, 0, flg, 0, 0)
+                    events.append(ev)
+                continue
+            # Encode as UTF-16 code units so supplementary-plane characters (emoji) work properly
+            raw_u16 = ch.encode("utf-16-le")
+            for idx in range(0, len(raw_u16), 2):
+                code_unit = int.from_bytes(raw_u16[idx : idx + 2], "little")
+                ev_down = _INPUT()
+                ev_down.type = INPUT_KEYBOARD
+                ev_down.union.ki = _KEYBDINPUT(0, code_unit, KEYEVENTF_UNICODE, 0, 0)
+                ev_up = _INPUT()
+                ev_up.type = INPUT_KEYBOARD
+                ev_up.union.ki = _KEYBDINPUT(0, code_unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
+                events.append(ev_down)
+                events.append(ev_up)
+
+        if not events:
+            return True
+        # Dispatch in batches of 200 INPUT structs to keep message queues responsive
+        batch_size = 200
+        cb_size = ctypes.sizeof(_INPUT)
+        for start in range(0, len(events), batch_size):
+            chunk = events[start : start + batch_size]
+            arr = (_INPUT * len(chunk))(*chunk)
+            sent = int(send_input(len(chunk), arr, cb_size))
+            if sent == 0:
+                return False
+            if start + batch_size < len(events):
+                time.sleep(0.01)
+        return True
+    except Exception as exc:
+        logger.debug("SendInput Unicode fallback triggered: %s", exc)
+        return False
+
+
+def _paste_text_foreground(text: str, *, restore_clipboard: bool = True) -> None:
+    """Paste text into the currently focused window via Ctrl+V and restore the previous clipboard text."""
+    import pyautogui  # type: ignore
+    import pyperclip  # type: ignore
+
+    prev_clip: str | None = None
+    if restore_clipboard:
+        try:
+            prev_clip = pyperclip.paste()
+        except Exception:
+            prev_clip = None
+    pyperclip.copy(text)
+    time.sleep(0.04)
+    try:
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.08)
+    finally:
+        if restore_clipboard and prev_clip is not None:
+            try:
+                pyperclip.copy(prev_clip)
+            except Exception:
+                pass
+
+
+def _manage_hwnd(
+    win: WindowInfo,
+    action: Literal[
+        "minimize",
+        "maximize",
+        "restore",
+        "close",
+        "move",
+        "resize",
+        "set_topmost",
+        "unset_topmost",
+    ],
+    *,
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, Any]:
+    if os.name != "nt":
+        raise SandboxViolationError("UNSUPPORTED_OS", "Window management requires Windows.")
+    ensure_dpi_aware()
+    import win32con  # type: ignore
+    import win32gui  # type: ignore
+
+    hwnd = int(win.hwnd)
+    if action == "close":
+        from local_pc_mcp.modules.system import _collect_protected_nekopilot_pids
+
+        protected = _collect_protected_nekopilot_pids()
+        if win.pid <= 4 or win.pid in protected or win.process_name.lower().startswith("nekopilot"):
+            raise SandboxViolationError(
+                "SYSTEM_PROCESS_PROTECTED",
+                f"Refusing to close protected system or NekoPilot window (pid={win.pid}, process={win.process_name}).",
+            )
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        return {"window_id": hwnd, "action": action, "process_name": win.process_name, "ok": True}
+
+    if action == "minimize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+    elif action == "maximize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    elif action == "restore":
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    elif action in ("move", "resize"):
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        cur_left, cur_top, cur_right, cur_bottom = win32gui.GetWindowRect(hwnd)
+        cur_w = max(50, cur_right - cur_left)
+        cur_h = max(50, cur_bottom - cur_top)
+        new_x = cur_left if x is None else int(x)
+        new_y = cur_top if y is None else int(y)
+        new_w = cur_w if width is None else max(80, int(width))
+        new_h = cur_h if height is None else max(60, int(height))
+        flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+        if action == "move" and width is None and height is None:
+            flags |= win32con.SWP_NOSIZE
+        if action == "resize" and x is None and y is None:
+            flags |= win32con.SWP_NOMOVE
+        win32gui.SetWindowPos(hwnd, 0, new_x, new_y, new_w, new_h, flags)
+    elif action == "set_topmost":
+        win32gui.SetWindowPos(
+            hwnd,
+            win32con.HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+        )
+    elif action == "unset_topmost":
+        win32gui.SetWindowPos(
+            hwnd,
+            win32con.HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+        )
+    else:
+        raise ValueError(f"Unsupported window action: {action}")
+
+    time.sleep(0.08)
+    try:
+        l2, t2, r2, b2 = win32gui.GetWindowRect(hwnd)
+        bounds = {"left": int(l2), "top": int(t2), "width": int(r2 - l2), "height": int(b2 - t2)}
+    except Exception:
+        bounds = {"left": win.left, "top": win.top, "width": win.width, "height": win.height}
+    return {
+        "window_id": hwnd,
+        "action": action,
+        "process_name": win.process_name,
+        "bounds": bounds,
+        "ok": True,
+    }
+
+
+def _find_uia_matches(node: dict[str, Any], query_low: str, out: list[dict[str, Any]]) -> None:
+    name = str(node.get("name") or "")
+    auto_id = str(node.get("automation_id") or "")
+    ctrl_type = str(node.get("control_type") or "")
+    if query_low in name.lower() or query_low in auto_id.lower():
+        out.append(
+            {
+                "control_type": ctrl_type,
+                "name": name,
+                "automation_id": auto_id,
+                "rel_rect": node.get("rel_rect"),
+            }
+        )
+    for child in node.get("children") or []:
+        if isinstance(child, dict):
+            _find_uia_matches(child, query_low, out)
+
+
 def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     cfg = runtime.config.modules.gui
     if not cfg.enabled:
@@ -1510,14 +1756,19 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
         @mcp.tool(
             name="gui_list_windows",
-            description="List visible desktop windows matching the GUI sandbox allowlist.",
+            description=(
+                "List visible desktop windows matching the GUI sandbox allowlist (all windows in Turbo Mode). "
+                "Includes window bounds, is_minimized, is_foreground, and is_elevated status. "
+                "Set include_untitled=true in Turbo Mode to also discover untitled popups, menus, or toolbars."
+            ),
             annotations=ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
             ),
         )
         @guarded_tool(runtime, "gui", "gui_list_windows")
-        def gui_list_windows() -> dict[str, Any]:
-            wins = [w.to_dict() for w in guard.list_allowed_windows()]
+        def gui_list_windows(include_untitled: bool = False) -> dict[str, Any]:
+            allow_untitled = bool(include_untitled and turbo)
+            wins = [w.to_dict() for w in guard.list_allowed_windows(include_untitled=allow_untitled)]
             return {"count": len(wins), "windows": wins}
 
     if _enabled("gui_focus_window"):
@@ -1808,10 +2059,13 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         @mcp.tool(
             name="gui_mouse_action",
             description=(
-                "Perform a mouse action (click, double_click, right_click, move, scroll) using window-relative coordinates "
-                "on an allowlisted window. Set background=true to operate silently without stealing focus or moving the host "
-                "mouse cursor (automatically uses Windows UIA Invoke/Toggle/Selection/ExpandCollapse patterns for WPF/WinUI/Qt "
-                "and standard controls, falling back to Win32 PostMessageW; some DirectInput games require background=false)."
+                "Perform a mouse action (click, double_click, right_click, middle_click, move, scroll, hscroll, drag, "
+                "mouse_down, mouse_up) using window-relative coordinates on an allowlisted window, OR pass window_id=0 "
+                "in Turbo Mode to act at virtual desktop absolute screen coordinates (e.g. taskbar, context menus, "
+                "tray icons, multi-monitor layouts). Supports optional modifiers (e.g. ['ctrl']) and drag endpoints "
+                "(end_rel_x, end_rel_y). Defaults to background=true for standard single-window actions (click/double_click/"
+                "right_click/move/scroll) without stealing focus; window_id=0 or advanced actions (drag/middle_click/"
+                "hscroll/modifiers) automatically run in foreground."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
@@ -1820,14 +2074,98 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         @guarded_tool(runtime, "gui", "gui_mouse_action")
         def gui_mouse_action(
             window_id: int,
-            action: Literal["click", "double_click", "right_click", "move", "scroll"],
+            action: Literal[
+                "click",
+                "double_click",
+                "right_click",
+                "middle_click",
+                "move",
+                "scroll",
+                "hscroll",
+                "drag",
+                "mouse_down",
+                "mouse_up",
+            ],
             rel_x: int,
             rel_y: int,
             scroll_delta: int = 0,
             background: bool | None = None,
+            end_rel_x: int | None = None,
+            end_rel_y: int | None = None,
+            modifiers: list[str] | None = None,
+            duration: float = 0.15,
         ) -> dict[str, Any]:
             ensure_dpi_aware()
-            use_bg = cfg.default_background_mode if background is None else bool(background)
+            clean_mods = guard.validate_hotkey(modifiers) if modifiers else []
+            bg_capable_action = action in ("click", "double_click", "right_click", "move", "scroll") and not clean_mods
+            use_bg = (cfg.default_background_mode if background is None else bool(background)) and bg_capable_action and window_id != 0
+
+            if window_id == 0:
+                abs_x, abs_y = guard.clamp_virtual_screen_coords(rel_x, rel_y)
+                end_abs: tuple[int, int] | None = None
+                if action == "drag":
+                    if end_rel_x is None or end_rel_y is None:
+                        raise ValueError("drag action requires end_rel_x and end_rel_y.")
+                    end_abs = guard.clamp_virtual_screen_coords(end_rel_x, end_rel_y)
+                _notify_gui(
+                    f"全局桌面鼠标 {action}",
+                    fullscreen=True,
+                    click_point=(abs_x, abs_y),
+                )
+                import pyautogui  # type: ignore
+
+                pyautogui.FAILSAFE = False
+                held: list[str] = []
+                try:
+                    for mod in clean_mods:
+                        pyautogui.keyDown(mod)
+                        held.append(mod)
+                    if action == "click":
+                        pyautogui.click(abs_x, abs_y)
+                    elif action == "double_click":
+                        pyautogui.doubleClick(abs_x, abs_y)
+                    elif action == "right_click":
+                        pyautogui.rightClick(abs_x, abs_y)
+                    elif action == "middle_click":
+                        pyautogui.middleClick(abs_x, abs_y)
+                    elif action == "move":
+                        pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
+                    elif action == "scroll":
+                        pyautogui.moveTo(abs_x, abs_y)
+                        pyautogui.scroll(scroll_delta)
+                    elif action == "hscroll":
+                        pyautogui.moveTo(abs_x, abs_y)
+                        pyautogui.hscroll(scroll_delta)
+                    elif action == "drag" and end_abs is not None:
+                        pyautogui.moveTo(abs_x, abs_y)
+                        pyautogui.dragTo(end_abs[0], end_abs[1], duration=max(0.05, min(duration, 3.0)), button="left")
+                    elif action == "mouse_down":
+                        pyautogui.mouseDown(abs_x, abs_y, button="left")
+                    elif action == "mouse_up":
+                        pyautogui.mouseUp(abs_x, abs_y, button="left")
+                finally:
+                    for mod in reversed(held):
+                        try:
+                            pyautogui.keyUp(mod)
+                        except Exception:
+                            pass
+
+                res_global: dict[str, Any] = {
+                    "window_id": 0,
+                    "scope": "virtual_screen",
+                    "action": action,
+                    "abs_x": abs_x,
+                    "abs_y": abs_y,
+                    "background": False,
+                    "cursor_moved": True,
+                }
+                if end_abs is not None:
+                    res_global["end_abs_x"] = end_abs[0]
+                    res_global["end_abs_y"] = end_abs[1]
+                if clean_mods:
+                    res_global["modifiers"] = clean_mods
+                return res_global
+
             win = guard.verify_window_allowed(window_id)
             if use_bg:
                 abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
@@ -1842,29 +2180,58 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
             import pyautogui  # type: ignore
 
-            pyautogui.FAILSAFE = True
+            pyautogui.FAILSAFE = not turbo
             _focus_hwnd(win.hwnd)
             win = guard.verify_window_allowed(window_id)
             abs_x, abs_y = guard.clamp_and_convert_coords(win, rel_x, rel_y)
+            end_abs_win: tuple[int, int] | None = None
+            if action == "drag":
+                if end_rel_x is None or end_rel_y is None:
+                    raise ValueError("drag action requires end_rel_x and end_rel_y.")
+                end_abs_win = guard.clamp_and_convert_coords(win, end_rel_x, end_rel_y)
+
             _notify_gui(
                 f"前台鼠标 {action} · {win.process_name}",
                 target_hwnd=win.hwnd,
                 click_point=(abs_x, abs_y),
             )
 
-            if action == "click":
-                pyautogui.click(abs_x, abs_y)
-            elif action == "double_click":
-                pyautogui.doubleClick(abs_x, abs_y)
-            elif action == "right_click":
-                pyautogui.rightClick(abs_x, abs_y)
-            elif action == "move":
-                pyautogui.moveTo(abs_x, abs_y, duration=0.1)
-            elif action == "scroll":
-                pyautogui.moveTo(abs_x, abs_y)
-                pyautogui.scroll(scroll_delta)
+            held_mods: list[str] = []
+            try:
+                for mod in clean_mods:
+                    pyautogui.keyDown(mod)
+                    held_mods.append(mod)
+                if action == "click":
+                    pyautogui.click(abs_x, abs_y)
+                elif action == "double_click":
+                    pyautogui.doubleClick(abs_x, abs_y)
+                elif action == "right_click":
+                    pyautogui.rightClick(abs_x, abs_y)
+                elif action == "middle_click":
+                    pyautogui.middleClick(abs_x, abs_y)
+                elif action == "move":
+                    pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
+                elif action == "scroll":
+                    pyautogui.moveTo(abs_x, abs_y)
+                    pyautogui.scroll(scroll_delta)
+                elif action == "hscroll":
+                    pyautogui.moveTo(abs_x, abs_y)
+                    pyautogui.hscroll(scroll_delta)
+                elif action == "drag" and end_abs_win is not None:
+                    pyautogui.moveTo(abs_x, abs_y)
+                    pyautogui.dragTo(end_abs_win[0], end_abs_win[1], duration=max(0.05, min(duration, 3.0)), button="left")
+                elif action == "mouse_down":
+                    pyautogui.mouseDown(abs_x, abs_y, button="left")
+                elif action == "mouse_up":
+                    pyautogui.mouseUp(abs_x, abs_y, button="left")
+            finally:
+                for mod in reversed(held_mods):
+                    try:
+                        pyautogui.keyUp(mod)
+                    except Exception:
+                        pass
 
-            return {
+            out: dict[str, Any] = {
                 "window_id": win.hwnd,
                 "action": action,
                 "rel_x": rel_x,
@@ -1872,15 +2239,23 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "background": False,
                 "cursor_moved": True,
             }
+            if end_abs_win is not None:
+                out["end_rel_x"] = end_rel_x
+                out["end_rel_y"] = end_rel_y
+            if clean_mods:
+                out["modifiers"] = clean_mods
+            return out
 
     if _enabled("gui_keyboard_input"):
 
         @mcp.tool(
             name="gui_keyboard_input",
             description=(
-                "Type text or press an allowed key combination into an allowlisted window (dangerous system hotkeys are blocked). "
-                "Set background=true to input silently without stealing window focus (uses UIA ValuePattern for WPF/WinUI/Qt "
-                "windowless controls and Win32 WM_CHAR/WM_KEYDOWN for native controls)."
+                "Type text or press an allowed key combination into an allowlisted window, OR pass window_id=0 in Turbo Mode "
+                "to send global hotkeys/text to the currently focused desktop window (e.g. Win+S, Alt+Tab). "
+                "Set background=true to input silently without stealing focus (uses UIA ValuePattern / Win32 WM_CHAR). "
+                "Foreground non-ASCII text uses Win32 SendInput(KEYEVENTF_UNICODE); set paste_via_clipboard=true for "
+                "instant bulk text paste with automatic clipboard restoration."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
@@ -1892,10 +2267,64 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             text: str = "",
             keys: list[str] | None = None,
             background: bool | None = None,
+            paste_via_clipboard: bool = False,
         ) -> dict[str, Any]:
             if not text and not keys:
                 raise ValueError("Provide either 'text' or 'keys'.")
-            use_bg = cfg.default_background_mode if background is None else bool(background)
+            max_chars = 20_000 if turbo else 2_000
+            if text and len(text) > max_chars:
+                raise SandboxViolationError(
+                    "TEXT_TOO_LONG", f"Text input exceeds {max_chars} character limit."
+                )
+
+            if window_id == 0:
+                if not turbo:
+                    raise SandboxViolationError(
+                        "FULLSCREEN_INPUT_BLOCKED",
+                        "Global keyboard input (window_id=0) requires Turbo Mode.",
+                    )
+                _notify_gui("全局键盘输入", fullscreen=True)
+                import pyautogui  # type: ignore
+
+                pyautogui.FAILSAFE = False
+                if keys:
+                    validated = guard.validate_hotkey(keys)
+                    if len(validated) == 1:
+                        pyautogui.press(validated[0])
+                    else:
+                        pyautogui.hotkey(*validated)
+                    return {
+                        "window_id": 0,
+                        "scope": "global_foreground",
+                        "keys_sent": validated,
+                        "background": False,
+                    }
+                if paste_via_clipboard:
+                    _paste_text_foreground(text, restore_clipboard=True)
+                    return {
+                        "window_id": 0,
+                        "scope": "global_foreground",
+                        "chars_typed": len(text),
+                        "method": "clipboard_paste",
+                        "background": False,
+                    }
+                if all(ord(ch) < 128 for ch in text):
+                    pyautogui.write(text, interval=0.005)
+                    method = "pyautogui_write"
+                elif _send_unicode_text_foreground(text):
+                    method = "win32_sendinput_unicode"
+                else:
+                    _paste_text_foreground(text, restore_clipboard=True)
+                    method = "clipboard_paste"
+                return {
+                    "window_id": 0,
+                    "scope": "global_foreground",
+                    "chars_typed": len(text),
+                    "method": method,
+                    "background": False,
+                }
+
+            use_bg = (cfg.default_background_mode if background is None else bool(background)) and not paste_via_clipboard
             win = guard.verify_window_allowed(window_id)
             _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}", target_hwnd=win.hwnd)
 
@@ -1903,13 +2332,11 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 if keys:
                     validated = guard.validate_hotkey(keys)
                     return _bg_keyboard_input(win, keys=validated)
-                if len(text) > 2000:
-                    raise SandboxViolationError("TEXT_TOO_LONG", "Text input exceeds 2000 character limit.")
                 return _bg_keyboard_input(win, text=text)
 
             import pyautogui  # type: ignore
 
-            pyautogui.FAILSAFE = True
+            pyautogui.FAILSAFE = not turbo
             _focus_hwnd(win.hwnd)
             guard.verify_window_allowed(window_id)
 
@@ -1921,24 +2348,193 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     pyautogui.hotkey(*validated)
                 return {"window_id": win.hwnd, "keys_sent": validated, "background": False}
 
-            if len(text) > 2000:
-                raise SandboxViolationError("TEXT_TOO_LONG", "Text input exceeds 2000 character limit.")
-            # Use pywinauto send_keys or pyautogui write for ASCII
+            if paste_via_clipboard:
+                if not (cfg.allow_clipboard or turbo):
+                    raise SandboxViolationError(
+                        "CLIPBOARD_DISABLED",
+                        "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to paste text.",
+                    )
+                _paste_text_foreground(text, restore_clipboard=True)
+                return {
+                    "window_id": win.hwnd,
+                    "chars_typed": len(text),
+                    "method": "clipboard_paste",
+                    "background": False,
+                }
+
             if all(ord(ch) < 128 for ch in text):
                 pyautogui.write(text, interval=0.01)
-            else:
-                from pywinauto.keyboard import send_keys  # type: ignore
+                return {"window_id": win.hwnd, "chars_typed": len(text), "background": False}
+            if _send_unicode_text_foreground(text):
+                return {
+                    "window_id": win.hwnd,
+                    "chars_typed": len(text),
+                    "method": "win32_sendinput_unicode",
+                    "background": False,
+                }
+            from pywinauto.keyboard import send_keys  # type: ignore
 
-                escaped = (
-                    text.replace("{", "{{}")
-                    .replace("}", "{}}")
-                    .replace("+", "{+}")
-                    .replace("^", "{^}")
-                    .replace("%", "{%}")
-                    .replace("~", "{~}")
-                )
-                send_keys(escaped, with_spaces=True)
+            escaped = (
+                text.replace("{", "{{}")
+                .replace("}", "{}}")
+                .replace("+", "{+}")
+                .replace("^", "{^}")
+                .replace("%", "{%}")
+                .replace("~", "{~}")
+            )
+            send_keys(escaped, with_spaces=True)
             return {"window_id": win.hwnd, "chars_typed": len(text), "background": False}
+
+    if _enabled("gui_manage_window"):
+
+        @mcp.tool(
+            name="gui_manage_window",
+            description=(
+                "Manage a desktop window's state or geometry: minimize, maximize, restore, close, move, resize, "
+                "set_topmost, or unset_topmost. Protected system and NekoPilot windows can never be closed."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_manage_window")
+        def gui_manage_window(
+            window_id: int,
+            action: Literal[
+                "minimize",
+                "maximize",
+                "restore",
+                "close",
+                "move",
+                "resize",
+                "set_topmost",
+                "unset_topmost",
+            ],
+            x: int | None = None,
+            y: int | None = None,
+            width: int | None = None,
+            height: int | None = None,
+        ) -> dict[str, Any]:
+            win = guard.verify_window_allowed(window_id)
+            _notify_gui(f"窗口管理 {action} · {win.process_name}", target_hwnd=win.hwnd)
+            return _manage_hwnd(win, action, x=x, y=y, width=width, height=height)
+
+    if _enabled("gui_wait_for"):
+
+        @mcp.tool(
+            name="gui_wait_for",
+            description=(
+                "Poll and wait up to timeout_sec (max 30s) until a matching window (by title/process substring), "
+                "visible OCR text line, or UIA control appears. Reduces redundant screenshots and polling turns."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "gui_wait_for")
+        def gui_wait_for(
+            target_type: Literal["window", "ocr_text", "ui_element"],
+            query: str,
+            window_id: int = 0,
+            timeout_sec: float = 10.0,
+            poll_interval_sec: float = 0.5,
+            background: bool | None = None,
+        ) -> dict[str, Any]:
+            q_clean = (query or "").strip()
+            if not q_clean:
+                raise ValueError("query must be non-empty.")
+            q_low = q_clean.lower()
+            max_wait = max(0.5, min(float(timeout_sec), 30.0))
+            interval = max(0.2, min(float(poll_interval_sec), 3.0))
+            started = time.monotonic()
+            deadline = started + max_wait
+            attempts = 0
+
+            while True:
+                attempts += 1
+                if target_type == "window":
+                    wins = guard.list_allowed_windows(include_untitled=False)
+                    for w in wins:
+                        if q_low in w.title.lower() or q_low in w.process_name.lower():
+                            return {
+                                "found": True,
+                                "target_type": target_type,
+                                "query": q_clean,
+                                "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                                "attempts": attempts,
+                                "window": w.to_dict(),
+                            }
+                elif target_type == "ui_element":
+                    if window_id == 0:
+                        raise ValueError("ui_element wait requires a specific non-zero window_id.")
+                    win = guard.verify_window_allowed(window_id)
+                    tree_res = _dump_uia_tree(win, max_depth=4)
+                    matches: list[dict[str, Any]] = []
+                    root_tree = tree_res.get("tree")
+                    if isinstance(root_tree, dict):
+                        _find_uia_matches(root_tree, q_low, matches)
+                    if matches:
+                        return {
+                            "found": True,
+                            "target_type": target_type,
+                            "query": q_clean,
+                            "window_id": win.hwnd,
+                            "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                            "attempts": attempts,
+                            "matches": matches[:10],
+                        }
+                elif target_type == "ocr_text":
+                    if window_id == 0:
+                        if not turbo and not cfg.allow_fullscreen_capture:
+                            raise SandboxViolationError(
+                                "FULLSCREEN_CAPTURE_BLOCKED",
+                                "Fullscreen OCR wait requires allow_fullscreen_capture or Turbo Mode.",
+                            )
+                        pil_img, _ = _grab_fullscreen_pil()
+                        buf = io.BytesIO()
+                        pil_img.save(buf, format="PNG")
+                        saved_path = _save_cache_screenshot(runtime, 0, buf.getvalue(), "png")
+                    else:
+                        use_bg = cfg.default_background_mode if background is None else bool(background)
+                        win = guard.verify_window_allowed(window_id)
+                        if not use_bg:
+                            _focus_hwnd(win.hwnd)
+                            win = guard.verify_window_allowed(window_id)
+                            pil_img, _, _ = _grab_window_pil(win)
+                        else:
+                            pil_img, _, _ = _grab_window_pil(win, prefer_background=True)
+                        buf = io.BytesIO()
+                        pil_img.save(buf, format="PNG")
+                        saved_path = _save_cache_screenshot(runtime, win.hwnd, buf.getvalue(), "png")
+                    ocr = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0)
+                    matched_lines = [
+                        ln
+                        for ln in (ocr.get("lines") or [])
+                        if q_low in str(ln.get("text") or "").lower()
+                    ]
+                    if matched_lines:
+                        return {
+                            "found": True,
+                            "target_type": target_type,
+                            "query": q_clean,
+                            "window_id": window_id,
+                            "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                            "attempts": attempts,
+                            "matches": matched_lines[:10],
+                        }
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {
+                        "found": False,
+                        "timed_out": True,
+                        "target_type": target_type,
+                        "query": q_clean,
+                        "window_id": window_id,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                        "attempts": attempts,
+                    }
+                time.sleep(min(interval, remaining))
 
     if (cfg.allow_clipboard or turbo) and _enabled("gui_clipboard"):
 
