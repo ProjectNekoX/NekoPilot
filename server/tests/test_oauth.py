@@ -539,3 +539,61 @@ async def test_middleware_passively_captures_external_public_url_in_health(
         urls = [x["url"] for x in h3["observed_public_urls"]]
         assert "https://proxy.demo.example" in urls
         assert "https://mcp.tunnel.example" in urls
+
+
+@pytest.mark.asyncio
+async def test_oauth_deny_button_bypasses_passcode_validation(tmp_path: Path) -> None:
+    _, data_app, _ = _build_oauth_stack(tmp_path)
+    _, challenge = _pkce_pair()
+    redirect_uri = "https" + "://claude.ai/api/mcp/auth_callback"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=data_app),
+        base_url="http" + "://127.0.0.1:18865",
+        follow_redirects=False,
+    ) as client:
+        reg = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "DenyTestClient",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert reg.status_code == 201
+        cid = reg.json()["client_id"]
+
+        r_get = await client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "state": "deny-st-1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert r_get.status_code == 200
+        assert 'value="deny" formnovalidate' in r_get.text
+
+        # Submitting deny with an empty passcode must succeed immediately without triggering 403/429
+        r_deny = await client.post(
+            "/oauth/authorize",
+            data={
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "state": "deny-st-1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "action": "deny",
+                "passcode": "",
+            },
+        )
+        assert r_deny.status_code == 302
+        loc = urlparse(r_deny.headers["location"])
+        qs = parse_qs(loc.query)
+        assert qs["error"] == ["access_denied"]
+        assert qs["state"] == ["deny-st-1"]
+

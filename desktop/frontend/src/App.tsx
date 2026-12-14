@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Activity,
+  AlertTriangle,
+  ArrowRight,
+  BellRing,
   BookOpen,
   CheckCircle2,
   Globe,
@@ -31,6 +34,11 @@ import type {
   TunnelStatus,
 } from './types'
 import { backend } from './wailsBridge'
+import {
+  type AlertSeverity,
+  classifyEngineLogAnomaly,
+  classifyTunnelLogAnomaly,
+} from './utils/logAlerts'
 import Dashboard from './pages/Dashboard'
 import SandboxConfig from './pages/SandboxConfig'
 import AuditLogs from './pages/AuditLogs'
@@ -44,6 +52,27 @@ import NekoTooltipLayer from './components/NekoTooltipLayer'
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
 type TabKey = 'dashboard' | 'sandbox' | 'audit' | 'logs' | 'tunnel' | 'settings'
+type AlertTabKey = 'audit' | 'logs' | 'tunnel'
+
+interface ToastMessage {
+  type: 'ok' | 'warn' | 'err'
+  text: string
+  actionLabel?: string
+  onAction?: () => void
+}
+
+interface UnreadAlertBucket {
+  count: number
+  severity: AlertSeverity
+  lastText: string
+  updatedAt: number
+}
+
+const EMPTY_ALERTS: Record<AlertTabKey, UnreadAlertBucket> = {
+  audit: { count: 0, severity: 'warn', lastText: '', updatedAt: 0 },
+  logs: { count: 0, severity: 'warn', lastText: '', updatedAt: 0 },
+  tunnel: { count: 0, severity: 'warn', lastText: '', updatedAt: 0 },
+}
 
 const TAB_LABELS: Record<TabKey, string> = {
   dashboard: '总览',
@@ -52,6 +81,12 @@ const TAB_LABELS: Record<TabKey, string> = {
   logs: '引擎日志',
   tunnel: '公网隧道',
   settings: '设置',
+}
+
+const ALERT_ACTION_LABELS: Record<AlertTabKey, string> = {
+  audit: '查看审计',
+  logs: '查看日志',
+  tunnel: '查看隧道',
 }
 
 export default function App() {
@@ -94,11 +129,46 @@ export default function App() {
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [syncTick, setSyncTick] = useState(0)
   const [anchorTick, setAnchorTick] = useState(0)
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+  const [unreadAlerts, setUnreadAlerts] =
+    useState<Record<AlertTabKey, UnreadAlertBucket>>(EMPTY_ALERTS)
+  const tabRef = useRef<TabKey>(tab)
+  const toastTimerRef = useRef<number | null>(null)
+  const lastAlertToastRef = useRef<Record<AlertTabKey, { at: number; severity: AlertSeverity }>>({
+    audit: { at: 0, severity: 'warn' },
+    logs: { at: 0, severity: 'warn' },
+    tunnel: { at: 0, severity: 'warn' },
+  })
+  const tunnelBaselineReadyRef = useRef(false)
+  const prevTunnelLastLineRef = useRef('')
+  const prevTunnelLastErrRef = useRef('')
+  const prevEngineLastErrRef = useRef('')
   const lastHealthySyncPidRef = useRef<number>(-1)
   const lastFocusSyncAtRef = useRef<number>(0)
   const scrollAreaRef = useRef<HTMLDivElement | null>(null)
   const pendingAnchorRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    tabRef.current = tab
+    if (tab === 'audit' || tab === 'logs' || tab === 'tunnel') {
+      setUnreadAlerts((prev) =>
+        prev[tab].count === 0
+          ? prev
+          : {
+              ...prev,
+              [tab]: { count: 0, severity: 'warn', lastText: '', updatedAt: 0 },
+            },
+      )
+    }
+  }, [tab])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const anchorId = pendingAnchorRef.current
@@ -168,9 +238,75 @@ export default function App() {
     return () => window.removeEventListener('resize', syncMaximized)
   }, [])
 
+  const showToast = (msg: ToastMessage, durationMs = 3800) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+    setToast(msg)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, durationMs)
+  }
+
   const notify = (type: 'ok' | 'err', text: string) => {
-    setToast({ type, text })
-    window.setTimeout(() => setToast(null), 3500)
+    showToast({ type, text }, type === 'err' ? 4500 : 3500)
+  }
+
+  const jumpToTab = (target: TabKey) => {
+    setTab(target)
+    if (target === 'audit' || target === 'logs' || target === 'tunnel') {
+      setUnreadAlerts((prev) =>
+        prev[target].count === 0
+          ? prev
+          : {
+              ...prev,
+              [target]: { count: 0, severity: 'warn', lastText: '', updatedAt: 0 },
+            },
+      )
+    }
+  }
+
+  const recordAnomaly = (source: AlertTabKey, severity: AlertSeverity, summary: string) => {
+    const now = Date.now()
+    const isViewing = tabRef.current === source
+    if (!isViewing) {
+      setUnreadAlerts((prev) => {
+        const cur = prev[source]
+        return {
+          ...prev,
+          [source]: {
+            count: Math.min(99, cur.count + 1),
+            severity: cur.count > 0 && cur.severity === 'err' ? 'err' : severity,
+            lastText: summary,
+            updatedAt: now,
+          },
+        }
+      })
+    }
+
+    const last = lastAlertToastRef.current[source]
+    const escalated = severity === 'err' && last.severity !== 'err'
+    if (!isViewing || severity === 'err') {
+      if (now - last.at >= 3200 || escalated) {
+        lastAlertToastRef.current[source] = { at: now, severity }
+        showToast(
+          {
+            type: severity,
+            text: summary,
+            actionLabel: isViewing ? undefined : ALERT_ACTION_LABELS[source],
+            onAction: isViewing
+              ? undefined
+              : () => {
+                  jumpToTab(source)
+                  setToast(null)
+                },
+          },
+          severity === 'err' ? 5600 : 4400,
+        )
+      }
+    }
   }
 
   const loadDeviceTrust = async () => {
@@ -214,8 +350,12 @@ export default function App() {
       setConfig(cfg)
       setConfigPath(cfgPath)
       setEngineState(st)
+      prevEngineLastErrRef.current = st.last_error || ''
       setEngineLogs(logs)
       setTunnelStatus(tSt)
+      tunnelBaselineReadyRef.current = true
+      prevTunnelLastLineRef.current = tSt.logs.length > 0 ? tSt.logs[tSt.logs.length - 1] : ''
+      prevTunnelLastErrRef.current = tSt.last_error || ''
       setDesktopIsAdmin(Boolean(dSet?.is_admin))
 
       await syncRuntimeData()
@@ -229,18 +369,94 @@ export default function App() {
     const offAudit = backend.onEvent('audit:event', (ev) => {
       const parsed = ev as AuditEvent
       setAuditEvents((prev) => [parsed, ...prev].slice(0, 400))
+      if (parsed.status === 'DEVICE_PENDING_APPROVAL') {
+        return
+      }
+      if (
+        parsed.decision === 'ERROR' ||
+        parsed.decision === 'DENY' ||
+        (parsed.status && parsed.status !== 'OK' && parsed.decision !== 'ALLOW')
+      ) {
+        const sev: AlertSeverity = parsed.decision === 'ERROR' ? 'err' : 'warn'
+        const targetLabel = `${parsed.module}.${parsed.tool}`
+        const summary =
+          sev === 'err'
+            ? `工具执行异常：${targetLabel}${parsed.status ? ` (${parsed.status})` : ''}`
+            : `审计拦截：${targetLabel}${parsed.status ? ` (${parsed.status})` : ''}`
+        recordAnomaly('audit', sev, summary)
+      }
     })
     const offHealth = backend.onEvent('health:update', (snap) => {
       setHealth(snap as HealthSnapshot)
     })
     const offEngineState = backend.onEvent('engine:state', (st) => {
-      setEngineState(st as EngineState)
+      const next = st as EngineState
+      setEngineState(next)
+      const nextErr = (next.last_error || '').trim()
+      if (nextErr && nextErr !== prevEngineLastErrRef.current) {
+        recordAnomaly('logs', 'err', `引擎异常：${nextErr}`)
+      }
+      prevEngineLastErrRef.current = nextErr
     })
     const offEngineLog = backend.onEvent('engine:log', (line) => {
-      setEngineLogs((prev) => [...prev.slice(-299), String(line)])
+      const text = String(line)
+      setEngineLogs((prev) => [...prev.slice(-299), text])
+      const anomaly = classifyEngineLogAnomaly(text)
+      if (anomaly && !anomaly.isStartupNotice) {
+        recordAnomaly('logs', anomaly.severity, anomaly.summary)
+      }
     })
     const offTunnel = backend.onEvent('tunnel:status', (st) => {
-      setTunnelStatus(st as TunnelStatus)
+      const next = st as TunnelStatus
+      setTunnelStatus(next)
+
+      const nextLogs = next.logs ?? []
+      const nextErr = (next.last_error || '').trim()
+
+      if (!tunnelBaselineReadyRef.current) {
+        tunnelBaselineReadyRef.current = true
+        prevTunnelLastLineRef.current = nextLogs.length > 0 ? nextLogs[nextLogs.length - 1] : ''
+        prevTunnelLastErrRef.current = nextErr
+        return
+      }
+
+      if (nextErr && nextErr !== prevTunnelLastErrRef.current) {
+        recordAnomaly('tunnel', 'err', `隧道异常：${nextErr}`)
+      }
+      prevTunnelLastErrRef.current = nextErr
+
+      if (nextLogs.length === 0) {
+        prevTunnelLastLineRef.current = ''
+        return
+      }
+
+      let newLines: string[] = []
+      const prevTail = prevTunnelLastLineRef.current
+      if (!prevTail) {
+        newLines = nextLogs.slice(-3)
+      } else {
+        const idx = nextLogs.lastIndexOf(prevTail)
+        if (idx >= 0) {
+          newLines = nextLogs.slice(idx + 1)
+        } else {
+          newLines = nextLogs.slice(-2)
+        }
+      }
+      prevTunnelLastLineRef.current = nextLogs[nextLogs.length - 1]
+
+      let worst: { severity: AlertSeverity; summary: string } | null = null
+      for (const l of newLines) {
+        const anomaly = classifyTunnelLogAnomaly(l)
+        if (!anomaly) continue
+        if (!worst || (anomaly.severity === 'err' && worst.severity !== 'err')) {
+          worst = { severity: anomaly.severity, summary: anomaly.summary }
+        } else if (anomaly.severity === worst.severity) {
+          worst = { severity: anomaly.severity, summary: anomaly.summary }
+        }
+      }
+      if (worst) {
+        recordAnomaly('tunnel', worst.severity, worst.summary)
+      }
     })
     const offPanic = backend.onEvent('panic:triggered', (reason) => {
       notify('err', `已触发紧急锁定: ${String(reason)}`)
@@ -389,6 +605,22 @@ export default function App() {
       ? `沙箱运行中 :${config?.server.port ?? 8765}`
       : '引擎已停止'
 
+  const alertBuckets: { key: AlertTabKey; bucket: UnreadAlertBucket }[] = [
+    { key: 'audit', bucket: unreadAlerts.audit },
+    { key: 'logs', bucket: unreadAlerts.logs },
+    { key: 'tunnel', bucket: unreadAlerts.tunnel },
+  ]
+  const totalUnreadAlerts = alertBuckets.reduce((sum, x) => sum + x.bucket.count, 0)
+  const topAlertEntry = alertBuckets
+    .filter((x) => x.bucket.count > 0)
+    .sort((a, b) => {
+      if (a.bucket.severity !== b.bucket.severity) {
+        return a.bucket.severity === 'err' ? -1 : 1
+      }
+      return b.bucket.updatedAt - a.bucket.updatedAt
+    })[0]
+  const topAlertSeverity: AlertSeverity = topAlertEntry?.bucket.severity ?? 'warn'
+
   return (
     <div className="neko-app-shell">
       {/* Persistent NekoRelay-style Left Sidebar with Masked Character Art */}
@@ -407,28 +639,54 @@ export default function App() {
         </div>
 
         <nav className="neko-rail" aria-label="主导航">
-          {navItems.map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              aria-current={tab === key ? 'page' : undefined}
-              onClick={() => setTab(key)}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span>{label}</span>
-              {key === 'audit' && auditEvents.length > 0 && (
-                <span
-                  className="ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-                  style={{
-                    background:
-                      tab === key ? 'rgba(255,255,255,0.24)' : 'var(--accent-soft)',
-                    color: tab === key ? '#ffffff' : 'var(--accent)',
-                  }}
-                >
-                  {auditEvents.length}
-                </span>
-              )}
-            </button>
-          ))}
+          {navItems.map(({ key, label, icon: Icon }) => {
+            const alertBucket =
+              key === 'audit' || key === 'logs' || key === 'tunnel' ? unreadAlerts[key] : null
+            const hasAlert = Boolean(alertBucket && alertBucket.count > 0)
+            return (
+              <button
+                key={key}
+                aria-current={tab === key ? 'page' : undefined}
+                onClick={() => jumpToTab(key)}
+                data-tooltip={
+                  hasAlert && alertBucket?.lastText
+                    ? `未读异常 (${alertBucket.count})：${alertBucket.lastText}`
+                    : undefined
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{label}</span>
+                {hasAlert && alertBucket ? (
+                  <span
+                    className={`neko-nav-badge ${
+                      tab === key
+                        ? 'is-active'
+                        : alertBucket.severity === 'err'
+                          ? 'is-err is-pulse'
+                          : 'is-warn is-pulse'
+                    }`}
+                  >
+                    <span className="neko-nav-badge-dot" aria-hidden="true" />
+                    {alertBucket.count >= 99 ? '99+' : alertBucket.count}
+                  </span>
+                ) : (
+                  key === 'audit' &&
+                  auditEvents.length > 0 && (
+                    <span
+                      className="ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                      style={{
+                        background:
+                          tab === key ? 'rgba(255,255,255,0.24)' : 'var(--accent-soft)',
+                        color: tab === key ? '#ffffff' : 'var(--accent)',
+                      }}
+                    >
+                      {auditEvents.length}
+                    </span>
+                  )
+                )}
+              </button>
+            )
+          })}
         </nav>
 
         <div className="neko-window-grip" aria-hidden="true" />
@@ -507,6 +765,20 @@ export default function App() {
           </div>
 
           <div className="neko-window-tools">
+            {totalUnreadAlerts > 0 && topAlertEntry && (
+              <button
+                type="button"
+                onClick={() => jumpToTab(topAlertEntry.key)}
+                className={`neko-topbar-alert ${
+                  topAlertSeverity === 'err' ? 'is-err' : 'is-warn'
+                }`}
+                data-tooltip-title={`未读异常 (${totalUnreadAlerts})`}
+                data-tooltip={`${topAlertEntry.bucket.lastText}\n点击立即前往「${TAB_LABELS[topAlertEntry.key]}」`}
+              >
+                <BellRing className="h-3.5 w-3.5 shrink-0" />
+                <span>异常 {totalUnreadAlerts >= 99 ? '99+' : totalUnreadAlerts}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowGuide(true)}
@@ -849,17 +1121,63 @@ export default function App() {
         )}
 
       {toast && (
-        <div className="neko-toast" role="status">
+        <div
+          className={`neko-toast ${
+            toast.type === 'err' ? 'is-err' : toast.type === 'warn' ? 'is-warn' : ''
+          }`}
+          role="status"
+        >
           <span
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-extrabold"
             style={{
-              background: toast.type === 'ok' ? 'var(--good-soft)' : 'var(--bad-soft)',
-              color: toast.type === 'ok' ? 'var(--good)' : 'var(--bad)',
+              background:
+                toast.type === 'ok'
+                  ? 'var(--good-soft)'
+                  : toast.type === 'warn'
+                    ? 'var(--warn-soft)'
+                    : 'var(--bad-soft)',
+              color:
+                toast.type === 'ok'
+                  ? 'var(--good)'
+                  : toast.type === 'warn'
+                    ? 'var(--warn)'
+                    : 'var(--bad)',
             }}
           >
-            {toast.type === 'ok' ? '✓' : '!'}
+            {toast.type === 'ok' ? (
+              '✓'
+            ) : toast.type === 'warn' ? (
+              <AlertTriangle className="h-3 w-3" />
+            ) : (
+              '!'
+            )}
           </span>
-          <span>{toast.text}</span>
+          <span className="min-w-0 flex-1 break-words">{toast.text}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={toast.onAction}
+              className="neko-toast-action shrink-0"
+            >
+              <span>{toast.actionLabel}</span>
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (toastTimerRef.current !== null) {
+                window.clearTimeout(toastTimerRef.current)
+                toastTimerRef.current = null
+              }
+              setToast(null)
+            }}
+            className="shrink-0 rounded-md p-0.5 opacity-60 transition hover:opacity-100"
+            style={{ color: 'var(--muted)', background: 'transparent', border: 'none', cursor: 'pointer' }}
+            aria-label="关闭通知"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

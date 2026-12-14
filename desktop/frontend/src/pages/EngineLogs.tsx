@@ -736,13 +736,19 @@ export default function EngineLogs({
 
                       {/* Level badge */}
                       <span
-                        className="mono shrink-0 mt-[1px] inline-flex items-center justify-center rounded px-1.5 py-[1px] text-[9.5px] font-bold tracking-wider"
-                        style={{
-                          background: badge.bg,
-                          color: badge.color,
-                          border: badge.border,
-                          minWidth: '34px',
-                        }}
+                        className={`mono shrink-0 mt-[1px] inline-flex items-center justify-center rounded px-1.5 py-[1px] text-[9.5px] font-bold tracking-wider ${
+                          item.level === 'info' ? 'neko-log-badge-info' : ''
+                        }`}
+                        style={
+                          item.level === 'info'
+                            ? { minWidth: '34px' }
+                            : {
+                                background: badge.bg,
+                                color: badge.color,
+                                border: badge.border,
+                                minWidth: '34px',
+                              }
+                        }
                       >
                         {item.levelText}
                       </span>

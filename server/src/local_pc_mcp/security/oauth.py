@@ -1819,7 +1819,7 @@ def _render_consent_html(
       <input type="hidden" id="machineIdInput" name="machine_id" value="{esc(machine_id)}">
 
       <div class="actions">
-        <button class="btn" type="submit" name="action" value="deny">拒绝</button>
+        <button class="btn" id="denyBtn" type="submit" name="action" value="deny" formnovalidate>拒绝</button>
         <button class="btn primary" id="approveBtn" type="submit" name="action" value="approve">确认并授权连接</button>
       </div>
     </main>
@@ -1844,6 +1844,17 @@ def _render_consent_html(
 
   const passInput = document.getElementById('passcode');
   const eyeBtn = document.getElementById('eyeBtn');
+  const approveSubmitBtn = document.getElementById('approveBtn');
+  if (passInput && approveSubmitBtn) {{
+    passInput.addEventListener('keydown', (e) => {{
+      if (e.key === 'Enter') {{
+        e.preventDefault();
+        if (!approveSubmitBtn.disabled) {{
+          approveSubmitBtn.click();
+        }}
+      }}
+    }});
+  }}
   const EYE_OPEN_SVG = '<svg class="eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
   const EYE_OFF_SVG = '<svg class="eye-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
   eyeBtn.onclick = () => {{
