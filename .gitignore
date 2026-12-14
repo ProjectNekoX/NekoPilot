@@ -3,21 +3,41 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
 server/.venv/
 server/build/
 server/dist/
 
 # Local secrets & runtime data
 config.yaml
+frpc.toml
 .env
 .env.*
+*.key
+*.pem
 logs/
+*.log
 .cache/
 sandbox_workspace/
 
 # Wails / Node / Go
 desktop/build/bin/
+desktop/*.exe
 desktop/frontend/node_modules/
 desktop/frontend/dist/
 desktop/frontend/wailsjs/
 desktop/frontend/package.json.md5
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+# Local reference & design assets
+assets/

@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -233,25 +233,6 @@ function levelBadgeStyle(level: LogLevel): { bg: string; color: string; border: 
         border: '1px solid var(--line)',
       }
   }
-}
-
-function rowStyle(level: LogLevel): CSSProperties {
-  if (level === 'err') {
-    return {
-      background: 'var(--bad-soft)',
-    }
-  }
-  if (level === 'warn') {
-    return {
-      background: 'var(--warn-soft)',
-    }
-  }
-  if (level === 'ok') {
-    return {
-      background: 'var(--good-soft)',
-    }
-  }
-  return {}
 }
 
 interface Props {
@@ -570,8 +551,7 @@ export default function TunnelLogPanel({ tunnelStatus, onNotify }: Props) {
                 return (
                   <div
                     key={item.index}
-                    className="group relative flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[1.55] transition-colors hover:bg-[var(--surface-soft)]"
-                    style={rowStyle(item.level)}
+                    className={`neko-log-row is-${item.level} group relative flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[1.55]`}
                   >
                     {/* Time column */}
                     {item.timeLabel && (

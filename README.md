@@ -26,16 +26,17 @@
 - **严格沙箱 + 可选 Turbo 无限制模式**：
   - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`、`system` 四大能力，支持单工具禁用与调用并发/速率限制。
   - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell` 与全屏截屏/OCR，同时依旧保留急停锁定、统一软删除与敏感信息脱敏防线。
-- **零依赖 Windows 原生视觉与 OCR**：
-  - `gui_screenshot` 与 `gui_ocr_window` 自动感知窗口遮挡状态，后台或被遮挡窗口优先通过 Win32 `PrintWindow` 后台采集，前台窗口走高速 `mss` 抓取。
+- **零依赖 Windows 原生视觉、OCR 与视觉桥接**：
+  - `gui_screenshot` 与 `gui_ocr_window` 自动感知窗口遮挡状态，后台或被遮挡窗口优先通过 Win32 `PrintWindow` 后台采集，前台窗口走高速 `mss` 抓取；支持 `copy_to_clipboard=true` 直接写入系统图像剪贴板。
   - 内置零外部依赖的 **WinRT 本地 OCR 引擎**，直接返回文字内容与窗口相对点击坐标 `(rel_x, rel_y)`。
+  - 新增 `fs_read_image`（本地图片读取）与 `gui_analyze_image`（支持 `.env` 配置 Gemini API / OpenAI 兼容接口 / 本地 Ollama VLM 的纯文本视觉桥接，未配置时自动回退本地 OCR），兼容过滤 `ImageContent` 的 Web 端 MCP 宿主。
 - **全链路安全与密钥隔离**：
-  - **`.env` 密钥隔离**：Python 端与 Go 桌面端统一将 MCP Token、OAuth 审批码与静态 Client Secret 写入 `.env`（支持进程环境变量优先覆盖），`config.yaml` 仅保存 `*_env` 变量名引用，旧版明文配置在加载时自动迁移。
+  - **`.env` 密钥隔离**：Python 端与 Go 桌面端统一将 MCP Token、OAuth 审批码、静态 Client Secret、网页额度凭据与视觉桥接密钥写入 `.env`（支持进程环境变量优先覆盖），`config.yaml` 仅保存 `*_env` 变量名引用，旧版明文配置在加载时自动迁移。
   - **原子写入与统一软删除**：`fs_write_file` 与 `fs_edit_file` 均采用同目录临时文件 + `fsync` + `os.replace` 原子替换；无论严格模式还是 Turbo 模式，开启 `soft_delete` 后删除均移入 `.mcp_trash` 或 `.cache/trash`（附原路径 `.meta.json` 元数据）。
   - **深度脱敏与进程隐私保护**：审计日志递归脱敏嵌套参数及文本内嵌凭据；`sys_list_processes` 即使在 Turbo 模式下也不自动暴露进程命令行，显式开启 `expose_process_cmdline` 后仍会对敏感参数自动打码。
 - **Wails v2 原生桌面控制端**：
-  - 无边框毛玻璃双主题 UI（晴空浅紫 / 暮紫星夜），支持最小化系统托盘与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
-  - 内置仪表盘、沙箱策略编辑器、实时审计日志（SSE 推送）、独立引擎运行日志台（`[stdout]` / `[stderr]` 精确分级着色 + `logs/server.log` 5MB 自动轮转）与公网隧道管理（Cloudflare Tunnel / FRP）。
+  - 无边框毛玻璃双主题 UI（浅色樱花粉 / 深色暮玫夜），支持最小化系统托盘、全局毛玻璃悬停提示、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
+  - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控与默认浏览器一键剪贴板捕获）、沙箱策略编辑器、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 改动）、结构化引擎运行日志台与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
 
 ---
 
@@ -69,7 +70,7 @@
 
 ---
 
-## 内置 MCP 工具一览（共 22 个）
+## 内置 MCP 工具一览（共 25 个）
 
 所有模块均可在 `config.yaml` 或桌面端「沙箱策略」页按模块或单工具粒度动态开关。
 
@@ -79,6 +80,7 @@
 | --- | --- | --- |
 | `fs_list_dir` | 递归列出目录结构（支持深度与隐藏文件控制） | 严格校验沙箱根别名与 `deny_globs` |
 | `fs_read_file` | 按行范围读取 UTF-8 文本文件 | 体积上限保护，自动拒绝二进制文件 |
+| `fs_read_image` | 读取本地图片（PNG/JPG/WebP 等）返回标准 `ImageContent`，可选附带 OCR 或写入图像剪贴板 | 校验沙箱边界与支持格式，自适应压缩；剪贴板复制受 `allow_clipboard` 管控 |
 | `fs_search_files` | 按文件名 Glob 与内容正则搜索文件 | 自动跳过隐藏目录、二进制与敏感文件 |
 | `fs_write_file` | 原子创建或覆写 UTF-8 文本文件 | 同目录临时文件 + `fsync` + `os.replace` |
 | `fs_edit_file` | 精确查找替换编辑文本文件 | 与写入共用原子写盘与体积上限校验 |
@@ -91,7 +93,7 @@
 | --- | --- | --- |
 | `term_list_rules` | 查看已配置的命令白名单模板与超时上限 | 只读 |
 | `term_exec` | 按白名单 `command_id` 执行命令（`shell=False`） | 校验子命令白名单、禁止危险参数、裁剪敏感环境变量、超时强杀进程树 |
-| `term_run_shell` | 执行任意 PowerShell / CMD 命令 | **仅 Turbo 模式注册**，实时流式回显与审计脱敏 |
+| `term_run_shell` | 执行任意 PowerShell / CMD 命令 | **仅 Turbo 模式注册**，实时流式回显、高危指令拦截与审计脱敏 |
 
 ### 桌面 GUI 与视觉 (`gui`)
 
@@ -99,12 +101,13 @@
 | --- | --- | --- |
 | `gui_list_windows` | 列出可见桌面窗口（含 `window_id`、标题、进程与坐标） | 严格模式下按 `allowed_windows` 过滤 |
 | `gui_focus_window` | 还原并聚焦指定窗口 | 校验窗口白名单 |
-| `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR | 遮挡窗口自动切换 `PrintWindow` 后台截屏 |
+| `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR 或写入图像剪贴板 | 遮挡窗口自动切换 `PrintWindow` 后台截屏 |
+| `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（Gemini / OpenAI 兼容 / 本地 Ollama VLM），未配置时自动回退 WinRT OCR |
 | `gui_ocr_window` | 调用本地 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，返回窗口相对坐标 `(rel_x, rel_y)` |
 | `gui_inspect_ui_tree` | 读取 Windows UI Automation 控件树及相对坐标 | 校验窗口白名单与最大深度 |
-| `gui_mouse_action` | 执行点击、双击、右键、移动、滚轮操作（支持 `background=true` 后台消息注入，不占主机光标） | 窗口相对坐标安全裁剪，禁止越界 |
-| `gui_keyboard_input` | 输入文本或发送组合键（支持 `background=true` 静默发送 `WM_CHAR`/`WM_KEYDOWN`） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 |
-| `gui_clipboard` | 读写本机纯文本剪贴板 | 需显式开启 `allow_clipboard`，受 `max_clipboard_chars` 截断限制 |
+| `gui_mouse_action` | 执行点击、双击、右键、移动、滚轮操作（支持 `background=true` 后台 UIA / Win32 静默操控，不占光标） | 窗口相对坐标安全裁剪，禁止越界 |
+| `gui_keyboard_input` | 输入文本或发送组合键（支持 `background=true` 静默输入） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 |
+| `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式 |
 
 ### 系统与应用管理 (`system`)
 
@@ -112,8 +115,9 @@
 | --- | --- | --- |
 | `sys_get_status` | 获取本机 CPU、内存、OS 版本与工作区磁盘状态 | 脱敏只读遥测 |
 | `sys_list_processes` | 列出运行中进程（支持名称过滤与仅看受管进程） | 默认隐藏命令行（Turbo 亦不自动暴露）；显式开启后仍自动脱敏敏感参数 |
-| `sys_launch_app` | 按别名启动桌面应用并追踪受管 PID | 严格校验 `allowed_apps`、参数开关与控制字符 |
-| `sys_close_app` | 优雅关闭受管或白名单应用进程（超时回退强杀） | 保护系统关键 PID 与引擎自身，校验进程 `create_time` 防 PID 复用误杀 |
+| `sys_launch_app` | 按别名启动桌面应用并追踪受管 PID（支持按需 `elevate=true` 提权） | 严格校验 `allowed_apps`、提权开关、参数开关与控制字符 |
+| `sys_close_app` | 优雅关闭受管或白名单应用进程（超时回退强杀） | 保护系统关键 PID 与引擎自身进程树，校验 `create_time` 防 PID 复用误杀 |
+| `sys_restart_engine` | 优雅重启 Python MCP 引擎并由桌面端自动拉起 | 需显式开启 `allow_engine_restart` |
 
 ---
 
@@ -235,7 +239,10 @@ cd desktop
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
 
 ### 已知限制与实用建议
-- **Web 网页端 Agent 无法查看截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下，建议让 Agent 优先调用 `gui_ocr_window`（返回纯文本与窗口相对点击坐标）或 `gui_inspect_ui_tree`，亦可使用 `gui_screenshot(..., include_ocr=True)` 读取文字坐标。
+- **Web 网页端 Agent 无法直接查看 `ImageContent` 截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下可采用三种方式：
+  1. 在 `.env` 中配置 `GEMINI_API_KEY`（或 `NEKOPILOT_VISION_BASE_URL` + `NEKOPILOT_VISION_MODEL`，兼容 OpenAI / 本地 Ollama VLM），直接调用 **`gui_analyze_image`** 以纯文本获取完整图像识别结果；
+  2. 调用 `fs_read_image(..., copy_to_clipboard=True)` 或 `gui_screenshot(..., copy_to_clipboard=True)` 将图片写入系统剪贴板后，在网页对话框按 `Ctrl+V` 直接粘贴；
+  3. 仅识别软件界面文字与按钮坐标时，优先调用 `gui_ocr_window` 或 `gui_inspect_ui_tree`。
 - **临时终端启动的应用随命令退出而关闭**：`term_exec` 与 `term_run_shell` 为防止僵尸进程均绑定了 Windows Job Object，命令结束时会自动回收其子进程树。如需启动常驻 GUI 或后台程序，请直接调用 **`sys_launch_app`**（独立进程组且自动纳入受管 PID 列表）。
 - **需要 UAC 管理员确认的应用（双层权限开关）**：
   - **沙箱策略开关**：默认拦截远程 `elevate=True` 调用（`ELEVATION_NOT_ALLOWED`）。可在「沙箱策略 → System」按需开启全局 `allow_elevated_launch` 或针对单个白名单应用开启 `allow_elevate`。
@@ -258,19 +265,20 @@ NekoPilot/
 │   │   ├── runtime.py           # 运行态、急停锁、受管进程防复用追踪
 │   │   ├── server.py            # 双端口装配、无状态 HTTP 与日志分流
 │   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
-│   │   ├── modules/             # filesystem / terminal / gui / system 工具实现
+│   │   ├── modules/             # filesystem / terminal / gui / system / image_utils 工具实现
 │   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / guards
-│   └── tests/                   # 46 项安全、沙箱、OAuth、改动追踪与模块单元测试
+│   └── tests/                   # 67+ 项安全、沙箱、OAuth、视觉桥接与模块单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
     ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
     ├── build.ps1                # 一键构建脚本
     ├── internal/
     │   ├── configstore/         # 配置读写、.env 密钥隔离与自动迁移
     │   ├── supervisor/          # Python 子进程守护与 server.log 5MB 轮转
-    │   ├── tunnelmgr/           # Cloudflare / FRP 隧道托管与域名提取
+    │   ├── tunnelmgr/           # Cloudflare / FRP 隧道托管、本机探测与日志管理
+    │   ├── webquota/            # Claude / ChatGPT Codex / Gemini 网页端额度监控与凭据捕获
     │   ├── adminclient/         # 本地管理面 API 客户端
-    │   └── gitinfo/             # 本地 Git 状态、Diff 与版本更新日志解析
-    │   └── winnative/           # Windows 全局热键与窗口原语
+    │   ├── gitinfo/             # 本地 Git 状态、Diff 与版本更新日志解析
+    │   └── winnative/           # Windows 全局热键、提权自启与窗口原语
     └── frontend/                # React 18 + TypeScript + TailwindCSS + Vite UI
 ```
 
@@ -279,10 +287,10 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（41 项）
+# 运行 Python 后端单元测试（67 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
-# 运行 Go 桌面端单元测试（11 项）与静态检查
+# 运行 Go 桌面端单元测试（36 项）与静态检查
 cd desktop
 go test -count=1 -v ./internal/...
 go vet ./...
