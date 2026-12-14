@@ -527,6 +527,17 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 func CuratedReleases() []ReleaseEntry {
 	return []ReleaseEntry{
 		{
+			Version: "0.9.3",
+			Date:    "2026-12",
+			Title:   "MCP 自省规范、回收站清空管理、交互式引导与流光操控提醒",
+			Highlights: []string{
+				"新增只读自省工具 sys_get_capabilities 与预置 Prompt nekopilot_usage_guide，向云端与本地智能体统一输出能力快照、服务端本地日期及 5 条核心调用规范（当日工作区子目录、临时终端生命周期隔离、Web 视觉回退等）",
+				"实时审计「回收站」新增「清空回收站」与单项「彻底删除」管理能力（支持递归体积统计与防越权校验），并重排回收站与 Git 改动空态为满高视图及最近提交速览",
+				"新增只读交互式功能引导（InteractiveTour），升级全局异常未读提醒徽标、毛玻璃流光屏幕操控边框提醒，以及免确认码一键拒绝 OAuth 授权",
+				"网页端额度监控前端自动轮询提速至 30 秒（保持后端 5 分钟缓存 TTL）；修复主动重启引擎时的进程清理竞态误报，并将 Turbo 启动提醒移出异常计数",
+			},
+		},
+		{
 			Version: "0.9.2",
 			Date:    "2026-12",
 			Title:   "网页端额度监控、本地图片视觉桥接与结构化日志控制台",
@@ -627,7 +638,7 @@ func GetRepoCommits(dir string, limit int) []GitCommitSummary {
 func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	res := AppChangelog{
-		CurrentVersion: "0.9.2",
+		CurrentVersion: "0.9.3",
 		RepoDir:        cleanDir,
 		Releases:       CuratedReleases(),
 		Commits:        []GitCommitSummary{},

@@ -6,7 +6,7 @@
 
 **安全可控的本地电脑操控 MCP 服务器与 Windows 原生桌面控制端**
 
-[![Version](https://img.shields.io/badge/VERSION-v0.9.2-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
+[![Version](https://img.shields.io/badge/VERSION-v0.9.3-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
 [![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-8EC5FC?style=for-the-badge&labelColor=555555)](#环境要求)
 [![Python](https://img.shields.io/badge/PYTHON-3.11%2B-A7F3D0?style=for-the-badge&logo=python&logoColor=white&labelColor=555555)](server/pyproject.toml)
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
@@ -233,8 +233,8 @@ cd desktop
 
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
-- **改动审查、一键回滚与回收站还原**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并一键还原误删文件；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`) 与本地提交记录（选中提交可查看完整 Commit Diff）。
-- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.2`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
+- **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交可查看完整 Commit Diff）。
+- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.3`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
@@ -259,7 +259,7 @@ cd desktop
 NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
-│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.2)
+│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.3)
 │   ├── src/local_pc_mcp/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
@@ -268,7 +268,7 @@ NekoPilot/
 │   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
 │   │   ├── modules/             # filesystem / terminal / gui / system / image_utils 工具实现
 │   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / guards
-│   └── tests/                   # 67+ 项安全、沙箱、OAuth、视觉桥接与模块单元测试
+│   └── tests/                   # 69+ 项安全、沙箱、OAuth、视觉桥接与模块单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
     ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
     ├── build.ps1                # 一键构建脚本
@@ -288,10 +288,10 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（67 passed, 2 skipped）
+# 运行 Python 后端单元测试（69 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
-# 运行 Go 桌面端单元测试（36 项）与静态检查
+# 运行 Go 桌面端单元测试（37 项）与静态检查
 cd desktop
 go test -count=1 -v ./internal/...
 go vet ./...
@@ -304,6 +304,12 @@ cd frontend
 ---
 
 ## 版本记录
+
+### v0.9.3
+- **MCP 能力自省与调用规范**：新增只读工具 `sys_get_capabilities` 与预置 Prompt `nekopilot_usage_guide`，向云端及本地 Agent 统一返回当前能力快照、服务端本地日期及 5 条核心调用规范（按日期建立工作区子目录、临时终端 Job Object 生命周期与 `sys_launch_app` 区分、Web 宿主纯文本视觉回退、局部编辑与软删除保护、安全透明回显）。
+- **回收站清空与审计空态重构**：新增管理面接口 `POST /admin/trash/empty` 与 `POST /admin/trash/delete`（含递归目录体积统计、防越权路径校验与审计入账）；回收站界面支持搜索、来源筛选、空间占用展示、单项彻底删除与一键清空；回收站与 Git 改动工作区干净态升级为满高布局，Git 视图支持最近提交速览直达 Commit Diff。
+- **交互引导、异常提醒与流光操控反馈**：新增只读交互式功能引导（`InteractiveTour`）；新增全局未读异常提醒徽标（修复顶栏异常胶囊样式溢出）、升级流光毛玻璃屏幕操控边框提醒；OAuth 授权页支持免确认码一键拒绝。
+- **监控与稳定性优化**：网页端额度监控前端自动轮询调整为 30 秒（后端维持 5 分钟缓存 TTL）；修复 `Supervisor.Stop()` 主动停止/重启引擎时的进程清理竞态误报，并将 Turbo 模式启动提醒移出异常计数。
 
 ### v0.9.2
 - **网页端额度监控**：总览页新增 Claude / ChatGPT Codex / Gemini 动态多窗口额度监控卡片，支持默认浏览器一键网页获取 + 剪贴板智能解析凭据并自动切回应用聚焦，内置 Gemini Cookie 自动续期保活。
