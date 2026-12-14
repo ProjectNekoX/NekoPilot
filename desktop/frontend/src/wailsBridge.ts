@@ -19,6 +19,8 @@ import type {
   ReviewAllResult,
   ReviewResult,
   RollbackResult,
+  TrashDeleteResult,
+  TrashEmptyResult,
   TrashItem,
   TrashRestoreResult,
   TunnelDiscoveryResult,
@@ -76,6 +78,8 @@ interface WailsAppBinding {
   ReviewAllFileChanges(): Promise<ReviewAllResult>
   ListTrashItems(): Promise<TrashItem[]>
   RestoreTrashItem(trashPath: string): Promise<TrashRestoreResult>
+  DeleteTrashItem(trashPath: string): Promise<TrashDeleteResult>
+  EmptyTrash(): Promise<TrashEmptyResult>
   GetRepoRoot(): Promise<string>
   GetWorkspaceGitChanges(dirPath: string): Promise<GitRepoChanges>
   GetWorkspaceGitFileDiff(dirPath: string, filePath: string): Promise<GitDiffResult>
@@ -177,6 +181,8 @@ export const backend = {
   reviewAllFileChanges: () => getApp().ReviewAllFileChanges(),
   listTrashItems: () => getApp().ListTrashItems(),
   restoreTrashItem: (trashPath: string) => getApp().RestoreTrashItem(trashPath),
+  deleteTrashItem: (trashPath: string) => getApp().DeleteTrashItem(trashPath),
+  emptyTrash: () => getApp().EmptyTrash(),
   getRepoRoot: () => getApp().GetRepoRoot(),
   getWorkspaceGitChanges: (dirPath = '') => getApp().GetWorkspaceGitChanges(dirPath),
   getWorkspaceGitFileDiff: (dirPath: string, filePath: string) =>

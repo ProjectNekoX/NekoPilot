@@ -498,6 +498,62 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         )
         return JSONResponse(res)
 
+    async def trash_delete(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        trash_path = str(body.get("trash_path", "")).strip()
+        if not trash_path:
+            return JSONResponse({"error": "MISSING_TRASH_PATH"}, status_code=400)
+        roots = runtime.config.resolved_allowed_roots()
+        try:
+            res = runtime.changes.delete_trash_item(trash_path, roots)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except OSError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="filesystem",
+            tool="trash_delete",
+            args={"trash_path": res["trash_path"], "freed_bytes": res["freed_bytes"]},
+            decision="ALLOW",
+            status="DELETED",
+            duration_ms=0.0,
+            message=f"Permanently deleted trash item ({res['freed_bytes']} bytes freed).",
+        )
+        return JSONResponse(res)
+
+    async def trash_empty(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        roots = runtime.config.resolved_allowed_roots()
+        res = runtime.changes.empty_trash(roots)
+        if res["removed_items"] > 0:
+            runtime.audit.record_sync(
+                client_id="admin",
+                module="filesystem",
+                tool="trash_empty",
+                args={
+                    "removed_items": res["removed_items"],
+                    "freed_bytes": res["freed_bytes"],
+                    "skipped_items": res["skipped_items"],
+                },
+                decision="ALLOW",
+                status="EMPTIED",
+                duration_ms=0.0,
+                message=(
+                    f"Emptied trash: {res['removed_items']} item(s) permanently deleted "
+                    f"({res['freed_bytes']} bytes freed)."
+                ),
+            )
+        return JSONResponse(res)
+
     async def audit_stream(request: Request):
         if err := _auth_guard(request):
             return err
@@ -579,5 +635,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/changes/review-all", changes_review_all, methods=["POST"]),
         Route("/admin/trash/list", trash_list, methods=["GET"]),
         Route("/admin/trash/restore", trash_restore, methods=["POST"]),
+        Route("/admin/trash/delete", trash_delete, methods=["POST"]),
+        Route("/admin/trash/empty", trash_empty, methods=["POST"]),
     ]
     return Starlette(routes=routes)

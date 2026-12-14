@@ -1,19 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowRight,
   Calendar,
   CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileDiff,
+  FileText,
+  Folder,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
+  HardDrive,
   Loader2,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
 import type {
@@ -193,7 +199,11 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   // 3. Trash items
   const [trashItems, setTrashItems] = useState<TrashItem[]>([])
   const [loadingTrash, setLoadingTrash] = useState(false)
+  const [trashSourceFilter, setTrashSourceFilter] = useState<'all' | 'workspace' | 'cache'>('all')
+  const [trashQuery, setTrashQuery] = useState('')
   const [restoringPath, setRestoringPath] = useState<string | null>(null)
+  const [deletingTrashPath, setDeletingTrashPath] = useState<string | null>(null)
+  const [emptyingTrash, setEmptyingTrash] = useState(false)
   const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
 
@@ -234,6 +244,34 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     () => changes.find((c) => c.id === selectedChangeId) ?? null,
     [changes, selectedChangeId],
   )
+
+  const trashStats = useMemo(() => {
+    let totalBytes = 0
+    let workspaceCount = 0
+    let cacheCount = 0
+    let dirCount = 0
+    for (const item of trashItems) {
+      totalBytes += item.size_bytes || 0
+      if (item.source === 'cache_trash') cacheCount++
+      else workspaceCount++
+      if (item.is_dir) dirCount++
+    }
+    return { totalBytes, workspaceCount, cacheCount, dirCount }
+  }, [trashItems])
+
+  const filteredTrashItems = useMemo(() => {
+    const q = trashQuery.trim().toLowerCase()
+    return trashItems.filter((item) => {
+      if (trashSourceFilter === 'workspace' && item.source === 'cache_trash') return false
+      if (trashSourceFilter === 'cache' && item.source !== 'cache_trash') return false
+      if (!q) return true
+      return (
+        (item.original_path || '').toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.source.toLowerCase().includes(q)
+      )
+    })
+  }, [trashItems, trashSourceFilter, trashQuery])
 
   const gitDirPresets = useMemo(() => {
     const list: { label: string; path: string }[] = []
@@ -658,6 +696,61 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     })
   }
 
+  const handleDeleteTrashItem = (item: TrashItem) => {
+    setConfirmState({
+      title: '确认彻底删除该回收站条目？',
+      description: '将从本地回收站永久移除该条目及其还原元数据，删除后无法再通过回收站恢复。',
+      detail: `${item.original_path || item.name} (${item.is_dir ? `文件夹 · ${formatBytes(item.size_bytes)}` : formatBytes(item.size_bytes)})`,
+      confirmLabel: '彻底删除',
+      tone: 'danger',
+      onConfirm: async () => {
+        setDeletingTrashPath(item.trash_path)
+        try {
+          const res = await backend.deleteTrashItem(item.trash_path)
+          onNotify('ok', `已彻底删除回收站条目（释放 ${formatBytes(res.freed_bytes)}）`)
+          await loadTrash({ silent: true })
+          await loadChanges({ silent: true })
+          onReload()
+        } finally {
+          setDeletingTrashPath(null)
+        }
+      },
+    })
+  }
+
+  const handleEmptyTrash = () => {
+    if (trashItems.length === 0 || emptyingTrash) return
+    setConfirmState({
+      title: '确认清空全部回收站？',
+      description:
+        '将永久删除工作区 .mcp_trash 与 .cache/trash 中的所有软删除文件、文件夹及还原元数据，此操作不可撤销。',
+      detail: `共 ${trashItems.length} 项（工作区 ${trashStats.workspaceCount} 项 · 外部 ${trashStats.cacheCount} 项 · 占用 ${formatBytes(trashStats.totalBytes)}）`,
+      confirmLabel: '确认清空',
+      tone: 'danger',
+      onConfirm: async () => {
+        setEmptyingTrash(true)
+        try {
+          const res = await backend.emptyTrash()
+          const skipHint = res.skipped_items > 0 ? `，跳过 ${res.skipped_items} 项占用中文件` : ''
+          onNotify(
+            'ok',
+            `已清空回收站：移除 ${res.removed_items} 项，释放 ${formatBytes(res.freed_bytes)}${skipHint}`,
+          )
+          await loadTrash({ silent: true })
+          await loadChanges({ silent: true })
+          onReload()
+        } finally {
+          setEmptyingTrash(false)
+        }
+      },
+    })
+  }
+
+  const handleJumpToCommit = (commitHash: string) => {
+    setSelectedCommitHash(commitHash)
+    setGitView('commits')
+  }
+
   const handlePickGitDir = async () => {
     try {
       const picked = await backend.pickWorkspaceDirectory()
@@ -726,7 +819,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   }
 
   return (
-    <div className="space-y-3.5 pb-4">
+    <div className="flex min-h-full flex-col gap-3.5 pb-4">
       {/* Header + Sub-tabs */}
       <div id="tour-audit-tabs" className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -1336,77 +1429,314 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         </div>
       )}
 
-      {/* Sub-tab 3: Soft-Deleted Trash Restore */}
+      {/* Sub-tab 3: Soft-Deleted Trash Restore & Empty */}
       {subTab === 'trash' && (
-        <div className="neko-card relative overflow-hidden p-0">
-          {loadingTrash && <div className="neko-loading-bar" />}
-          <div
-            className="flex items-center justify-between px-4 py-2.5 text-[11px] font-bold"
-            style={{
-              background: 'var(--surface-soft)',
-              borderBottom: '1px solid var(--line)',
-              color: 'var(--muted)',
-            }}
-          >
-            <span>受控回收站条目（工作区 .mcp_trash 与 .cache/trash）</span>
-            <span>{loadingTrash ? '扫描中...' : `共 ${trashItems.length} 项`}</span>
-          </div>
-          <div className="max-h-[60vh] overflow-y-auto p-2 space-y-1.5">
-            {trashItems.length === 0 ? (
-              <div className="py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                回收站为空，所有通过 fs_delete_file 软删除的文件都会保存在这里供随时还原
+        <div className="flex flex-1 flex-col gap-3">
+          {/* Top Filter, Storage Stats & Empty Trash Toolbar */}
+          <div className="neko-card flex flex-wrap items-center justify-between gap-2.5 py-2.5 px-3.5 text-xs">
+            <div className="flex flex-1 flex-wrap items-center gap-2 min-w-[220px]">
+              <div className="relative flex-1 min-w-[180px] max-w-[340px]">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
+                  style={{ color: 'var(--muted)' }}
+                />
+                <input
+                  value={trashQuery}
+                  onChange={(e) => setTrashQuery(e.target.value)}
+                  placeholder="搜索原路径、文件名或来源..."
+                  className="neko-input neko-input-with-icon w-full"
+                />
               </div>
-            ) : (
-              trashItems.map((item) => (
-                <div
-                  key={item.trash_path}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
-                  style={{
-                    background: 'var(--surface-soft)',
-                    border: '1px solid var(--line)',
-                  }}
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        {item.source === 'cache_trash' ? '外部回收站' : item.source}
-                      </span>
-                      <span className="mono font-bold truncate select-text">
-                        {item.original_path || item.name}
-                      </span>
+
+              <div className="neko-modes shrink-0">
+                {(
+                  [
+                    ['all', `全部 (${trashItems.length})`],
+                    ['workspace', `工作区 (${trashStats.workspaceCount})`],
+                    ['cache', `外部 (${trashStats.cacheCount})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={trashSourceFilter === key}
+                    onClick={() => setTrashSourceFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span
+                className="mono inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                style={{
+                  background: 'var(--surface-soft)',
+                  border: '1px solid var(--line)',
+                  color: 'var(--muted)',
+                }}
+                data-tooltip="工作区 .mcp_trash 与 .cache/trash 合计占用空间"
+              >
+                <HardDrive className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+                占用 {formatBytes(trashStats.totalBytes)}
+              </span>
+
+              <button
+                type="button"
+                disabled={trashItems.length === 0 || emptyingTrash}
+                onClick={handleEmptyTrash}
+                className="neko-btn neko-btn-soft py-1.5 px-3 text-xs"
+                style={
+                  trashItems.length > 0
+                    ? {
+                        color: 'var(--bad)',
+                        borderColor: 'rgba(220, 53, 69, 0.32)',
+                        background: 'var(--bad-soft)',
+                      }
+                    : undefined
+                }
+                data-tooltip={
+                  trashItems.length === 0
+                    ? '当前回收站为空'
+                    : '永久删除所有受控回收站中的文件与还原元数据'
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {emptyingTrash ? '清空中...' : '清空回收站'}
+              </button>
+            </div>
+          </div>
+
+          {/* Full-Height Trash Items Card */}
+          <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[380px]">
+            {loadingTrash && <div className="neko-loading-bar" />}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-bold"
+              style={{
+                background: 'var(--surface-soft)',
+                borderBottom: '1px solid var(--line)',
+                color: 'var(--muted)',
+              }}
+            >
+              <span>受控回收站条目（工作区 .mcp_trash 与 .cache/trash）</span>
+              <span>
+                {loadingTrash
+                  ? '扫描中...'
+                  : filteredTrashItems.length === trashItems.length
+                    ? `共 ${trashItems.length} 项 · ${formatBytes(trashStats.totalBytes)}`
+                    : `显示 ${filteredTrashItems.length} / ${trashItems.length} 项`}
+              </span>
+            </div>
+
+            <div className="flex flex-1 flex-col overflow-y-auto p-3">
+              {trashItems.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4 py-8 text-center">
+                  <div
+                    className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                    style={{
+                      background: 'var(--good-soft)',
+                      color: 'var(--good)',
+                      border: '1px solid rgba(14, 165, 122, 0.24)',
+                    }}
+                  >
+                    <ShieldCheck className="h-6 w-6" />
+                  </div>
+                  <div className="max-w-md space-y-1">
+                    <div className="text-[14px] font-bold">回收站干净整洁，暂无待处理条目</div>
+                    <p className="m-0 text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>
+                      AI 通过 <code className="mono font-semibold">fs_delete_file</code> 删除的文件与文件夹默认会先移入受控回收站，确认无误后再清理，避免误删丢失。
+                    </p>
+                  </div>
+                  <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+                    <div className="neko-subbox p-3 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                        <Folder className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                        工作区回收站
+                      </div>
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                        工作区内的删除条目暂存在 <code className="mono">.mcp_trash</code>，随时可还原至原目录。
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--muted)' }}>
-                      <span>删除时间: {formatLocalDateTime(item.deleted_at)}</span>
-                      <span>
-                        大小: {item.is_dir ? '文件夹' : formatBytes(item.size_bytes)}
-                      </span>
-                      <span className="mono truncate max-w-[340px]" data-tooltip={item.trash_path}>
-                        暂存: {item.name}
-                      </span>
+                    <div className="neko-subbox p-3 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                        <HardDrive className="h-3.5 w-3.5" style={{ color: 'var(--accent-2)' }} />
+                        外部统一回收站
+                      </div>
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                        Turbo 外部路径删除统一收纳至 <code className="mono">.cache/trash</code> 并附带原路径元数据。
+                      </div>
+                    </div>
+                    <div className="neko-subbox p-3 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                        <RotateCcw className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
+                        可还原可清空
+                      </div>
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                        支持单条一键还原、单项彻底删除或一键清空全部，所有操作均记入审计流水。
+                      </div>
                     </div>
                   </div>
+                </div>
+              ) : filteredTrashItems.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-center text-xs">
+                  <span style={{ color: 'var(--muted)' }}>当前筛选条件下没有匹配的回收站条目</span>
                   <button
                     type="button"
-                    disabled={!item.can_restore || restoringPath === item.trash_path}
-                    onClick={() => handleRestoreTrash(item)}
-                    className="neko-btn neko-btn-primary py-1.5 px-3 text-xs shrink-0"
+                    onClick={() => {
+                      setTrashQuery('')
+                      setTrashSourceFilter('all')
+                    }}
+                    className="neko-btn neko-btn-soft py-1 px-3 text-xs"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {restoringPath === item.trash_path ? '还原中...' : '一键还原'}
+                    重置筛选
                   </button>
                 </div>
-              ))
-            )}
+              ) : (
+                <div className="space-y-2">
+                  {filteredTrashItems.map((item) => {
+                    const isRestoring = restoringPath === item.trash_path
+                    const isDeleting = deletingTrashPath === item.trash_path
+                    const rowBusy = isRestoring || isDeleting || emptyingTrash
+                    return (
+                      <div
+                        key={item.trash_path}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-xs transition"
+                        style={{
+                          background: 'var(--surface-soft)',
+                          border: '1px solid var(--line)',
+                        }}
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <div
+                            className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                            style={{
+                              background: item.is_dir ? 'var(--warn-soft)' : 'var(--accent-soft)',
+                              color: item.is_dir ? 'var(--warn)' : 'var(--accent)',
+                            }}
+                          >
+                            {item.is_dir ? (
+                              <Folder className="h-4 w-4" />
+                            ) : (
+                              <FileText className="h-4 w-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0"
+                                style={{
+                                  background:
+                                    item.source === 'cache_trash'
+                                      ? 'var(--warn-soft)'
+                                      : 'var(--accent-soft)',
+                                  color:
+                                    item.source === 'cache_trash'
+                                      ? 'var(--warn)'
+                                      : 'var(--accent)',
+                                }}
+                              >
+                                {item.source === 'cache_trash' ? '外部回收站' : item.source}
+                              </span>
+                              <span
+                                className="mono font-bold truncate select-text"
+                                data-tooltip={item.original_path || item.name}
+                              >
+                                {item.original_path || item.name}
+                              </span>
+                            </div>
+                            <div
+                              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]"
+                              style={{ color: 'var(--muted)' }}
+                            >
+                              <span>删除时间: {formatLocalDateTime(item.deleted_at)}</span>
+                              <span>
+                                类型/大小:{' '}
+                                {item.is_dir
+                                  ? `文件夹 (${formatBytes(item.size_bytes)})`
+                                  : formatBytes(item.size_bytes)}
+                              </span>
+                              <span
+                                className="mono truncate max-w-[340px]"
+                                data-tooltip={item.trash_path}
+                              >
+                                暂存: {item.name}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={!item.can_restore || rowBusy}
+                            onClick={() => handleRestoreTrash(item)}
+                            className="neko-btn neko-btn-primary py-1.5 px-3 text-xs"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {isRestoring ? '还原中...' : '一键还原'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleDeleteTrashItem(item)}
+                            className="neko-btn neko-btn-soft py-1.5 px-2.5 text-xs"
+                            style={{ color: 'var(--bad)' }}
+                            data-tooltip="从回收站永久删除该条目"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {isDeleting ? '删除中...' : '彻底删除'}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Grounded Protection & Storage Footer */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11px]"
+              style={{
+                background: 'var(--surface-soft)',
+                borderTop: '1px solid var(--line)',
+                color: 'var(--muted)',
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    background:
+                      config?.modules?.filesystem?.soft_delete !== false
+                        ? 'var(--good-soft)'
+                        : 'var(--warn-soft)',
+                    color:
+                      config?.modules?.filesystem?.soft_delete !== false
+                        ? 'var(--good)'
+                        : 'var(--warn)',
+                  }}
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {config?.modules?.filesystem?.soft_delete !== false
+                    ? '软删除保护已开启'
+                    : '软删除保护已关闭'}
+                </span>
+                <span>
+                  工作区 {trashStats.workspaceCount} 项 · 外部 {trashStats.cacheCount} 项
+                  {trashStats.dirCount > 0 ? ` · 含 ${trashStats.dirCount} 个文件夹` : ''}
+                </span>
+              </div>
+              <span>还原或清空操作均会自动写入本地审计流水</span>
+            </div>
           </div>
         </div>
       )}
 
       {/* Sub-tab 4: Workspace Git Diff & Commit History */}
       {subTab === 'git' && (
-        <div className="space-y-3">
+        <div className="flex flex-1 flex-col gap-3">
           <div className="neko-card flex flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
             <span className="font-semibold shrink-0">检查仓库:</span>
             {gitDirPresets.length > 0 && (
@@ -1475,99 +1805,284 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
           </div>
 
           {gitStatus && !gitStatus.is_git_repo ? (
-            <div className="neko-card py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-              {gitStatus.error || '当前选择的目录不是 Git 仓库，可点击上方「选择目录」切换任意本地 Git 项目'}
+            <div className="neko-card flex flex-1 flex-col items-center justify-center gap-3 py-14 text-center text-xs min-h-[380px]">
+              <div
+                className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                style={{ background: 'var(--surface-soft)', color: 'var(--muted)' }}
+              >
+                <GitBranch className="h-6 w-6" />
+              </div>
+              <div className="font-bold text-sm">当前目录不是 Git 仓库</div>
+              <div className="max-w-md" style={{ color: 'var(--muted)' }}>
+                {gitStatus.error || '可点击下方或右上角「选择目录」切换任意本地 Git 项目进行改动检查'}
+              </div>
+              <button
+                type="button"
+                onClick={handlePickGitDir}
+                className="neko-btn neko-btn-primary py-1.5 px-3.5 text-xs"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> 选择本地 Git 目录
+              </button>
             </div>
           ) : gitView === 'working' ? (
-            <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
-              <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">
-                {loadingGit && <div className="neko-loading-bar" />}
+            (() => {
+              const isWorkingClean = Boolean(gitStatus && gitStatus.files.length === 0)
+              return (
                 <div
-                  className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
-                  style={{
-                    background: 'var(--surface-soft)',
-                    borderBottom: '1px solid var(--line)',
-                    color: 'var(--muted)',
-                  }}
+                  className={`grid flex-1 grid-cols-1 gap-3.5 lg:grid-cols-12 ${
+                    isWorkingClean ? 'items-stretch' : 'items-start'
+                  }`}
                 >
-                  <span>未提交变动文件 ({gitStatus?.files?.length ?? 0})</span>
-                  {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
-                </div>
-                <div className="max-h-[54vh] overflow-y-auto">
-                  {!gitStatus || gitStatus.files.length === 0 ? (
-                    <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                      工作区干净，暂无未提交改动
+                  <div
+                    className={`neko-card relative flex flex-col overflow-hidden p-0 lg:col-span-4 ${
+                      isWorkingClean ? 'min-h-[380px]' : 'lg:sticky lg:top-0'
+                    }`}
+                  >
+                    {loadingGit && <div className="neko-loading-bar" />}
+                    <div
+                      className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+                      style={{
+                        background: 'var(--surface-soft)',
+                        borderBottom: '1px solid var(--line)',
+                        color: 'var(--muted)',
+                      }}
+                    >
+                      <span>未提交变动文件 ({gitStatus?.files?.length ?? 0})</span>
+                      {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
                     </div>
-                  ) : (
-                    gitStatus.files.map((f) => {
-                      const badge = gitStatusBadge(f.status)
-                      const active = selectedGitFile === f.path
-                      return (
-                        <button
-                          key={f.path}
-                          type="button"
-                          onClick={() => setSelectedGitFile(f.path)}
-                          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition"
-                          style={{
-                            background: active ? 'var(--accent-soft)' : 'transparent',
-                            borderBottom: '1px solid var(--line)',
-                          }}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-                              style={{ background: badge.bg, color: badge.color }}
-                            >
-                              {badge.label}
-                            </span>
-                            <span className="mono truncate text-[11.5px]" data-tooltip={f.path}>
-                              {f.path}
-                            </span>
+                    <div
+                      className={
+                        isWorkingClean
+                          ? 'flex flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
+                          : 'max-h-[54vh] overflow-y-auto'
+                      }
+                    >
+                      {!gitStatus || gitStatus.files.length === 0 ? (
+                        <>
+                          <div
+                            className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                            style={{
+                              background: 'var(--good-soft)',
+                              color: 'var(--good)',
+                              border: '1px solid rgba(14, 165, 122, 0.24)',
+                            }}
+                          >
+                            <CheckCircle2 className="h-5 w-5" />
                           </div>
-                          {(f.additions > 0 || f.deletions > 0) && (
-                            <span className="mono shrink-0 text-[10.5px] font-bold">
-                              <span style={{ color: 'var(--good)' }}>+{f.additions}</span>{' '}
-                              <span style={{ color: 'var(--bad)' }}>-{f.deletions}</span>
-                            </span>
+                          <div className="space-y-1">
+                            <div className="text-[13.5px] font-bold">工作区完全干净</div>
+                            <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                              暂无未提交修改、暂存改动或未跟踪文件，当前代码与最新提交保持一致。
+                            </div>
+                          </div>
+                          {gitStatus?.is_git_repo && (
+                            <div
+                              className="mono rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                              style={{
+                                background: 'var(--surface-soft)',
+                                border: '1px solid var(--line)',
+                                color: 'var(--muted)',
+                              }}
+                            >
+                              {gitStatus.branch} @ {gitStatus.head_short}
+                            </div>
                           )}
-                        </button>
-                      )
-                    })
-                  )}
-                </div>
-              </div>
-
-              <div className="neko-card relative space-y-2.5 overflow-hidden lg:col-span-8">
-                {loadingGitDiff && gitFileDiff && <PanelLoadingOverlay label="正在刷新 Git Diff..." />}
-                {selectedGitFile ? (
-                  <>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <code className="mono font-bold break-all select-text">{selectedGitFile}</code>
-                      <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                        工作区对比 HEAD
-                      </span>
+                          {gitCommits.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setGitView('commits')}
+                              className="neko-btn neko-btn-soft mt-1 py-1.5 px-3 text-xs"
+                            >
+                              <GitCommitHorizontal className="h-3.5 w-3.5" />
+                              浏览 {gitCommits.length} 条提交记录
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        gitStatus.files.map((f) => {
+                          const badge = gitStatusBadge(f.status)
+                          const active = selectedGitFile === f.path
+                          return (
+                            <button
+                              key={f.path}
+                              type="button"
+                              onClick={() => setSelectedGitFile(f.path)}
+                              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition"
+                              style={{
+                                background: active ? 'var(--accent-soft)' : 'transparent',
+                                borderBottom: '1px solid var(--line)',
+                              }}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                  style={{ background: badge.bg, color: badge.color }}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="mono truncate text-[11.5px]" data-tooltip={f.path}>
+                                  {f.path}
+                                </span>
+                              </div>
+                              {(f.additions > 0 || f.deletions > 0) && (
+                                <span className="mono shrink-0 text-[10.5px] font-bold">
+                                  <span style={{ color: 'var(--good)' }}>+{f.additions}</span>{' '}
+                                  <span style={{ color: 'var(--bad)' }}>-{f.deletions}</span>
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })
+                      )}
                     </div>
-                    {loadingGitDiff && !gitFileDiff ? (
-                      <DiffSkeleton label="正在读取 Git Diff..." />
-                    ) : (
-                      <DiffViewer
-                        lines={gitFileDiff?.lines ?? []}
-                        images={gitFileDiff?.images}
-                        truncated={gitFileDiff?.truncated}
-                        note={gitFileDiff?.note}
-                        maxHeightClass="max-h-[48vh]"
-                      />
-                    )}
-                  </>
-                ) : (
-                  <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                    {gitStatus && gitStatus.files.length === 0
-                      ? '当前 Git 工作区完全干净，可切换「提交记录」查看历史提交改动'
-                      : '在左侧选择变动文件查看实时 Git Diff'}
                   </div>
-                )}
-              </div>
-            </div>
+
+                  <div
+                    className={`neko-card relative flex flex-col overflow-hidden lg:col-span-8 ${
+                      isWorkingClean ? 'min-h-[380px] space-y-4' : 'space-y-2.5'
+                    }`}
+                  >
+                    {loadingGitDiff && gitFileDiff && <PanelLoadingOverlay label="正在刷新 Git Diff..." />}
+                    {selectedGitFile ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <code className="mono font-bold break-all select-text">{selectedGitFile}</code>
+                          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                            工作区对比 HEAD
+                          </span>
+                        </div>
+                        {loadingGitDiff && !gitFileDiff ? (
+                          <DiffSkeleton label="正在读取 Git Diff..." />
+                        ) : (
+                          <DiffViewer
+                            lines={gitFileDiff?.lines ?? []}
+                            images={gitFileDiff?.images}
+                            truncated={gitFileDiff?.truncated}
+                            note={gitFileDiff?.note}
+                            maxHeightClass="max-h-[48vh]"
+                          />
+                        )}
+                      </>
+                    ) : isWorkingClean ? (
+                      <>
+                        {/* Repository Clean Summary Strip */}
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          <div className="neko-subbox px-3.5 py-2.5 space-y-0.5">
+                            <div className="text-[10.5px] font-semibold" style={{ color: 'var(--muted)' }}>
+                              当前分支
+                            </div>
+                            <div className="mono flex items-center gap-1.5 text-xs font-bold truncate">
+                              <GitBranch className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                              <span className="truncate">{gitStatus?.branch || '-'}</span>
+                            </div>
+                          </div>
+                          <div className="neko-subbox px-3.5 py-2.5 space-y-0.5">
+                            <div className="text-[10.5px] font-semibold" style={{ color: 'var(--muted)' }}>
+                              最新提交 HEAD
+                            </div>
+                            <div className="mono flex items-center gap-1.5 text-xs font-bold">
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--good)' }} />
+                              <span>{gitStatus?.head_short || '-'}</span>
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[9.5px] font-bold"
+                                style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
+                              >
+                                已同步
+                              </span>
+                            </div>
+                          </div>
+                          <div className="neko-subbox px-3.5 py-2.5 space-y-0.5">
+                            <div className="text-[10.5px] font-semibold" style={{ color: 'var(--muted)' }}>
+                              本地提交历史
+                            </div>
+                            <div className="mono flex items-center gap-1.5 text-xs font-bold">
+                              <GitCommitHorizontal
+                                className="h-3.5 w-3.5 shrink-0"
+                                style={{ color: 'var(--accent-2)' }}
+                              />
+                              <span>{gitCommits.length} 条记录</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Recent Commits Quick-Jump Panel */}
+                        <div className="flex flex-1 flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs font-bold">最近提交速览（点击直接查看 Commit Diff）</div>
+                            {gitCommits.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setGitView('commits')}
+                                className="inline-flex items-center gap-1 text-[11.5px] font-semibold transition hover:opacity-80"
+                                style={{ color: 'var(--accent)', background: 'transparent', border: 0, cursor: 'pointer' }}
+                              >
+                                查看全部 ({gitCommits.length}) <ArrowRight className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+
+                          {gitCommits.length === 0 ? (
+                            <div
+                              className="neko-subbox flex flex-1 items-center justify-center p-6 text-xs"
+                              style={{ color: 'var(--muted)' }}
+                            >
+                              {loadingGit ? '正在加载仓库最近提交...' : '当前仓库暂无本地提交记录'}
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {gitCommits.slice(0, 5).map((c) => (
+                                <button
+                                  key={c.hash}
+                                  type="button"
+                                  onClick={() => handleJumpToCommit(c.hash)}
+                                  className="group flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs transition hover:brightness-[0.98]"
+                                  style={{
+                                    background: 'var(--surface-soft)',
+                                    border: '1px solid var(--line)',
+                                  }}
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <code
+                                        className="mono shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-bold"
+                                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                      >
+                                        {c.short_hash}
+                                      </code>
+                                      <span className="truncate font-semibold" data-tooltip={c.subject}>
+                                        {c.subject}
+                                      </span>
+                                    </div>
+                                    <div
+                                      className="flex flex-wrap items-center gap-3 text-[10.5px]"
+                                      style={{ color: 'var(--muted)' }}
+                                    >
+                                      <span>{c.author}</span>
+                                      <span className="mono">{c.date}</span>
+                                      {c.stat && <span className="mono truncate">{c.stat}</span>}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold opacity-75 transition group-hover:opacity-100"
+                                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  >
+                                    查看 Diff <ArrowRight className="h-3 w-3" />
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                        在左侧选择变动文件查看实时 Git Diff
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            })()
           ) : (
             <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
               <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">

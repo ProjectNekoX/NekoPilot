@@ -186,6 +186,19 @@ type TrashRestoreResult struct {
 	TrashPath    string `json:"trash_path"`
 }
 
+type TrashDeleteResult struct {
+	Deleted    bool   `json:"deleted"`
+	TrashPath  string `json:"trash_path"`
+	FreedBytes int64  `json:"freed_bytes"`
+}
+
+type TrashEmptyResult struct {
+	Emptied      bool  `json:"emptied"`
+	RemovedItems int   `json:"removed_items"`
+	FreedBytes   int64 `json:"freed_bytes"`
+	SkippedItems int   `json:"skipped_items"`
+}
+
 type DiscoveredWindow struct {
 	WindowID    int    `json:"window_id"`
 	Title       string `json:"title"`
@@ -537,6 +550,18 @@ func (c *Client) ListTrash(ctx context.Context) ([]TrashItem, error) {
 func (c *Client) RestoreTrash(ctx context.Context, trashPath string) (TrashRestoreResult, error) {
 	var res TrashRestoreResult
 	err := c.doJSON(ctx, http.MethodPost, "/admin/trash/restore", map[string]string{"trash_path": trashPath}, &res)
+	return res, err
+}
+
+func (c *Client) DeleteTrash(ctx context.Context, trashPath string) (TrashDeleteResult, error) {
+	var res TrashDeleteResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/trash/delete", map[string]string{"trash_path": trashPath}, &res)
+	return res, err
+}
+
+func (c *Client) EmptyTrash(ctx context.Context) (TrashEmptyResult, error) {
+	var res TrashEmptyResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/trash/empty", map[string]string{}, &res)
 	return res, err
 }
 

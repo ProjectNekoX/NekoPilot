@@ -175,3 +175,53 @@ async def test_file_changes_diff_rollback_and_trash_restore(
             json={"trash_path": str(ws / "demo.txt")},
         )
         assert r_bad.status_code == 403
+
+        r_bad_del = await admin.post(
+            "/admin/trash/delete",
+            headers=headers,
+            json={"trash_path": str(ws / "demo.txt")},
+        )
+        assert r_bad_del.status_code == 403
+
+        # 7. Permanent single-item delete and empty-trash endpoints
+        await mcp.call_tool(
+            "fs_write_file",
+            {"path": "workspace/sub/a.txt", "content": "hello world", "overwrite": True},
+        )
+        await mcp.call_tool(
+            "fs_write_file",
+            {"path": "workspace/b.txt", "content": "1234567890", "overwrite": True},
+        )
+        await mcp.call_tool("fs_delete_file", {"path": "workspace/sub"})
+        await mcp.call_tool("fs_delete_file", {"path": "workspace/b.txt"})
+
+        r_trash2 = await admin.get("/admin/trash/list", headers=headers)
+        assert r_trash2.status_code == 200
+        items2 = r_trash2.json()["items"]
+        assert len(items2) == 2
+        # Directory trash entry reports accurate recursive size
+        dir_item = next(i for i in items2 if i["is_dir"])
+        file_item = next(i for i in items2 if not i["is_dir"])
+        assert dir_item["size_bytes"] >= len("hello world")
+
+        r_del_one = await admin.post(
+            "/admin/trash/delete",
+            headers=headers,
+            json={"trash_path": file_item["trash_path"]},
+        )
+        assert r_del_one.status_code == 200
+        assert r_del_one.json()["deleted"] is True
+        assert r_del_one.json()["freed_bytes"] >= len("1234567890")
+        assert not Path(file_item["trash_path"]).exists()
+
+        r_empty = await admin.post("/admin/trash/empty", headers=headers)
+        assert r_empty.status_code == 200
+        empty_body = r_empty.json()
+        assert empty_body["emptied"] is True
+        assert empty_body["removed_items"] == 1
+        assert empty_body["freed_bytes"] >= len("hello world")
+        assert empty_body["skipped_items"] == 0
+
+        r_trash_after = await admin.get("/admin/trash/list", headers=headers)
+        assert r_trash_after.status_code == 200
+        assert r_trash_after.json()["items"] == []

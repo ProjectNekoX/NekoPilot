@@ -759,14 +759,65 @@ class ChangeTracker:
                 "record": rec.to_public_dict(),
             }
 
-    def list_trash_items(self, allowed_roots: dict[str, Path]) -> list[dict[str, Any]]:
-        """Scan both centralized .cache/trash and each workspace's .mcp_trash."""
-        items: list[dict[str, Any]] = []
-        scan_dirs: list[tuple[str, Path, Path | None]] = [
+    def _trash_scan_dirs(self, allowed_roots: dict[str, Path]) -> list[tuple[str, Path, Path | None]]:
+        dirs: list[tuple[str, Path, Path | None]] = [
             ("cache_trash", self._cache_dir / "trash", None),
         ]
         for alias, root in allowed_roots.items():
-            scan_dirs.append((f"workspace:{alias}", root / ".mcp_trash", root))
+            dirs.append((f"workspace:{alias}", root / ".mcp_trash", root))
+        return dirs
+
+    @staticmethod
+    def _entry_size_bytes(entry: Path) -> int:
+        try:
+            if not entry.is_dir():
+                return entry.stat().st_size
+            total = 0
+            counted = 0
+            for root_dir, _dirs, files in os.walk(entry):
+                for fname in files:
+                    counted += 1
+                    if counted > 4000:
+                        return total
+                    try:
+                        total += (Path(root_dir) / fname).stat().st_size
+                    except OSError:
+                        continue
+            return total
+        except OSError:
+            return 0
+
+    def _resolve_valid_trash_candidate(
+        self, trash_path: str, allowed_roots: dict[str, Path]
+    ) -> tuple[Path, Path | None]:
+        candidate = Path(trash_path).resolve()
+        valid_dirs = [
+            (self._cache_dir / "trash").resolve(),
+            *[(root / ".mcp_trash").resolve() for root in allowed_roots.values()],
+        ]
+        matched_root: Path | None = None
+        in_valid_trash = False
+        for idx, tdir in enumerate(valid_dirs):
+            try:
+                rel = candidate.relative_to(tdir)
+                # Must be a child inside the trash directory, never the trash root itself
+                if str(rel) in ("", "."):
+                    continue
+                in_valid_trash = True
+                if idx > 0:
+                    matched_root = tdir.parent
+                break
+            except ValueError:
+                continue
+
+        if not in_valid_trash or candidate.name.endswith(".meta.json"):
+            raise PermissionError("仅允许操作受控回收站目录 (.mcp_trash 或 .cache/trash) 内的条目。")
+        return candidate, matched_root
+
+    def list_trash_items(self, allowed_roots: dict[str, Path]) -> list[dict[str, Any]]:
+        """Scan both centralized .cache/trash and each workspace's .mcp_trash."""
+        items: list[dict[str, Any]] = []
+        scan_dirs = self._trash_scan_dirs(allowed_roots)
 
         seen_paths: set[str] = set()
         for source, tdir, ws_root in scan_dirs:
@@ -808,7 +859,7 @@ class ChangeTracker:
 
                 try:
                     st = entry.stat()
-                    size_bytes = 0 if entry.is_dir() else st.st_size
+                    size_bytes = self._entry_size_bytes(entry)
                     if not deleted_at:
                         deleted_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
                 except OSError:
@@ -833,25 +884,7 @@ class ChangeTracker:
     def restore_trash_item(
         self, trash_path: str, allowed_roots: dict[str, Path]
     ) -> dict[str, Any]:
-        candidate = Path(trash_path).resolve()
-        valid_dirs = [
-            (self._cache_dir / "trash").resolve(),
-            *[(root / ".mcp_trash").resolve() for root in allowed_roots.values()],
-        ]
-        matched_root: Path | None = None
-        in_valid_trash = False
-        for idx, tdir in enumerate(valid_dirs):
-            try:
-                candidate.relative_to(tdir)
-                in_valid_trash = True
-                if idx > 0:
-                    matched_root = tdir.parent
-                break
-            except ValueError:
-                continue
-
-        if not in_valid_trash or candidate.name.endswith(".meta.json"):
-            raise PermissionError("仅允许从受控回收站目录 (.mcp_trash 或 .cache/trash) 还原文件。")
+        candidate, matched_root = self._resolve_valid_trash_candidate(trash_path, allowed_roots)
         if not candidate.exists():
             raise FileNotFoundError("回收站中未找到该文件，可能已被还原或清理。")
 
@@ -902,4 +935,117 @@ class ChangeTracker:
             "restored": True,
             "original_path": str(dest),
             "trash_path": str(candidate),
+        }
+
+    def delete_trash_item(
+        self, trash_path: str, allowed_roots: dict[str, Path]
+    ) -> dict[str, Any]:
+        """Permanently delete a single item (and its metadata sidecar) from a controlled trash directory."""
+        candidate, _ = self._resolve_valid_trash_candidate(trash_path, allowed_roots)
+        if not candidate.exists() and not candidate.is_symlink():
+            raise FileNotFoundError("回收站中未找到该文件，可能已被还原或清理。")
+
+        freed_bytes = self._entry_size_bytes(candidate)
+        if candidate.is_dir() and not candidate.is_symlink():
+            shutil.rmtree(candidate)
+        else:
+            candidate.unlink()
+
+        meta_file = candidate.parent / f"{candidate.name}.meta.json"
+        if meta_file.is_file():
+            try:
+                freed_bytes += meta_file.stat().st_size
+                meta_file.unlink()
+            except OSError:
+                pass
+
+        # Clear stale trash_path references on matching change records so UI no longer thinks it can restore from trash
+        with self._lock:
+            changed = False
+            for rec in self._records:
+                if rec.trash_path and Path(rec.trash_path).resolve() == candidate:
+                    rec.trash_path = ""
+                    changed = True
+            if changed:
+                self._persist_locked()
+
+        return {
+            "deleted": True,
+            "trash_path": str(candidate),
+            "freed_bytes": freed_bytes,
+        }
+
+    def empty_trash(self, allowed_roots: dict[str, Path]) -> dict[str, Any]:
+        """Permanently empty all controlled trash directories (.mcp_trash and .cache/trash)."""
+        removed_items = 0
+        freed_bytes = 0
+        skipped_items = 0
+        removed_resolved: set[str] = set()
+        seen_dirs: set[str] = set()
+
+        for _source, tdir, _ws_root in self._trash_scan_dirs(allowed_roots):
+            if not tdir.exists() or not tdir.is_dir():
+                continue
+            dir_key = str(tdir.resolve())
+            if dir_key in seen_dirs:
+                continue
+            seen_dirs.add(dir_key)
+
+            try:
+                children = list(tdir.iterdir())
+            except OSError:
+                continue
+
+            # Remove primary items first, then orphaned/paired .meta.json files
+            for entry in children:
+                if entry.name.endswith(".meta.json"):
+                    continue
+                size = self._entry_size_bytes(entry)
+                try:
+                    resolved_str = str(entry.resolve())
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                    removed_items += 1
+                    freed_bytes += size
+                    removed_resolved.add(resolved_str)
+                except OSError:
+                    skipped_items += 1
+
+            # Clean up all metadata sidecars whose target no longer exists
+            try:
+                remaining = list(tdir.iterdir())
+            except OSError:
+                remaining = []
+            for entry in remaining:
+                if not entry.name.endswith(".meta.json"):
+                    continue
+                target_name = entry.name[: -len(".meta.json")]
+                if not (tdir / target_name).exists():
+                    try:
+                        freed_bytes += entry.stat().st_size
+                        entry.unlink()
+                    except OSError:
+                        pass
+
+        if removed_resolved:
+            with self._lock:
+                changed = False
+                for rec in self._records:
+                    if rec.trash_path:
+                        try:
+                            if str(Path(rec.trash_path).resolve()) in removed_resolved:
+                                rec.trash_path = ""
+                                changed = True
+                        except OSError:
+                            pass
+                if changed:
+                    self._persist_locked()
+
+        return {
+            "emptied": True,
+            "removed_items": removed_items,
+            "freed_bytes": freed_bytes,
+            "skipped_items": skipped_items,
         }

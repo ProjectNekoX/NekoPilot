@@ -414,6 +414,19 @@ export interface TrashRestoreResult {
   trash_path: string
 }
 
+export interface TrashDeleteResult {
+  deleted: boolean
+  trash_path: string
+  freed_bytes: number
+}
+
+export interface TrashEmptyResult {
+  emptied: boolean
+  removed_items: number
+  freed_bytes: number
+  skipped_items: number
+}
+
 export interface GitChangedFile {
   path: string
   status: 'M' | 'A' | 'D' | 'R' | '?' | string

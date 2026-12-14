@@ -1209,6 +1209,24 @@ func (a *App) RestoreTrashItem(trashPath string) (adminclient.TrashRestoreResult
 	return a.admin.RestoreTrash(ctx, trashPath)
 }
 
+func (a *App) DeleteTrashItem(trashPath string) (adminclient.TrashDeleteResult, error) {
+	if a.admin == nil {
+		return adminclient.TrashDeleteResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	return a.admin.DeleteTrash(ctx, trashPath)
+}
+
+func (a *App) EmptyTrash() (adminclient.TrashEmptyResult, error) {
+	if a.admin == nil {
+		return adminclient.TrashEmptyResult{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.admin.EmptyTrash(ctx)
+}
+
 func (a *App) GetRepoRoot() string {
 	return a.repoRoot
 }
