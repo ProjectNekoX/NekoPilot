@@ -180,18 +180,114 @@ def copy_pil_image_to_clipboard(pil_img: Any) -> bool:
             kernel32.GlobalFree(h_mem)
 
 
+_DARK_UI_LUMINANCE_THRESHOLD = 115.0
+
+
+def _estimate_mean_luminance(pil_img: Any) -> float:
+    """Fast mean luminance (0-255) on a downscaled grayscale thumbnail."""
+    from PIL import ImageStat  # type: ignore
+
+    thumb = _flatten_to_rgb(pil_img)
+    if thumb.width > 160 or thumb.height > 160:
+        thumb = thumb.copy()
+        thumb.thumbnail((160, 160))
+    gray = thumb.convert("L")
+    mean = ImageStat.Stat(gray).mean
+    return float(mean[0]) if mean else 255.0
+
+
+def _prepare_dark_ui_ocr_image(image_path: str) -> tuple[str | None, float, float]:
+    """If the image is dark-themed (mean luminance < 115), build an upscaled inverted contrast-boosted PNG."""
+    try:
+        import tempfile
+        from PIL import Image as PILImage, ImageEnhance, ImageOps  # type: ignore
+
+        with PILImage.open(image_path) as opened:
+            opened.load()
+            rgb = _flatten_to_rgb(opened)
+
+        mean_l = _estimate_mean_luminance(rgb)
+        if mean_l >= _DARK_UI_LUMINANCE_THRESHOLD:
+            return None, 1.0, mean_l
+
+        max_dim = max(rgb.width, rgb.height, 1)
+        factor = 2.0 if max_dim * 2 <= 2600 else max(1.0, min(2.0, 2600.0 / float(max_dim)))
+        if factor > 1.05:
+            new_w = max(1, int(round(rgb.width * factor)))
+            new_h = max(1, int(round(rgb.height * factor)))
+            work = rgb.resize((new_w, new_h), PILImage.Resampling.LANCZOS)
+            actual_factor = new_w / float(max(1, rgb.width))
+        else:
+            work = rgb
+            actual_factor = 1.0
+
+        work = ImageOps.invert(work)
+        work = ImageEnhance.Contrast(work).enhance(1.5)
+
+        fd, tmp_path = tempfile.mkstemp(prefix="nekopilot_ocr_dark_", suffix=".png")
+        os.close(fd)
+        work.save(tmp_path, format="PNG")
+        return tmp_path, actual_factor, mean_l
+    except Exception:
+        return None, 1.0, 255.0
+
+
+def _boxes_overlap_strongly(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    ax1, ay1 = int(a.get("x", 0)), int(a.get("y", 0))
+    ax2, ay2 = ax1 + max(1, int(a.get("w", 1))), ay1 + max(1, int(a.get("h", 1)))
+    bx1, by1 = int(b.get("x", 0)), int(b.get("y", 0))
+    bx2, by2 = bx1 + max(1, int(b.get("w", 1))), by1 + max(1, int(b.get("h", 1)))
+
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return False
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    area_a = (ax2 - ax1) * (ay2 - ay1)
+    area_b = (bx2 - bx1) * (by2 - by1)
+    min_area = max(1, min(area_a, area_b))
+    return (inter / float(min_area)) >= 0.45
+
+
+def _merge_ocr_lines(
+    primary: list[dict[str, Any]], secondary: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Merge enhanced (primary) and raw (secondary) OCR lines, deduplicating overlapping boxes."""
+    merged: list[dict[str, Any]] = [ln for ln in primary if str(ln.get("text", "")).strip()]
+    for cand in secondary:
+        if not str(cand.get("text", "")).strip():
+            continue
+        if any(_boxes_overlap_strongly(existing, cand) for existing in merged):
+            continue
+        merged.append(cand)
+    merged.sort(key=lambda ln: (int(ln.get("rel_y", 0)) // 12, int(ln.get("rel_x", 0))))
+    return merged
+
+
 def run_winrt_ocr(
     image_path: str,
     scale_x: float = 1.0,
     scale_y: float = 1.0,
     language: str = "",
     timeout_sec: float = 15.0,
+    enhance_dark_ui: bool = True,
 ) -> dict[str, Any]:
-    """Run Windows native WinRT OCR on a saved image file and map coordinates to original pixels."""
+    """Run Windows native WinRT OCR on a saved image file and map coordinates to original pixels.
+
+    When enhance_dark_ui=True and the image has low average luminance (dark-mode UI), automatically runs
+    a second inverted/upscaled/contrast-boosted pass inside the same PowerShell WinRT engine instance and
+    merges both line sets for dramatically higher recall on dark themes.
+    """
     if os.name != "nt":
         return {"ok": False, "error": "WinRT OCR requires Windows.", "lines": [], "full_text": ""}
     if not image_path or not Path(image_path).is_file():
         return {"ok": False, "error": "Image file not found for OCR.", "lines": [], "full_text": ""}
+
+    dark_tmp_path: str | None = None
+    dark_factor = 1.0
+    mean_luminance: float | None = None
+    if enhance_dark_ui:
+        dark_tmp_path, dark_factor, mean_luminance = _prepare_dark_ui_ocr_image(image_path)
 
     ps_script = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -199,6 +295,9 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $ImgPath = $env:NEKOPILOT_OCR_IMG
 $ScaleX = [double]$env:NEKOPILOT_OCR_SX
 $ScaleY = [double]$env:NEKOPILOT_OCR_SY
+$ImgPath2 = $env:NEKOPILOT_OCR_IMG2
+$ScaleX2 = if ($env:NEKOPILOT_OCR_SX2) { [double]$env:NEKOPILOT_OCR_SX2 } else { 1.0 }
+$ScaleY2 = if ($env:NEKOPILOT_OCR_SY2) { [double]$env:NEKOPILOT_OCR_SY2 } else { 1.0 }
 $LangTag = $env:NEKOPILOT_OCR_LANG
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -214,64 +313,74 @@ function Await($WinRtTask, $ResultType) {
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
 
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-try {
-    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $engine = $null
-    if ($LangTag) {
-        try {
-            $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-            $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
-            if ($null -ne $match) {
-                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
-            }
-        } catch {}
-    }
-    if ($null -eq $engine) {
-        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    }
-    if ($null -eq $engine) {
-        @{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress
-        exit 0
-    }
-    $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
-    $linesOut = @()
-    $texts = @()
-    foreach ($line in $res.Lines) {
-        $words = @($line.Words)
-        if ($words.Count -eq 0) { continue }
-        $minX = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
-        $minY = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
-        $maxX = ($words | ForEach-Object { $_.BoundingRect.X + $_.BoundingRect.Width } | Measure-Object -Maximum).Maximum
-        $maxY = ($words | ForEach-Object { $_.BoundingRect.Y + $_.BoundingRect.Height } | Measure-Object -Maximum).Maximum
-        $rx = [int][math]::Round($minX * $ScaleX)
-        $ry = [int][math]::Round($minY * $ScaleY)
-        $rw = [int][math]::Round(($maxX - $minX) * $ScaleX)
-        $rh = [int][math]::Round(($maxY - $minY) * $ScaleY)
-        $linesOut += [ordered]@{
-            text = $line.Text
-            rel_x = [int][math]::Round($rx + ($rw / 2.0))
-            rel_y = [int][math]::Round($ry + ($rh / 2.0))
-            x = $rx
-            y = $ry
-            w = $rw
-            h = $rh
+$engine = $null
+if ($LangTag) {
+    try {
+        $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
+        if ($null -ne $match) {
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
         }
-        $texts += $line.Text
-    }
-    $out = [ordered]@{
-        ok = $true
-        language = $engine.RecognizerLanguage.LanguageTag
-        line_count = $linesOut.Count
-        lines = $linesOut
-        full_text = ($texts -join "`n")
-    }
-    $out | ConvertTo-Json -Depth 4 -Compress
-} finally {
-    $stream.Dispose()
+    } catch {}
 }
+if ($null -eq $engine) {
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+}
+if ($null -eq $engine) {
+    @{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress
+    exit 0
+}
+
+function Invoke-OcrPass($Path, $Sx, $Sy) {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+        $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+        $linesOut = @()
+        foreach ($line in $res.Lines) {
+            $words = @($line.Words)
+            if ($words.Count -eq 0) { continue }
+            $minX = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+            $minY = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+            $maxX = ($words | ForEach-Object { $_.BoundingRect.X + $_.BoundingRect.Width } | Measure-Object -Maximum).Maximum
+            $maxY = ($words | ForEach-Object { $_.BoundingRect.Y + $_.BoundingRect.Height } | Measure-Object -Maximum).Maximum
+            $rx = [int][math]::Round($minX * $Sx)
+            $ry = [int][math]::Round($minY * $Sy)
+            $rw = [int][math]::Round(($maxX - $minX) * $Sx)
+            $rh = [int][math]::Round(($maxY - $minY) * $Sy)
+            $linesOut += [ordered]@{
+                text = $line.Text
+                rel_x = [int][math]::Round($rx + ($rw / 2.0))
+                rel_y = [int][math]::Round($ry + ($rh / 2.0))
+                x = $rx
+                y = $ry
+                w = $rw
+                h = $rh
+            }
+        }
+        return ,$linesOut
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+$rawLines = Invoke-OcrPass $ImgPath $ScaleX $ScaleY
+$enhLines = @()
+if ($ImgPath2 -and (Test-Path -LiteralPath $ImgPath2)) {
+    $enhLines = Invoke-OcrPass $ImgPath2 $ScaleX2 $ScaleY2
+}
+$texts = @($rawLines | ForEach-Object { $_.text })
+$out = [ordered]@{
+    ok = $true
+    language = $engine.RecognizerLanguage.LanguageTag
+    line_count = $rawLines.Count
+    lines = $rawLines
+    enhanced_lines = $enhLines
+    full_text = ($texts -join "`n")
+}
+$out | ConvertTo-Json -Depth 4 -Compress
 """
     try:
         encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
@@ -280,6 +389,12 @@ try {
         env["NEKOPILOT_OCR_SX"] = str(scale_x)
         env["NEKOPILOT_OCR_SY"] = str(scale_y)
         env["NEKOPILOT_OCR_LANG"] = language.strip()
+        if dark_tmp_path:
+            env["NEKOPILOT_OCR_IMG2"] = str(Path(dark_tmp_path).resolve())
+            env["NEKOPILOT_OCR_SX2"] = str(scale_x / dark_factor)
+            env["NEKOPILOT_OCR_SY2"] = str(scale_y / dark_factor)
+        else:
+            env.pop("NEKOPILOT_OCR_IMG2", None)
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
             [
@@ -306,10 +421,34 @@ try {
         last_line = raw_out.splitlines()[-1]
         parsed = json.loads(last_line)
         if isinstance(parsed, dict):
+            enh_lines = parsed.pop("enhanced_lines", None)
+            raw_lines = parsed.get("lines") or []
+            if isinstance(raw_lines, dict):
+                raw_lines = [raw_lines]
+            if isinstance(enh_lines, dict):
+                enh_lines = [enh_lines]
+            if dark_tmp_path and isinstance(enh_lines, list) and enh_lines:
+                merged = _merge_ocr_lines(enh_lines, raw_lines if isinstance(raw_lines, list) else [])
+                parsed["lines"] = merged
+                parsed["line_count"] = len(merged)
+                parsed["full_text"] = "\n".join(str(ln.get("text", "")) for ln in merged)
+                parsed["dark_ui_enhanced"] = True
+            else:
+                parsed["lines"] = raw_lines if isinstance(raw_lines, list) else []
+                parsed["line_count"] = len(parsed["lines"])
+                parsed["dark_ui_enhanced"] = False
+            if mean_luminance is not None:
+                parsed["mean_luminance"] = round(mean_luminance, 1)
             return parsed
         return {"ok": False, "error": "Unexpected OCR output format.", "lines": [], "full_text": ""}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "lines": [], "full_text": ""}
+    finally:
+        if dark_tmp_path:
+            try:
+                Path(dark_tmp_path).unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def _is_local_url(url: str) -> bool:

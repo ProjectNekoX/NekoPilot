@@ -145,3 +145,97 @@ func TestRepoStatusAndChangelogInTempRepo(t *testing.T) {
 		t.Fatalf("unexpected commit image diff: %#v", imgCommitDiff.Images)
 	}
 }
+
+func TestGetCommitFilesAndLazyFileDiff(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	run("init")
+	run("config", "user.name", "Test User")
+	run("config", "user.email", "test@example.com")
+
+	makePNG := func(w, h int) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "beta.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-m", "base commit")
+
+	// Second commit modifies alpha.txt, adds icon.png, and adds a Chinese-named file
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("line1\nline2-mod\nline3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "icon.png"), makePNG(3, 4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "说明.md"), []byte("# 标题\n内容\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-m", "multi-file commit")
+
+	commits := GetRepoCommits(dir, 5)
+	if len(commits) < 2 {
+		t.Fatalf("expected 2 commits, got %d", len(commits))
+	}
+	headHash := commits[0].Hash
+
+	filesRes := GetCommitFiles(dir, headHash)
+	if filesRes.Error != "" {
+		t.Fatalf("GetCommitFiles failed: %s", filesRes.Error)
+	}
+	if len(filesRes.Files) != 3 {
+		t.Fatalf("expected 3 changed files, got %d: %#v", len(filesRes.Files), filesRes.Files)
+	}
+	byPath := map[string]GitCommitFileItem{}
+	for _, f := range filesRes.Files {
+		byPath[f.Path] = f
+	}
+	if alpha, ok := byPath["alpha.txt"]; !ok || alpha.Status != "M" || alpha.Additions != 2 || alpha.Deletions != 1 {
+		t.Fatalf("unexpected alpha.txt meta: %#v", alpha)
+	}
+	if icon, ok := byPath["icon.png"]; !ok || icon.Status != "A" || !icon.IsImage || !icon.IsBinary {
+		t.Fatalf("unexpected icon.png meta: %#v", icon)
+	}
+	if cn, ok := byPath["说明.md"]; !ok || cn.Status != "A" || cn.Additions != 2 {
+		t.Fatalf("unexpected 说明.md meta: %#v", cn)
+	}
+
+	// Lazy fetch single text file diff
+	alphaDiff := GetCommitFileDiff(dir, headHash, "alpha.txt", "")
+	if len(alphaDiff.Lines) == 0 {
+		t.Fatalf("expected diff lines for alpha.txt, note=%q", alphaDiff.Note)
+	}
+	// Verify only alpha.txt is included (not 说明.md)
+	for _, ln := range alphaDiff.Lines {
+		if ln.Type == "meta" && bytes.Contains([]byte(ln.Text), []byte("说明.md")) {
+			t.Fatalf("single-file diff unexpectedly contained another file: %s", ln.Text)
+		}
+	}
+
+	// Lazy fetch single image diff
+	iconDiff := GetCommitFileDiff(dir, headHash, "icon.png", "")
+	if len(iconDiff.Images) != 1 || iconDiff.Images[0].AfterWidth != 3 || iconDiff.Images[0].AfterHeight != 4 {
+		t.Fatalf("unexpected lazy image diff: %#v", iconDiff)
+	}
+}

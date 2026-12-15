@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Filter, Image as ImageIcon, Maximize2, X } from 'lucide-react'
 import type { DiffLine, ImageDiffItem } from '../types'
 
 const DIFF_CHANGES_ONLY_KEY = 'nekopilot_diff_changes_only'
+const INITIAL_RENDER_LINES = 250
+const CHUNK_RENDER_LINES = 350
 
 interface Props {
   lines: DiffLine[]
@@ -52,6 +54,9 @@ export default function DiffViewer({
   maxHeightClass = 'max-h-[48vh]',
 }: Props) {
   const [lightbox, setLightbox] = useState<LightboxState | null>(null)
+  const [renderLimit, setRenderLimit] = useState<number>(INITIAL_RENDER_LINES)
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null)
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
   const [changesOnly, setChangesOnly] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(DIFF_CHANGES_ONLY_KEY) === '1'
@@ -131,6 +136,35 @@ export default function DiffViewer({
     }
     return out
   }, [lines, changesOnly])
+
+  // Reset progressive render window whenever diff source or filter mode changes
+  useEffect(() => {
+    setRenderLimit(INITIAL_RENDER_LINES)
+  }, [lines, changesOnly])
+
+  const renderedLines = useMemo(
+    () => (visibleLines.length > renderLimit ? visibleLines.slice(0, renderLimit) : visibleLines),
+    [visibleLines, renderLimit],
+  )
+  const remainingLineCount = Math.max(0, visibleLines.length - renderedLines.length)
+
+  // Auto-load next chunk of diff rows when scrolling near bottom of scroll container
+  useEffect(() => {
+    if (remainingLineCount <= 0) return
+    const sentinel = sentinelRef.current
+    const root = scrollBoxRef.current
+    if (!sentinel || !root || typeof IntersectionObserver === 'undefined') return
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setRenderLimit((prev) => prev + CHUNK_RENDER_LINES)
+        }
+      },
+      { root, rootMargin: '220px 0px' },
+    )
+    obs.observe(sentinel)
+    return () => obs.disconnect()
+  }, [remainingLineCount, renderedLines.length])
 
   const hasImages = Array.isArray(images) && images.length > 0
   // Hide redundant "Binary files a/... and b/... differ" meta-only lines when image preview is rendered
@@ -397,7 +431,10 @@ export default function DiffViewer({
               <span>只显示修改/删除行</span>
             </button>
           </div>
-          <div className={`${maxHeightClass} overflow-auto mono text-[11.5px] leading-[1.55]`}>
+          <div
+            ref={scrollBoxRef}
+            className={`${maxHeightClass} overflow-auto mono text-[11.5px] leading-[1.55]`}
+          >
             {visibleLines.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--muted)' }}>
                 {changesOnly
@@ -407,7 +444,7 @@ export default function DiffViewer({
             ) : (
             <table className="w-full border-collapse">
               <tbody>
-                {visibleLines.map((line, idx) => {
+                {renderedLines.map((line, idx) => {
                   if (line.type === 'meta') {
                     return (
                       <tr
@@ -494,6 +531,37 @@ export default function DiffViewer({
                 })}
               </tbody>
             </table>
+            )}
+            {remainingLineCount > 0 && (
+              <div
+                ref={sentinelRef}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px]"
+                style={{
+                  borderTop: '1px dashed var(--line)',
+                  background: 'var(--surface-strong)',
+                  color: 'var(--muted)',
+                }}
+              >
+                <span>
+                  已懒加载渲染 {renderedLines.length} / {visibleLines.length} 行（向下滚动自动加载）
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRenderLimit((prev) => prev + CHUNK_RENDER_LINES)}
+                    className="neko-btn neko-btn-soft py-0.5 px-2 text-[10.5px]"
+                  >
+                    再加载 {Math.min(CHUNK_RENDER_LINES, remainingLineCount)} 行
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenderLimit(visibleLines.length)}
+                    className="neko-btn neko-btn-soft py-0.5 px-2 text-[10.5px]"
+                  >
+                    展开全部剩余 {remainingLineCount} 行
+                  </button>
+                </div>
+              </div>
             )}
           </div>
           {truncated && (

@@ -485,6 +485,23 @@ export interface GitCommitSummary {
   stat: string
 }
 
+export interface GitCommitFileItem {
+  path: string
+  old_path?: string
+  status: 'M' | 'A' | 'D' | 'R' | string
+  additions: number
+  deletions: number
+  is_binary: boolean
+  is_image: boolean
+}
+
+export interface GitCommitFilesResult {
+  repo_dir: string
+  hash: string
+  files: GitCommitFileItem[]
+  error?: string
+}
+
 export interface AppChangelog {
   current_version: string
   repo_dir: string

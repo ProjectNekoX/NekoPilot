@@ -72,6 +72,71 @@ _HARD_BLOCKED_HOTKEYS = {
 }
 
 
+_LOCK_SCREEN_PROCESSES = frozenset({"lockapp.exe", "logonui.exe"})
+
+
+def get_desktop_lock_status() -> dict[str, Any]:
+    """Detect whether the Windows interactive desktop is currently locked or on a secure desktop (UAC/Lock Screen)."""
+    if os.name != "nt":
+        return {"locked": False, "reason": ""}
+
+    # 1. Check whether the active input desktop is accessible (fails on Winlogon / UAC secure desktop)
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        user32.OpenInputDesktop.restype = wintypes.HANDLE
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user32.CloseDesktop.restype = wintypes.BOOL
+
+        DESKTOP_SWITCHDESKTOP = 0x0100
+        hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
+        if not hdesk:
+            return {"locked": True, "reason": "secure_desktop_active"}
+        try:
+            user32.CloseDesktop(hdesk)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+    # 2. Check if the foreground window belongs to Windows Lock Screen (LockApp.exe / LogonUI.exe)
+    try:
+        import win32gui  # type: ignore
+        import win32process  # type: ignore
+
+        fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+        if fg_hwnd:
+            _, pid = win32process.GetWindowThreadProcessId(fg_hwnd)
+            if pid:
+                try:
+                    proc_name = psutil.Process(int(pid)).name().lower()
+                except Exception:
+                    proc_name = ""
+                if proc_name in _LOCK_SCREEN_PROCESSES:
+                    return {
+                        "locked": True,
+                        "reason": f"lock_screen_foreground:{proc_name}",
+                        "foreground_process": proc_name,
+                    }
+    except Exception:
+        pass
+
+    return {"locked": False, "reason": ""}
+
+
+def require_desktop_unlocked(operation: str = "GUI/clipboard operation") -> None:
+    """Raise SandboxViolationError('DESKTOP_LOCKED') if the Windows desktop is locked."""
+    status = get_desktop_lock_status()
+    if status.get("locked"):
+        reason = str(status.get("reason") or "desktop_locked")
+        raise SandboxViolationError(
+            "DESKTOP_LOCKED",
+            f"Windows desktop is currently locked ({reason}); cannot execute {operation}.",
+        )
+
+
 def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
     """Return Windows virtual desktop bounds (left, top, width, height), supporting multi-monitor layouts."""
     if os.name != "nt":

@@ -1258,6 +1258,14 @@ func (a *App) GetWorkspaceGitCommitDiff(dirPath string, commitHash string) gitin
 	return gitinfo.GetCommitDiff(a.resolveGitDir(dirPath), commitHash)
 }
 
+func (a *App) GetWorkspaceGitCommitFiles(dirPath string, commitHash string) gitinfo.GitCommitFilesResult {
+	return gitinfo.GetCommitFiles(a.resolveGitDir(dirPath), commitHash)
+}
+
+func (a *App) GetWorkspaceGitCommitFileDiff(dirPath string, commitHash string, filePath string, oldPath string) gitinfo.GitDiffResult {
+	return gitinfo.GetCommitFileDiff(a.resolveGitDir(dirPath), commitHash, filePath, oldPath)
+}
+
 func (a *App) GetAppChangelog(limit int) gitinfo.AppChangelog {
 	return gitinfo.GetAppChangelog(a.repoRoot, limit)
 }

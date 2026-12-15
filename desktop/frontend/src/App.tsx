@@ -713,7 +713,7 @@ export default function App() {
             data-tooltip="查看版本更新日志"
           >
             <History className="h-3 w-3 opacity-80" />
-            <span>NekoPilot 0.9.3</span>
+            <span>NekoPilot 0.9.4</span>
           </button>
         </div>
       </header>

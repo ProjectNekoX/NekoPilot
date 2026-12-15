@@ -27,6 +27,7 @@ from local_pc_mcp.modules.image_utils import resolve_vision_bridge_config
 from local_pc_mcp.modules.system import register_system_module
 from local_pc_mcp.modules.terminal import register_terminal_module
 from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState
+from local_pc_mcp.security.gui_guard import get_desktop_lock_status
 from local_pc_mcp.security.middleware import McpSecurityMiddleware
 from local_pc_mcp.security.oauth import build_oauth_routes
 
@@ -164,7 +165,10 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
                 )
                 + "gui_ocr_window 或 gui_inspect_ui_tree 获取文字与窗口相对点击坐标 (rel_x, rel_y)。"
                 "执行鼠标/键盘操作时默认优先使用 background=true 后台静默派发（不抢用户鼠标和前台焦点）；"
+                "gui_ocr_window 已内置深色主题自适应反色增强。多步连续操作（如点击→输入/粘贴→回车→OCR 核验）"
+                "优先使用 gui_action_batch 合并为单次调用，并可开启 verify_visual_change 自动检测窗口是否真有像素响应。"
                 "Turbo 模式下可传 window_id=0 进行全桌面坐标/全局热键操作，亦可使用 gui_manage_window 与 gui_wait_for。"
+                "若遇到 [DESKTOP_LOCKED] 说明系统处于锁屏或 UAC 安全桌面，请先提示用户解锁屏幕再继续。"
                 "若目标窗口为管理员提权窗口（Windows UIPI 隔离）或 DirectInput/自绘界面导致后台无响应，"
                 "再开启 NekoPilot 管理员模式或改用 background=false，并在每步操作后重新读取界面确认状态。"
             ),
@@ -229,6 +233,8 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "default_background_mode": cfg.modules.gui.default_background_mode,
             "show_control_indicator": cfg.modules.gui.show_control_indicator,
             "vision_bridge_configured": vision_configured,
+            "dark_ui_ocr_enhanced": True,
+            "desktop_locked": bool(get_desktop_lock_status().get("locked")),
             "allowed_window_rules": [
                 {"process_name": r.process_name, "title_regex": r.title_regex}
                 for r in cfg.modules.gui.allowed_windows

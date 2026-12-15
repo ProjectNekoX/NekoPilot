@@ -84,6 +84,23 @@ type GitCommitSummary struct {
 	Stat      string `json:"stat"`
 }
 
+type GitCommitFileItem struct {
+	Path      string `json:"path"`
+	OldPath   string `json:"old_path,omitempty"`
+	Status    string `json:"status"` // M | A | D | R
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	IsBinary  bool   `json:"is_binary"`
+	IsImage   bool   `json:"is_image"`
+}
+
+type GitCommitFilesResult struct {
+	RepoDir string              `json:"repo_dir"`
+	Hash    string              `json:"hash"`
+	Files   []GitCommitFileItem `json:"files"`
+	Error   string              `json:"error,omitempty"`
+}
+
 type AppChangelog struct {
 	CurrentVersion string             `json:"current_version"`
 	RepoDir        string             `json:"repo_dir"`
@@ -527,6 +544,17 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 func CuratedReleases() []ReleaseEntry {
 	return []ReleaseEntry{
 		{
+			Version: "0.9.4",
+			Date:    "2026-12",
+			Title:   "原生浏览器自动化、深色 OCR 自适应、批量 GUI 操控与大提交懒加载",
+			Highlights: []string{
+				"新增原生 CDP 浏览器自动化模块（browser_tabs / browser_navigate / browser_snapshot / browser_click / browser_type / browser_screenshot 等），支持 @eN 语义快照与严格管理面隔离",
+				"GUI 引擎升级：gui_ocr_window 内置深色界面 2× 放大反色增强，新增全链路 Windows 锁屏 [DESKTOP_LOCKED] 前置拦截、gui_action_batch 单次微动作批处理与像素变化响应检测",
+				"重构本地 Git 提交记录查看为双层懒加载架构：先秒级拉取提交文件清单，点击单个文件再按需加载 Diff 与图片对比，DiffViewer 同步支持分片滚动渲染，彻底消除多文件大提交卡顿",
+				"总览页已启用能力模块计数同步至 5 模块，OAuth 已授权会话自动识别缺失的新启用模块并给出重新授权提醒",
+			},
+		},
+		{
 			Version: "0.9.3",
 			Date:    "2026-12",
 			Title:   "MCP 自省规范、回收站清空管理、交互式引导与流光操控提醒",
@@ -638,7 +666,7 @@ func GetRepoCommits(dir string, limit int) []GitCommitSummary {
 func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	res := AppChangelog{
-		CurrentVersion: "0.9.3",
+		CurrentVersion: "0.9.4",
 		RepoDir:        cleanDir,
 		Releases:       CuratedReleases(),
 		Commits:        []GitCommitSummary{},
@@ -652,6 +680,199 @@ func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	res.RepoDir = repoRoot
 	res.IsGitRepo = true
 	res.Commits = GetRepoCommits(repoRoot, limit)
+	return res
+}
+
+// parseZNumstat parses `git diff-tree --numstat -z` output into map[newPath] -> (add, del, isBinary).
+func parseZNumstat(raw []byte) map[string]struct {
+	add    int
+	del    int
+	binary bool
+} {
+	out := make(map[string]struct {
+		add    int
+		del    int
+		binary bool
+	})
+	tokens := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(tokens); i++ {
+		tok := string(tokens[i])
+		if tok == "" {
+			continue
+		}
+		parts := strings.SplitN(tok, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		addStr, delStr, pathField := parts[0], parts[1], parts[2]
+		isBin := addStr == "-" || delStr == "-"
+		addN, _ := strconv.Atoi(addStr)
+		delN, _ := strconv.Atoi(delStr)
+		// For renames/copies in -z --numstat, pathField is empty and next two NUL tokens are oldPath and newPath.
+		targetPath := pathField
+		if pathField == "" && i+2 < len(tokens) {
+			targetPath = string(tokens[i+2])
+			i += 2
+		}
+		targetPath = filepath.ToSlash(strings.TrimSpace(targetPath))
+		if targetPath == "" {
+			continue
+		}
+		out[targetPath] = struct {
+			add    int
+			del    int
+			binary bool
+		}{add: addN, del: delN, binary: isBin}
+	}
+	return out
+}
+
+// GetCommitFiles returns lightweight per-file metadata (status, additions, deletions, binary/image flags)
+// for a single commit so the UI can lazy-load individual file diffs on demand without stalling on large commits.
+func GetCommitFiles(repoDir string, commitHash string) GitCommitFilesResult {
+	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
+	hash := strings.TrimSpace(commitHash)
+	res := GitCommitFilesResult{
+		RepoDir: cleanDir,
+		Hash:    hash,
+		Files:   []GitCommitFileItem{},
+	}
+	if hash == "" || strings.HasPrefix(hash, "-") {
+		res.Error = "无效的提交哈希"
+		return res
+	}
+	top, err := runGit(cleanDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		res.Error = "当前目录不是 Git 仓库"
+		return res
+	}
+	repoRoot := filepath.Clean(strings.TrimSpace(top))
+	res.RepoDir = repoRoot
+
+	nameStatusRaw, err := runGitBytes(repoRoot, "-c", "core.quotepath=false", "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-M", "-z", hash)
+	if err != nil {
+		res.Error = fmt.Sprintf("读取提交文件列表失败: %v", err)
+		return res
+	}
+	numstatRaw, _ := runGitBytes(repoRoot, "-c", "core.quotepath=false", "diff-tree", "--no-commit-id", "--numstat", "-r", "--root", "-M", "-z", hash)
+	stats := parseZNumstat(numstatRaw)
+
+	tokens := bytes.Split(nameStatusRaw, []byte{0})
+	for i := 0; i < len(tokens); {
+		stCode := strings.TrimSpace(string(tokens[i]))
+		i++
+		if stCode == "" {
+			continue
+		}
+		var oldPath, newPath string
+		if strings.HasPrefix(stCode, "R") || strings.HasPrefix(stCode, "C") {
+			if i+1 >= len(tokens) {
+				break
+			}
+			oldPath = filepath.ToSlash(strings.TrimSpace(string(tokens[i])))
+			newPath = filepath.ToSlash(strings.TrimSpace(string(tokens[i+1])))
+			i += 2
+		} else {
+			if i >= len(tokens) {
+				break
+			}
+			newPath = filepath.ToSlash(strings.TrimSpace(string(tokens[i])))
+			i++
+		}
+		if newPath == "" {
+			continue
+		}
+		status := "M"
+		switch {
+		case strings.HasPrefix(stCode, "A"):
+			status = "A"
+		case strings.HasPrefix(stCode, "D"):
+			status = "D"
+		case strings.HasPrefix(stCode, "R"), strings.HasPrefix(stCode, "C"):
+			status = "R"
+		default:
+			status = "M"
+		}
+		st := stats[newPath]
+		_, _, isImg := imageMimeForPath(newPath)
+		res.Files = append(res.Files, GitCommitFileItem{
+			Path:      newPath,
+			OldPath:   oldPath,
+			Status:    status,
+			Additions: st.add,
+			Deletions: st.del,
+			IsBinary:  st.binary,
+			IsImage:   isImg,
+		})
+	}
+	return res
+}
+
+// GetCommitFileDiff returns the structured unified diff (or image preview) for a SINGLE file in a commit.
+func GetCommitFileDiff(repoDir string, commitHash string, filePath string, oldPath string) GitDiffResult {
+	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
+	hash := strings.TrimSpace(commitHash)
+	relPath := filepath.ToSlash(strings.TrimSpace(filePath))
+	prevPath := filepath.ToSlash(strings.TrimSpace(oldPath))
+	if prevPath == "" {
+		prevPath = relPath
+	}
+	res := GitDiffResult{
+		RepoDir: cleanDir,
+		Target:  relPath,
+		Lines:   []DiffLine{},
+	}
+	if hash == "" || strings.HasPrefix(hash, "-") || relPath == "" {
+		res.Note = "无效的提交哈希或文件路径"
+		return res
+	}
+	top, err := runGit(cleanDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		res.Note = "当前目录不是 Git 仓库"
+		return res
+	}
+	repoRoot := filepath.Clean(strings.TrimSpace(top))
+	res.RepoDir = repoRoot
+
+	// Image file: load only this single file's before/after blobs
+	if _, _, isImg := imageMimeForPath(relPath); isImg {
+		var beforeBytes, afterBytes []byte
+		if b, err := runGitBytes(repoRoot, "show", hash+"^:"+prevPath); err == nil {
+			beforeBytes = b
+		}
+		if b, err := runGitBytes(repoRoot, "show", hash+":"+relPath); err == nil {
+			afterBytes = b
+		}
+		status := "M"
+		if len(beforeBytes) == 0 && len(afterBytes) > 0 {
+			status = "A"
+		} else if len(beforeBytes) > 0 && len(afterBytes) == 0 {
+			status = "D"
+		}
+		imgItem := makeImageDiffItem(relPath, status, beforeBytes, afterBytes)
+		res.Images = []ImageDiffItem{imgItem}
+		if imgItem.BeforeDataURL == "" && imgItem.AfterDataURL == "" {
+			res.Note = imgItem.Note
+			if res.Note == "" {
+				res.Note = "无法读取该提交中的图片内容"
+			}
+		}
+		return res
+	}
+
+	args := []string{"-c", "core.quotepath=false", "show", "--format=", "--unified=3", "-M", hash, "--", relPath}
+	if prevPath != "" && prevPath != relPath {
+		args = append(args, prevPath)
+	}
+	raw, err := runGit(repoRoot, args...)
+	if err != nil {
+		res.Note = fmt.Sprintf("读取文件提交 Diff 失败: %v", err)
+		return res
+	}
+	res.Lines, res.Truncated = ParseUnifiedDiff(raw, maxDiffLines)
+	if len(res.Lines) == 0 {
+		res.Note = "该文件在此次提交中无文本行级差异（可能是二进制、空文件或仅权限变更）"
+	}
 	return res
 }
 

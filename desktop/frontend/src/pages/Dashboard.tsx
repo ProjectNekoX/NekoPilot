@@ -465,7 +465,7 @@ export default function Dashboard({
                   已启用能力模块
                 </span>
                 <span className="mono text-[11px] font-bold" style={{ color: 'var(--accent)' }}>
-                  {(health?.enabled_modules || []).length} / 4
+                  {(health?.enabled_modules || []).length} / {Math.max(5, (health?.enabled_modules || []).length)}
                 </span>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -768,6 +768,8 @@ export default function Dashboard({
               const devAlias = s.device_alias || matchedDev?.alias || ''
               const devEnv = s.device_label || matchedDev?.user_agent || matchedDev?.label || ''
               const devDisplay = devAlias || devEnv
+              const enabledMods = health?.enabled_modules || []
+              const missingMods = enabledMods.filter((m) => !s.allowed_modules.includes(m))
               return (
                 <div
                   key={s.token_id}
@@ -811,6 +813,15 @@ export default function Dashboard({
                           {m}
                         </span>
                       ))}
+                      {missingMods.length > 0 && (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                          style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+                          data-tooltip={`该会话签发时未包含当前已启用的新模块（${missingMods.join(', ')}），调用相关工具会返回 MODULE_SCOPE_DENIED；请点击右侧「撤销授权」并在客户端重新授权。`}
+                        >
+                          缺少模块: {missingMods.join(', ')} · 需重授权
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button

@@ -14,6 +14,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   HardDrive,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -28,6 +29,8 @@ import type {
   AuditEvent,
   FileChangeDiff,
   FileChangeRecord,
+  GitCommitFileItem,
+  GitCommitFilesResult,
   GitCommitSummary,
   GitDiffResult,
   GitRepoChanges,
@@ -218,9 +221,15 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   const [loadingGitDiff, setLoadingGitDiff] = useState(false)
   const [gitCommits, setGitCommits] = useState<GitCommitSummary[]>([])
   const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
-  const [commitDiff, setCommitDiff] = useState<GitDiffResult | null>(null)
-  const [loadingCommitDiff, setLoadingCommitDiff] = useState(false)
-  const commitDiffCacheRef = useRef<Map<string, GitDiffResult>>(new Map())
+  const [commitFilesResult, setCommitFilesResult] = useState<GitCommitFilesResult | null>(null)
+  const [loadingCommitFiles, setLoadingCommitFiles] = useState(false)
+  const [commitFileSearch, setCommitFileSearch] = useState('')
+  const [visibleCommitFileLimit, setVisibleCommitFileLimit] = useState(40)
+  const [expandedCommitFiles, setExpandedCommitFiles] = useState<Record<string, boolean>>({})
+  const [commitFileDiffs, setCommitFileDiffs] = useState<Record<string, GitDiffResult>>({})
+  const [loadingCommitFileMap, setLoadingCommitFileMap] = useState<Record<string, boolean>>({})
+  const commitFilesCacheRef = useRef<Map<string, GitCommitFilesResult>>(new Map())
+  const commitFileDiffCacheRef = useRef<Map<string, GitDiffResult>>(new Map())
 
   const pendingReviewCount = useMemo(
     () => changes.filter((c) => !c.rolled_back && !c.reviewed).length,
@@ -389,33 +398,98 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
     }
   }
 
-  const fetchGitCommitDiff = async (dir: string, hash: string, force = false) => {
-    if (!backend.isAvailable() || !hash) return
-    const cacheKey = `${dir}::${hash}`
-    const cached = commitDiffCacheRef.current.get(cacheKey)
+  const fetchSingleCommitFileDiff = async (
+    dir: string,
+    hash: string,
+    file: GitCommitFileItem,
+    force = false,
+  ) => {
+    if (!backend.isAvailable() || !hash || !file.path) return
+    const cacheKey = `${dir}::${hash}::${file.path}`
+    const cached = commitFileDiffCacheRef.current.get(cacheKey)
     if (cached && !force) {
-      setCommitDiff(cached)
-      setLoadingCommitDiff(false)
+      setCommitFileDiffs((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: cached }))
       return
     }
-    setLoadingCommitDiff(true)
-    const startedAt = performance.now()
+    setLoadingCommitFileMap((prev) => ({ ...prev, [cacheKey]: true }))
     try {
-      const diff = await backend.getWorkspaceGitCommitDiff(dir, hash)
-      commitDiffCacheRef.current.set(cacheKey, diff)
-      if (force) {
-        const elapsed = performance.now() - startedAt
-        if (elapsed < 220) {
-          await new Promise((r) => window.setTimeout(r, 220 - elapsed))
-        }
+      const diff = await backend.getWorkspaceGitCommitFileDiff(
+        dir,
+        hash,
+        file.path,
+        file.old_path || '',
+      )
+      commitFileDiffCacheRef.current.set(cacheKey, diff)
+      setCommitFileDiffs((prev) => ({ ...prev, [cacheKey]: diff }))
+    } catch (e) {
+      const errRes: GitDiffResult = {
+        repo_dir: dir,
+        target: file.path,
+        lines: [],
+        truncated: false,
+        note: `加载该文件差异失败: ${String(e)}`,
       }
-      setCommitDiff(diff)
-    } catch {
+      setCommitFileDiffs((prev) => ({ ...prev, [cacheKey]: errRes }))
+    } finally {
+      setLoadingCommitFileMap((prev) => {
+        const next = { ...prev }
+        delete next[cacheKey]
+        return next
+      })
+    }
+  }
+
+  const toggleCommitFileExpand = (dir: string, hash: string, file: GitCommitFileItem) => {
+    const fileKey = `${hash}::${file.path}`
+    const willExpand = !expandedCommitFiles[fileKey]
+    setExpandedCommitFiles((prev) => ({ ...prev, [fileKey]: willExpand }))
+    if (willExpand) {
+      void fetchSingleCommitFileDiff(dir, hash, file, false)
+    }
+  }
+
+  const fetchGitCommitFiles = async (dir: string, hash: string, force = false) => {
+    if (!backend.isAvailable() || !hash) return
+    const cacheKey = `${dir}::${hash}`
+    const cached = commitFilesCacheRef.current.get(cacheKey)
+    setCommitFileSearch('')
+    setVisibleCommitFileLimit(40)
+
+    const applyResult = (res: GitCommitFilesResult) => {
+      setCommitFilesResult(res)
+      // Lazy-load UX: auto-expand only the first file (if present) so large multi-file commits open instantly
+      const firstFile = res.files?.[0]
+      if (firstFile) {
+        const firstKey = `${hash}::${firstFile.path}`
+        setExpandedCommitFiles({ [firstKey]: true })
+        void fetchSingleCommitFileDiff(res.repo_dir || dir, hash, firstFile, force)
+      } else {
+        setExpandedCommitFiles({})
+      }
+    }
+
+    if (cached && !force) {
+      applyResult(cached)
+      setLoadingCommitFiles(false)
+      return
+    }
+    setLoadingCommitFiles(true)
+    try {
+      const res = await backend.getWorkspaceGitCommitFiles(dir, hash)
+      commitFilesCacheRef.current.set(cacheKey, res)
+      applyResult(res)
+    } catch (e) {
       if (!cached) {
-        setCommitDiff(null)
+        setCommitFilesResult({
+          repo_dir: dir,
+          hash,
+          files: [],
+          error: `读取提交文件列表失败: ${String(e)}`,
+        })
+        setExpandedCommitFiles({})
       }
     } finally {
-      setLoadingCommitDiff(false)
+      setLoadingCommitFiles(false)
     }
   }
 
@@ -454,7 +528,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       } else {
         nextHash = null
         setSelectedCommitHash(null)
-        setCommitDiff(null)
+        setCommitFilesResult(null)
+        setExpandedCommitFiles({})
       }
 
       const resolvedDir = st.repo_dir || dir
@@ -462,7 +537,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
         if (gitView === 'working' && nextFile) {
           await fetchGitWorkingDiff(resolvedDir, nextFile, true)
         } else if (gitView === 'commits' && nextHash) {
-          await fetchGitCommitDiff(resolvedDir, nextHash, true)
+          await fetchGitCommitFiles(resolvedDir, nextHash, true)
         }
       }
     } catch (e) {
@@ -587,7 +662,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   // Fetch git commit diff when selected commit or view changes
   useEffect(() => {
     if (!selectedCommitHash || subTab !== 'git' || gitView !== 'commits') return
-    fetchGitCommitDiff(gitStatus?.repo_dir || gitDir, selectedCommitHash, false)
+    fetchGitCommitFiles(gitStatus?.repo_dir || gitDir, selectedCommitHash, false)
   }, [selectedCommitHash, subTab, gitView, gitStatus?.repo_dir])
 
   const handleReviewChange = async (rec: FileChangeRecord, nextReviewed: boolean) => {
@@ -759,7 +834,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
       setSelectedGitFile(null)
       setSelectedCommitHash(null)
       setGitFileDiff(null)
-      setCommitDiff(null)
+      setCommitFilesResult(null)
+      setExpandedCommitFiles({})
       await loadGitStatus(picked)
     } catch (e) {
       onNotify('err', String(e))
@@ -1749,7 +1825,8 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                     setSelectedGitFile(null)
                     setSelectedCommitHash(null)
                     setGitFileDiff(null)
-                    setCommitDiff(null)
+                    setCommitFilesResult(null)
+        setExpandedCommitFiles({})
                     loadGitStatus(val)
                   }
                 }}
@@ -2143,20 +2220,40 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                 </div>
               </div>
 
-              <div className="neko-card relative space-y-2.5 overflow-hidden lg:col-span-8">
-                {loadingCommitDiff && commitDiff && <PanelLoadingOverlay label="正在加载提交 Diff..." />}
+              <div className="neko-card relative space-y-3 overflow-hidden lg:col-span-8">
+                {loadingCommitFiles && commitFilesResult && (
+                  <PanelLoadingOverlay label="正在加载提交文件列表..." />
+                )}
                 {(() => {
                   const activeCommit = gitCommits.find((c) => c.hash === selectedCommitHash)
                   if (!activeCommit) {
                     return (
                       <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                        在左侧选择一条提交记录查看完整 Commit Diff
+                        在左侧选择一条提交记录按文件懒加载查看 Commit Diff
                       </div>
                     )
                   }
+                  const activeRepoDir = commitFilesResult?.repo_dir || gitStatus?.repo_dir || gitDir
+                  const allFiles = commitFilesResult?.hash === activeCommit.hash ? commitFilesResult.files : []
+                  const q = commitFileSearch.trim().toLowerCase()
+                  const filteredFiles = q
+                    ? allFiles.filter(
+                        (f) =>
+                          f.path.toLowerCase().includes(q) ||
+                          (f.old_path && f.old_path.toLowerCase().includes(q)),
+                      )
+                    : allFiles
+                  const shownFiles = filteredFiles.slice(0, visibleCommitFileLimit)
+                  const hiddenFileCount = Math.max(0, filteredFiles.length - shownFiles.length)
+                  const totalAdds = allFiles.reduce((acc, f) => acc + (f.additions || 0), 0)
+                  const totalDels = allFiles.reduce((acc, f) => acc + (f.deletions || 0), 0)
+                  const expandedCount = Object.entries(expandedCommitFiles).filter(
+                    ([k, v]) => v && k.startsWith(`${activeCommit.hash}::`),
+                  ).length
+
                   return (
                     <>
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <code
                             className="mono rounded px-2 py-0.5 text-[11px] font-bold"
@@ -2168,22 +2265,186 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                             {activeCommit.subject}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--muted)' }}>
-                          <span>作者: {activeCommit.author}</span>
-                          <span className="mono">{activeCommit.date}</span>
-                          {activeCommit.stat && <span className="mono">{activeCommit.stat}</span>}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--muted)' }}>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span>作者: {activeCommit.author}</span>
+                            <span className="mono">{activeCommit.date}</span>
+                            {allFiles.length > 0 ? (
+                              <span className="mono">
+                                {allFiles.length} 个改动文件{' '}
+                                <span style={{ color: 'var(--good)' }}>+{totalAdds}</span>{' '}
+                                <span style={{ color: 'var(--bad)' }}>-{totalDels}</span>
+                              </span>
+                            ) : (
+                              activeCommit.stat && <span className="mono">{activeCommit.stat}</span>
+                            )}
+                          </div>
+                          {expandedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCommitFiles({})}
+                              className="neko-btn neko-btn-soft py-0.5 px-2 text-[10.5px]"
+                            >
+                              全部折叠 ({expandedCount})
+                            </button>
+                          )}
                         </div>
                       </div>
-                      {loadingCommitDiff && !commitDiff ? (
-                        <DiffSkeleton label="正在解析提交改动 Diff..." />
+
+                      {allFiles.length >= 6 && (
+                        <div className="relative">
+                          <Search
+                            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+                            style={{ color: 'var(--muted)' }}
+                          />
+                          <input
+                            type="text"
+                            value={commitFileSearch}
+                            onChange={(e) => {
+                              setCommitFileSearch(e.target.value)
+                              setVisibleCommitFileLimit(40)
+                            }}
+                            placeholder={`筛选当前提交的 ${allFiles.length} 个改动文件（按路径搜索，点击单文件按需懒加载 Diff）...`}
+                            className="neko-input w-full py-1.5 pl-8 pr-3 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      {loadingCommitFiles && allFiles.length === 0 ? (
+                        <DiffSkeleton label="正在读取提交改动文件清单..." />
+                      ) : commitFilesResult?.error ? (
+                        <div className="neko-subbox px-4 py-8 text-center text-xs" style={{ color: 'var(--bad)' }}>
+                          {commitFilesResult.error}
+                        </div>
+                      ) : filteredFiles.length === 0 ? (
+                        <div className="neko-subbox px-4 py-8 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                          {allFiles.length === 0 ? '该提交无文件改动' : '未匹配到符合条件的文件路径'}
+                        </div>
                       ) : (
-                        <DiffViewer
-                          lines={commitDiff?.lines ?? []}
-                          images={commitDiff?.images}
-                          truncated={commitDiff?.truncated}
-                          note={commitDiff?.note}
-                          maxHeightClass="max-h-[48vh]"
-                        />
+                        <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-0.5">
+                          {shownFiles.map((file) => {
+                            const badge = gitStatusBadge(file.status)
+                            const fileKey = `${activeCommit.hash}::${file.path}`
+                            const diffCacheKey = `${activeRepoDir}::${activeCommit.hash}::${file.path}`
+                            const isExpanded = Boolean(expandedCommitFiles[fileKey])
+                            const isLoadingThis = Boolean(loadingCommitFileMap[diffCacheKey])
+                            const fileDiff = commitFileDiffs[diffCacheKey]
+
+                            return (
+                              <div
+                                key={fileKey}
+                                className="overflow-hidden rounded-xl transition"
+                                style={{
+                                  border: isExpanded
+                                    ? '1px solid var(--line-strong)'
+                                    : '1px solid var(--line)',
+                                  background: 'var(--surface-soft)',
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCommitFileExpand(activeRepoDir, activeCommit.hash, file)}
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:opacity-95"
+                                  style={{
+                                    background: isExpanded ? 'var(--surface-strong)' : 'transparent',
+                                    borderBottom: isExpanded ? '1px solid var(--line)' : undefined,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    {isExpanded ? (
+                                      <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                    ) : (
+                                      <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--muted)' }} />
+                                    )}
+                                    <span
+                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                      style={{ background: badge.bg, color: badge.color }}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                    {file.is_image && (
+                                      <ImageIcon className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                    )}
+                                    <code
+                                      className="mono truncate text-[11.5px] font-semibold"
+                                      data-tooltip={
+                                        file.old_path ? `${file.old_path} → ${file.path}` : file.path
+                                      }
+                                    >
+                                      {file.old_path ? `${file.old_path} → ${file.path}` : file.path}
+                                    </code>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-2 text-[10.5px]">
+                                    {file.is_image ? (
+                                      <span
+                                        className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                      >
+                                        图片
+                                      </span>
+                                    ) : file.is_binary ? (
+                                      <span
+                                        className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                        style={{ background: 'var(--surface-strong)', color: 'var(--muted)' }}
+                                      >
+                                        二进制
+                                      </span>
+                                    ) : (
+                                      <span className="mono font-bold">
+                                        {file.additions > 0 && (
+                                          <span style={{ color: 'var(--good)' }}>+{file.additions}</span>
+                                        )}
+                                        {file.additions > 0 && file.deletions > 0 ? ' ' : ''}
+                                        {file.deletions > 0 && (
+                                          <span style={{ color: 'var(--bad)' }}>-{file.deletions}</span>
+                                        )}
+                                      </span>
+                                    )}
+                                    {isLoadingThis && (
+                                      <Loader2 className="h-3 w-3 animate-spin" style={{ color: 'var(--accent)' }} />
+                                    )}
+                                  </div>
+                                </button>
+
+                                {isExpanded && (
+                                  <div className="p-2.5">
+                                    {isLoadingThis && !fileDiff ? (
+                                      <DiffSkeleton label={`正在按需加载 ${file.path} 差异...`} />
+                                    ) : (
+                                      <DiffViewer
+                                        lines={fileDiff?.lines ?? []}
+                                        images={fileDiff?.images}
+                                        truncated={fileDiff?.truncated}
+                                        note={fileDiff?.note}
+                                        maxHeightClass="max-h-[42vh]"
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+
+                          {hiddenFileCount > 0 && (
+                            <div className="flex items-center justify-center gap-2 py-2">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleCommitFileLimit((prev) => prev + 40)}
+                                className="neko-btn neko-btn-soft py-1 px-3 text-[11px]"
+                              >
+                                加载更多文件（还有 {hiddenFileCount} 个）
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setVisibleCommitFileLimit(filteredFiles.length)}
+                                className="neko-btn neko-btn-soft py-1 px-3 text-[11px]"
+                              >
+                                列出全部 {filteredFiles.length} 个文件
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </>
                   )

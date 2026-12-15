@@ -26,6 +26,7 @@ from local_pc_mcp.modules.image_utils import (
 )
 from local_pc_mcp.runtime import RuntimeState
 from local_pc_mcp.security.auth import get_current_principal
+from local_pc_mcp.security.gui_guard import require_desktop_unlocked
 from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
 
 
@@ -223,6 +224,8 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     "CLIPBOARD_DISABLED",
                     "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to copy images.",
                 )
+            if copy_to_clipboard:
+                require_desktop_unlocked("clipboard image copy")
 
             from PIL import Image as PILImage  # type: ignore
 
