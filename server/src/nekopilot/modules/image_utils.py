@@ -482,7 +482,7 @@ def resolve_vision_bridge_config(model_override: str = "") -> dict[str, Any]:
     if use_gemini:
         api_key = vision_key or gemini_key
         resolved_base = (base_url or (_HTTPS_SCHEME + _GEMINI_API_HOST)).rstrip("/")
-        resolved_model = vision_model or "gemini-2.5-flash"
+        resolved_model = vision_model or "gemini-3.5-flash-lite"
         return {
             "configured": bool(api_key),
             "provider": "gemini",
@@ -530,7 +530,7 @@ def analyze_image_via_vision_bridge(
             "error": "Vision bridge is not configured.",
             "setup_hint": (
                 "Configure in .env to enable pure-text image understanding on Web MCP hosts that strip ImageContent: "
-                "(1) Gemini API: GEMINI_API_KEY=<key> (optional NEKOPILOT_VISION_MODEL=gemini-2.5-flash); "
+                "(1) Gemini API: GEMINI_API_KEY=<key> (optional NEKOPILOT_VISION_MODEL=gemini-3.5-flash-lite); "
                 "(2) OpenAI-compatible API: NEKOPILOT_VISION_BASE_URL=<endpoint>/v1, NEKOPILOT_VISION_API_KEY=<key>, NEKOPILOT_VISION_MODEL=<model>; "
                 f"(3) Local Ollama VLM: NEKOPILOT_VISION_BASE_URL={ollama_sample}, NEKOPILOT_VISION_MODEL=qwen2.5vl:7b"
             ),

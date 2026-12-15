@@ -6,13 +6,13 @@
 
 **安全可控的本地电脑操控 MCP 服务器与 Windows 原生桌面控制端**
 
-[![Version](https://img.shields.io/badge/VERSION-v0.9.3-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
+[![Version](https://img.shields.io/badge/VERSION-v0.9.4-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
 [![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-8EC5FC?style=for-the-badge&labelColor=555555)](#环境要求)
 [![Python](https://img.shields.io/badge/PYTHON-3.11%2B-A7F3D0?style=for-the-badge&logo=python&logoColor=white&labelColor=555555)](server/pyproject.toml)
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
 [![WebUI](https://img.shields.io/badge/WEBUI-REACT%20%2B%20VITE-FFE082?style=for-the-badge&logo=react&logoColor=white&labelColor=555555)](desktop/frontend/package.json)
 
-让云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）与本地客户端，以**严格沙箱、可审计、可一键急停**的方式安全调用本机文件系统、终端命令、窗口 GUI/OCR 与系统进程能力。
+让云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）与本地客户端，以**严格沙箱、可审计、可一键急停**的方式安全调用本机文件系统、终端命令、窗口 GUI/OCR、系统进程与原生浏览器自动化能力。
 
 </div>
 
@@ -24,19 +24,21 @@
   - **数据面 (`127.0.0.1:8765`)**：提供标准 **MCP 无状态 Streamable HTTP (`/mcp`)** 与兼容 **SSE (`/sse`)**，内置 **OAuth 2.1**（PKCE S256 + RFC 8414 / 9728 / 7591 自动发现与动态注册）、高熵 Bearer Token、**新设备 2FA 本地信任审批**、Host 防重绑定（支持 cpolar / Cloudflare 等公网隧道域名）以及 CORS + PNA 预检。
   - **管理面 (`127.0.0.1:8766`)**：仅监听本地回环并校验每次启动随机生成的 `NEKOPILOT_ADMIN_SECRET`，用于桌面端实时同步健康指标、审计流与急停开关，永不经公网隧道暴露。
 - **严格沙箱 + 可选 Turbo 无限制模式**：
-  - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`、`system` 四大能力，支持单工具禁用与调用并发/速率限制。
-  - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell` 与全屏截屏/OCR，同时依旧保留急停锁定、统一软删除与敏感信息脱敏防线。
+  - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`、`system`、`browser` 五大能力，支持单工具禁用与调用并发/速率限制。
+  - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell`、全屏截屏/OCR 与全桌面坐标/全局热键操控，同时依旧保留急停锁定、统一软删除、8766 管理面隔离与敏感信息脱敏防线。
 - **零依赖 Windows 原生视觉、OCR 与视觉桥接**：
   - `gui_screenshot` 与 `gui_ocr_window` 自动感知窗口遮挡状态，后台或被遮挡窗口优先通过 Win32 `PrintWindow` 后台采集，前台窗口走高速 `mss` 抓取；支持 `copy_to_clipboard=true` 直接写入系统图像剪贴板。
-  - 内置零外部依赖的 **WinRT 本地 OCR 引擎**，直接返回文字内容与窗口相对点击坐标 `(rel_x, rel_y)`。
-  - 新增 `fs_read_image`（本地图片读取）与 `gui_analyze_image`（支持 `.env` 配置 Gemini API / OpenAI 兼容接口 / 本地 Ollama VLM 的纯文本视觉桥接，未配置时自动回退本地 OCR），兼容过滤 `ImageContent` 的 Web 端 MCP 宿主。
+  - 内置零外部依赖的 **WinRT 本地 OCR 引擎**（内置深色主题自适应 2× 放大反色与对比度增强），直接返回文字内容与窗口相对点击坐标 `(rel_x, rel_y)`。
+  - 新增 `fs_read_image`（本地图片读取）、`gui_analyze_image`（支持 `.env` 配置 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容接口 / 本地 Ollama VLM 的纯文本视觉桥接，未配置时自动回退本地 OCR）、全链路 Windows 锁屏 `[DESKTOP_LOCKED]` 前置拦截与 `gui_action_batch` 微动作批处理（内置前后像素变化检测），兼容过滤 `ImageContent` 的 Web 端 MCP 宿主。
+- **原生 CDP 浏览器自动化（`browser` 模块）**：
+  - 零 Playwright/Selenium 重依赖，直接通过原生 Chrome DevTools Protocol 托管或附着本机 Edge/Chrome，提供 `@e1/@e2` 纯文本语义快照、精确点击/输入/下拉/滚动/上传/JS 执行与控制台网络日志诊断，并永久禁止访问 `127.0.0.1:8766` 本地管理面。
 - **全链路安全与密钥隔离**：
   - **`.env` 密钥隔离**：Python 端与 Go 桌面端统一将 MCP Token、OAuth 审批码、静态 Client Secret、网页额度凭据与视觉桥接密钥写入 `.env`（支持进程环境变量优先覆盖），`config.yaml` 仅保存 `*_env` 变量名引用，旧版明文配置在加载时自动迁移。
   - **原子写入与统一软删除**：`fs_write_file` 与 `fs_edit_file` 均采用同目录临时文件 + `fsync` + `os.replace` 原子替换；无论严格模式还是 Turbo 模式，开启 `soft_delete` 后删除均移入 `.mcp_trash` 或 `.cache/trash`（附原路径 `.meta.json` 元数据）。
   - **深度脱敏与进程隐私保护**：审计日志递归脱敏嵌套参数及文本内嵌凭据；`sys_list_processes` 即使在 Turbo 模式下也不自动暴露进程命令行，显式开启 `expose_process_cmdline` 后仍会对敏感参数自动打码。
 - **Wails v2 原生桌面控制端**：
   - 无边框毛玻璃双主题 UI（浅色樱花粉 / 深色暮玫夜），支持最小化系统托盘、全局毛玻璃悬停提示、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
-  - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控与默认浏览器一键剪贴板捕获）、沙箱策略编辑器、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 改动）、结构化引擎运行日志台与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
+  - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控、默认浏览器一键剪贴板捕获与 OAuth 缺模块重授权提醒）、沙箱策略编辑器、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 大提交双层懒加载）、结构化引擎运行日志台与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
 
 ---
 
@@ -58,7 +60,7 @@
 │  │  • /.well-known/oauth-* + /oauth  │  │  • Live Audit SSE / Panic API │  │
 │  └─────────────────┬─────────────────┘  └───────────────▲───────────────┘  │
 │                    ▼                                    │                  │
-│   Security Middleware → Guarded Tools (fs / term / gui / sys) → Audit Log  │
+│ Security Middleware → Guarded Tools (fs/term/gui/sys/browser) → Audit Log  │
 └─────────────────────────────────────────────────────────┼──────────────────┘
                                                           │ Local IPC / HTTP
                       ┌───────────────────────────────────┴───┐
@@ -70,7 +72,7 @@
 
 ---
 
-## 内置 MCP 工具一览（共 26 个）
+## 内置 MCP 工具一览（共 41 个）
 
 所有模块均可在 `config.yaml` 或桌面端「沙箱策略」页按模块或单工具粒度动态开关。
 
@@ -99,15 +101,18 @@
 
 | 工具名 | 说明 | 安全策略 |
 | --- | --- | --- |
-| `gui_list_windows` | 列出可见桌面窗口（含 `window_id`、标题、进程与坐标） | 严格模式下按 `allowed_windows` 过滤 |
-| `gui_focus_window` | 还原并聚焦指定窗口 | 校验窗口白名单 |
-| `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR 或写入图像剪贴板 | 遮挡窗口自动切换 `PrintWindow` 后台截屏 |
-| `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（Gemini / OpenAI 兼容 / 本地 Ollama VLM），未配置时自动回退 WinRT OCR |
-| `gui_ocr_window` | 调用本地 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，返回窗口相对坐标 `(rel_x, rel_y)` |
+| `gui_list_windows` | 列出可见桌面窗口（含 `window_id`、标题、进程、提权状态与 `desktop_locked` 锁屏标志） | 严格模式下按 `allowed_windows` 过滤；Turbo 下支持 `include_untitled=true` |
+| `gui_focus_window` | 还原并聚焦指定窗口，返回 `is_foreground_after` 真实置前校验 | 校验窗口白名单与桌面未锁屏（`[DESKTOP_LOCKED]`） |
+| `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR 或写入图像剪贴板 | 遮挡窗口自动切换 `PrintWindow` 后台截屏；写入剪贴板校验锁屏状态 |
+| `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（默认 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容 / 本地 Ollama VLM），未配置时回退 WinRT OCR |
+| `gui_ocr_window` | 调用本地 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，深色界面自动 2× 放大反色与对比度增强，返回相对坐标 `(rel_x, rel_y)` |
 | `gui_inspect_ui_tree` | 读取 Windows UI Automation 控件树及相对坐标 | 校验窗口白名单与最大深度 |
-| `gui_mouse_action` | 执行点击、双击、右键、移动、滚轮操作（支持 `background=true` 后台 UIA / Win32 静默操控，不占光标） | 窗口相对坐标安全裁剪，禁止越界 |
-| `gui_keyboard_input` | 输入文本或发送组合键（支持 `background=true` 静默输入） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 |
-| `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式 |
+| `gui_mouse_action` | 执行点击、双击、右键、中键、移动、纵横滚轮、拖拽与修饰键点击（支持 `background=true` 后台静默操控及 Turbo `window_id=0` 全桌面坐标） | 窗口/虚拟桌面坐标安全裁剪 + 前台锁屏拦截 |
+| `gui_keyboard_input` | 输入文本、Unicode 直发、剪贴板粘贴或发送组合键（支持 `background=true` 与 Turbo `window_id=0` 全局热键） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 + 前台锁屏拦截 |
+| `gui_action_batch` | 单次 RPC 串行执行 1–15 步 GUI 微动作（点击/延时/输入/粘贴/热键/聚焦），可选前后像素变化检测与末尾 OCR | 执行前全量预校验所有坐标与热键，无像素变化时自动告警 |
+| `gui_manage_window` | 管理窗口状态与几何位置（最小化、最大化、还原、关闭、移动、缩放、置顶/取消置顶） | 永久禁止关闭系统关键窗口与 NekoPilot 自身窗口 |
+| `gui_wait_for` | 轮询等待目标窗口、OCR 文本或 UIA 控件出现（上限 30s） | 减少多轮盲等与重复截屏，遵循窗口与全屏权限边界 |
+| `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式，并校验桌面未锁屏 |
 
 ### 系统与应用管理 (`system`)
 
@@ -120,6 +125,23 @@
 | `sys_close_app` | 优雅关闭受管或白名单应用进程（超时回退强杀） | 保护系统关键 PID 与引擎自身进程树，校验 `create_time` 防 PID 复用误杀 |
 | `sys_restart_engine` | 优雅重启 Python MCP 引擎并由桌面端自动拉起 | 需显式开启 `allow_engine_restart` |
 
+### 原生浏览器自动化 (`browser`)
+
+| 工具名 | 说明 | 安全策略 |
+| --- | --- | --- |
+| `browser_tabs` | 管理本机 Chromium（Edge/Chrome）标签页（`list` / `new` / `switch` / `close` / `status`） | `managed` 模式下自动拉起独立隔离配置目录与本地 CDP 端口 |
+| `browser_navigate` | 导航到目标 URL 或执行前进、后退、刷新 | `BrowserGuard` 校验协议与域名白/黑名单，**永久封禁 `127.0.0.1:8766` 管理面**与 `javascript:` 注入 |
+| `browser_snapshot` | 提取当前页面纯文本语义快照（标题、滚动位置、精简文本及 `@e1`/`@e2` 交互元素清单） | 自动遮蔽密码框，适配不支持图像的 Web MCP 宿主 |
+| `browser_screenshot` | 后台静默截取当前页面或指定 `@eN`/CSS 元素（支持 `full_page`、`copy_to_clipboard` 与 `analyze_prompt` 视觉分析） | 无需抢占前台焦点，支持 Vision Bridge / 本地 OCR 纯文本回退 |
+| `browser_click` | 按 `@eN` 索引或 CSS 选择器点击、双击或右键页面元素 | 自动滚入视口并派发真实 CDP 鼠标事件 |
+| `browser_type` | 聚焦输入框/富文本并输入 Unicode 文本（兼容 React/Vue 受控组件，支持清空与回车） | 校验目标元素有效性 |
+| `browser_select` | 选择 `<select>` 下拉选项或设置复选框/单选框状态 | 按 `@eN` 或 CSS 选择器精确定位 |
+| `browser_scroll_and_key` | 滚动页面或容器，并可选发送组合键（如 `Enter`、`Escape`、`PageDown`） | 仅作用于受管浏览器当前活动标签页 |
+| `browser_wait` | 等待目标 `@eN`/CSS 选择器、可见文本或 URL 子串出现（上限 30s） | 避免盲等与频繁轮询 |
+| `browser_upload_file` | 通过 CDP `DOM.setFileInputFiles` 直接向 `<input type="file">` 注入本地文件（无原生弹窗） | 文件路径经 `PathGuard` 严格沙箱校验 |
+| `browser_eval_js` | 在活动标签页执行 JavaScript 并返回可序列化 JSON 结果 | 需显式开启 `allow_eval_js` 或 Turbo 模式，返回值自动脱敏凭据 |
+| `browser_inspect_logs` | 查看当前标签页控制台日志、未捕获 JS 异常与 `>=400` 失败网络请求 | 自动脱敏 Token 与敏感请求头 |
+
 ---
 
 ## 安全模型与密钥管理
@@ -131,7 +153,8 @@
 | 文件路径访问 | 仅限 `allowed_roots` 且受 `deny_globs` 拦截 | 允许访问本机任意路径 |
 | 文件删除策略 | 软删除至工作区 `.mcp_trash` | `soft_delete: true` 时统一软删除至 `.cache/trash` 并记录原路径 |
 | 终端命令 | 仅允许 `term_exec` 白名单命令（`shell=False`） | 解锁 `term_run_shell`（PowerShell / CMD） |
-| 窗口与截屏 | 仅限 `allowed_windows`，禁止全屏与高危热键 | 允许全窗口操作与 `window_id=0` 全屏截屏/OCR |
+| 窗口与截屏 | 仅限 `allowed_windows`，禁止全屏与高危热键 | 允许全窗口、无标题弹层操作与 `window_id=0` 全屏截屏/全局键鼠 |
+| 浏览器导航 | 仅 `http/https`，受 `allowed_domains`/`denied_domains` 与内网元数据防护限制 | 放开域名白名单与 JS 执行；**`denied_domains` 与 `127.0.0.1:8766` 管理面封禁依然强制生效** |
 | 进程命令行 | 默认隐藏 | 依旧默认隐藏；仅在显式设置 `expose_process_cmdline: true` 时返回脱敏后的命令行 |
 | 急停与审计 | 全局急停热键 + 全量脱敏审计日志 | 同等强制生效 |
 
@@ -144,7 +167,7 @@ auth:
   tokens:
     - id: "default-web-agent"
       token_env: "NEKOPILOT_TOKEN"
-      allowed_modules: ["filesystem", "terminal", "gui", "system"]
+      allowed_modules: ["filesystem", "terminal", "gui", "system", "browser"]
   oauth:
     enabled: true
     approval_passcode_env: "NEKOPILOT_OAUTH_PASSCODE"
@@ -212,7 +235,7 @@ cd desktop
 1. 启动 `NekoPilot.exe` 后，左侧状态栏显示「沙箱运行中 :8765」即表示 Python 核心引擎已就绪。
 2. 前往「**沙箱策略**」按需启用能力模块：
    - 日常文件协作：保持默认的 `filesystem`（限定在 `sandbox_workspace` 目录）与 `system`。
-   - 需要执行命令行或操控桌面窗口：按需开启 `terminal` / `gui`，并添加允许的命令模板或目标窗口白名单。
+   - 需要执行命令行、操控桌面窗口或自动化网页：按需开启 `terminal` / `gui` / `browser`，并配置命令模板、窗口白名单或浏览器域名策略。
    - 如需全盘读写、执行任意 PowerShell/CMD（`term_run_shell`）或全屏截屏/OCR，再通过二次确认开启 **Turbo 无限制模式**。
 
 ### 第 2 步：选择本地直连或公网隧道
@@ -233,15 +256,15 @@ cd desktop
 
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
-- **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交可查看完整 Commit Diff）。
-- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.3`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
+- **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交后按文件清单 + Diff 行分片双层懒加载，支持路径搜索与图片对比）。
+- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.4`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
 
 ### 已知限制与实用建议
 - **Web 网页端 Agent 无法直接查看 `ImageContent` 截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下可采用三种方式：
-  1. 在 `.env` 中配置 `GEMINI_API_KEY`（或 `NEKOPILOT_VISION_BASE_URL` + `NEKOPILOT_VISION_MODEL`，兼容 OpenAI / 本地 Ollama VLM），直接调用 **`gui_analyze_image`** 以纯文本获取完整图像识别结果；
+  1. 在 `.env` 中配置 `GEMINI_API_KEY`（默认调用 `gemini-3.5-flash-lite`，亦可通过 `NEKOPILOT_VISION_BASE_URL` + `NEKOPILOT_VISION_MODEL` 接入 OpenAI 兼容接口或本地 Ollama VLM），直接调用 **`gui_analyze_image`** 以纯文本获取完整图像识别结果；
   2. 调用 `fs_read_image(..., copy_to_clipboard=True)` 或 `gui_screenshot(..., copy_to_clipboard=True)` 将图片写入系统剪贴板后，在网页对话框按 `Ctrl+V` 直接粘贴；
   3. 仅识别软件界面文字与按钮坐标时，优先调用 `gui_ocr_window` 或 `gui_inspect_ui_tree`。
 - **临时终端启动的应用随命令退出而关闭**：`term_exec` 与 `term_run_shell` 为防止僵尸进程均绑定了 Windows Job Object，命令结束时会自动回收其子进程树。如需启动常驻 GUI 或后台程序，请直接调用 **`sys_launch_app`**（独立进程组且自动纳入受管 PID 列表）。
@@ -259,16 +282,16 @@ cd desktop
 NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
-│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.3)
+│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.4)
 │   ├── src/nekopilot/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
 │   │   ├── runtime.py           # 运行态、急停锁、受管进程防复用追踪
 │   │   ├── server.py            # 双端口装配、无状态 HTTP 与日志分流
 │   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
-│   │   ├── modules/             # filesystem / terminal / gui / system / image_utils 工具实现
-│   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / guards
-│   └── tests/                   # 69+ 项安全、沙箱、OAuth、视觉桥接与模块单元测试
+│   │   ├── modules/             # filesystem / terminal / gui / system / browser / image_utils 工具实现
+│   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / browser & gui guards
+│   └── tests/                   # 79+ 项安全、沙箱、OAuth、浏览器、视觉桥接与 GUI 单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
     ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
     ├── build.ps1                # 一键构建脚本
@@ -288,10 +311,10 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（69 passed, 2 skipped）
+# 运行 Python 后端单元测试（79 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
-# 运行 Go 桌面端单元测试（37 项）与静态检查
+# 运行 Go 桌面端单元测试（39 项）与静态检查
 cd desktop
 go test -count=1 -v ./internal/...
 go vet ./...
@@ -304,6 +327,12 @@ cd frontend
 ---
 
 ## 版本记录
+
+### v0.9.4
+- **原生 CDP 浏览器自动化模块 (`browser`)**：零重依赖直连本机 Edge/Chrome DevTools Protocol，新增 12 个 `browser_*` 工具（标签页管理、导航、`@eN` 语义快照、静默截图与视觉分析、点击/输入/选择/滚屏/等待、无弹窗上传、`eval_js` 与控制台/网络日志诊断），内置 `BrowserGuard` 域名策略并永久封禁 `127.0.0.1:8766` 本地管理面。
+- **GUI 深色自适应 OCR、锁屏拦截与批量微动作**：`gui_ocr_window` 自动识别低亮度深色界面并执行 2× 放大反色与对比度增强双通道合并；全链路接入 Windows 锁屏/安全桌面检测（`[DESKTOP_LOCKED]`）；新增 `gui_action_batch` 单次微动作批处理（含前后像素变化检测 `visual_changed` 与可选末尾 OCR）、`gui_manage_window`、`gui_wait_for` 及 `gui_focus_window` 真实前台校验；Vision Bridge 默认 Gemini 模型升级为 `gemini-3.5-flash-lite`。
+- **本地 Git 大提交双层懒加载与 OAuth 缺模块提醒**：Go 侧新增 `GetCommitFiles` / `GetCommitFileDiff`，前端提交记录视图重构为按文件折叠按需加载 + 路径搜索，`DiffViewer` 支持 250 行首屏 + `IntersectionObserver` 滚动分片渲染，彻底消除数十文件大提交卡顿；总览页对齐 5 模块计数，旧 OAuth 会话缺少新模块时自动高亮重授权提示。
+- **全仓统一 `NekoPilot` 命名体系**：Python 包路径（`nekopilot`）、Go 模块（`nekopilot-desktop`）、前端包（`nekopilot-frontend`）、环境变量（`NEKOPILOT_*`）、OAuth 静态客户端（`nekopilot-client`）与令牌前缀（`nekomcp_` / `nekooauth_` / `nekosec_` 等）全量统一，桌面端首次启动自动无损迁移旧配置与 `.env` 键名，审计脱敏正则同步兼容新旧前缀。
 
 ### v0.9.3
 - **MCP 能力自省与调用规范**：新增只读工具 `sys_get_capabilities` 与预置 Prompt `nekopilot_usage_guide`，向云端及本地 Agent 统一返回当前能力快照、服务端本地日期及 5 条核心调用规范（按日期建立工作区子目录、临时终端 Job Object 生命周期与 `sys_launch_app` 区分、Web 宿主纯文本视觉回退、局部编辑与软删除保护、安全透明回显）。

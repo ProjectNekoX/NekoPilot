@@ -105,7 +105,7 @@ export default function UsageGuideModal({
       name: '桌面操控 (gui)',
       enabled: Boolean(config?.modules.gui.enabled),
       icon: Monitor,
-      desc: '窗口白名单操控、后台静默 UIA 派发（不占鼠标光标）、OCR/控件树与顶部状态横幅。',
+      desc: '后台静默操控、深色自适应 OCR / 视觉桥接、锁屏前置拦截与批量微动作。',
     },
     {
       key: 'system',
@@ -113,6 +113,13 @@ export default function UsageGuideModal({
       enabled: Boolean(config?.modules.system.enabled),
       icon: Cpu,
       desc: '应用别名常驻启动、NekoPilot 进程树防误杀保护、可选免 UAC 提权与受控重启。',
+    },
+    {
+      key: 'browser',
+      name: '网页自动化 (browser)',
+      enabled: Boolean(config?.modules.browser?.enabled),
+      icon: Globe,
+      desc: '原生 CDP 托管 Edge/Chrome、@eN 语义快照精确交互，永久隔离 8766 本地管理面。',
     },
   ]
 
@@ -320,14 +327,15 @@ export default function UsageGuideModal({
                 </div>
               </div>
 
-              {/* 2x2 Live Module Overview */}
-              <div className="grid flex-1 grid-cols-2 grid-rows-2 gap-2.5">
-                {moduleCards.map((mod) => {
+              {/* 5-Module Live Overview */}
+              <div className="grid flex-1 grid-cols-2 gap-2">
+                {moduleCards.map((mod, idx) => {
                   const Icon = mod.icon
+                  const isWide = idx === moduleCards.length - 1 && moduleCards.length % 2 === 1
                   return (
                     <div
                       key={mod.key}
-                      className="neko-subbox flex flex-col justify-between gap-1.5 p-3"
+                      className={`neko-subbox flex flex-col justify-between gap-1 p-2.5 ${isWide ? 'col-span-2' : ''}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
@@ -611,9 +619,9 @@ export default function UsageGuideModal({
                     <span>后台操控、视觉与提权</span>
                   </div>
                   <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                    启动常驻应用请用 <code className="mono text-[11.5px]">sys_launch_app</code>
-                    ；网页端无法展示截图时优先{' '}
-                    <code className="mono text-[11.5px]">gui_ocr_window</code> / UI 树。
+                    启动常驻应用用 <code className="mono text-[11.5px]">sys_launch_app</code>
+                    ；操控网页优先 <code className="mono text-[11.5px]">browser_snapshot</code>
+                    ；识图用 <code className="mono text-[11.5px]">gui_analyze_image</code> / 深色 OCR。
                   </p>
                 </div>
                 <div className="text-[11px]" style={{ color: 'var(--muted)' }}>

@@ -274,7 +274,7 @@ async def test_gui_analyze_image_gemini_and_openai_bridges(
     data_g = json.loads(res_gemini.content[0].text)
     assert data_g["vision"]["ok"] is True
     assert data_g["vision"]["provider"] == "gemini"
-    assert data_g["vision"]["model"] == "gemini-2.5-flash"
+    assert data_g["vision"]["model"] == "gemini-3.5-flash-lite"
     assert "蓝色渐变折线图" in data_g["vision"]["analysis"]
     assert seen_requests[0][1].get("x-goog-api-key") == "test-gemini-key"
 
