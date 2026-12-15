@@ -15,6 +15,7 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"nekopilot-desktop/internal/adminclient"
+	"nekopilot-desktop/internal/bootstrap"
 	"nekopilot-desktop/internal/configstore"
 	"nekopilot-desktop/internal/gitinfo"
 	"nekopilot-desktop/internal/supervisor"
@@ -37,6 +38,7 @@ type App struct {
 	tunnel      *tunnelmgr.Manager
 	quota       *webquota.Manager
 	updater     *updater.Manager
+	bootstrap   *bootstrap.Manager
 	hotkey      *winnative.HotkeyListener
 	tray        trayController
 }
@@ -1500,4 +1502,44 @@ func (a *App) InstallUpdateAndRestart() error {
 		}
 	}()
 	return nil
+}
+
+func (a *App) ensureBootstrap() *bootstrap.Manager {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.bootstrap == nil {
+		a.bootstrap = bootstrap.NewManager(a.repoRoot, a.CacheDir(), func(st bootstrap.State) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "bootstrap:status", st)
+			}
+		})
+	}
+	return a.bootstrap
+}
+
+func (a *App) GetRuntimeEnvStatus() bootstrap.EnvStatus {
+	return a.ensureBootstrap().Inspect()
+}
+
+func (a *App) GetBootstrapState() bootstrap.State {
+	return a.ensureBootstrap().GetState()
+}
+
+func (a *App) StartEnvBootstrap(opts bootstrap.Options) (bootstrap.State, error) {
+	ctx := context.Background()
+	if a.ctx != nil {
+		ctx = a.ctx
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+
+	st, err := a.ensureBootstrap().Run(runCtx, opts)
+	if err == nil && st.Env.Ready && a.sup != nil {
+		_ = a.sup.Restart()
+	}
+	return st, err
+}
+
+func (a *App) CancelEnvBootstrap() bootstrap.State {
+	return a.ensureBootstrap().Cancel()
 }

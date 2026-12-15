@@ -184,12 +184,22 @@ auth:
 
 ## 快速开始
 
-### 环境要求
+### 方式一：下载 Release 开箱即用（推荐）
+
+前往仓库 **GitHub Releases** 页面按需下载：
+
+- **便携完整包（`NekoPilot-v*-windows-amd64-portable.zip`）**：已内置独立的 Python 3.11 运行时与全部引擎依赖，**解压后直接双击 `NekoPilot.exe` 即可运行**，无需手动安装 Python。
+- **标准轻量包（`NekoPilot-v*-windows-amd64.zip`）**：体积小巧，首次启动若未检测到 Python 3.11+ 环境或依赖缺失，桌面端会自动弹出 **「本地 Python 引擎一键初始化」** 向导（支持自动经 `uv` 拉取独立 Python 3.11 及国内镜像加速）。
+
+### 方式二：源码构建开发
+
+#### 环境要求
 
 - **操作系统**：Windows 10 / 11（64 位，OCR 功能依赖系统内置 Windows.Media.Ocr 语言包）
 - **Python**：`>= 3.11`
 - **Go**：`>= 1.23`（编译桌面端时需要）
-- **Node.js**：`>= 18`（构建 React + TypeScript 前端时需要）
+- **Node.js**：`>= 22`（构建与测试 React + TypeScript 前端时需要）
+- **开源协议**：本项目基于 [MIT License](LICENSE) 开源
 
 ### 1. 安装 Python 核心引擎
 

@@ -8,6 +8,7 @@ import {
   BookOpen,
   CheckCircle2,
   Compass,
+  Cpu,
   Download,
   Globe,
   History,
@@ -29,10 +30,12 @@ import {
 import type {
   AppConfig,
   AuditEvent,
+  BootstrapState,
   DeviceApprovalEvent,
   DeviceTrustState,
   EngineState,
   HealthSnapshot,
+  RuntimeEnvStatus,
   TunnelStatus,
   UpdateState,
 } from './types'
@@ -51,6 +54,7 @@ import Settings from './pages/Settings'
 import UsageGuideModal from './components/UsageGuideModal'
 import InteractiveTour from './components/InteractiveTour'
 import ChangelogModal from './components/ChangelogModal'
+import EnvBootstrapModal from './components/EnvBootstrapModal'
 import NekoTooltipLayer from './components/NekoTooltipLayer'
 
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
@@ -133,6 +137,9 @@ export default function App() {
   })
   const [approvalBusy, setApprovalBusy] = useState(false)
   const [updateState, setUpdateState] = useState<UpdateState | null>(null)
+  const [runtimeEnv, setRuntimeEnv] = useState<RuntimeEnvStatus | null>(null)
+  const [bootstrapState, setBootstrapState] = useState<BootstrapState | null>(null)
+  const [showBootstrapModal, setShowBootstrapModal] = useState(false)
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [syncTick, setSyncTick] = useState(0)
   const [anchorTick, setAnchorTick] = useState(0)
@@ -142,6 +149,7 @@ export default function App() {
   const tabRef = useRef<TabKey>(tab)
   const toastTimerRef = useRef<number | null>(null)
   const notifiedUpdateKeyRef = useRef<string>('')
+  const autoPromptedBootstrapRef = useRef(false)
   const lastAlertToastRef = useRef<Record<AlertTabKey, { at: number; severity: AlertSeverity }>>({
     audit: { at: 0, severity: 'warn' },
     logs: { at: 0, severity: 'warn' },
@@ -385,6 +393,20 @@ export default function App() {
     }
   }
 
+  const refreshRuntimeEnv = async (autoOpenIfNotReady = false) => {
+    if (!backend.isAvailable()) return
+    try {
+      const env = await backend.getRuntimeEnvStatus()
+      setRuntimeEnv(env)
+      if (autoOpenIfNotReady && !env.ready && !autoPromptedBootstrapRef.current) {
+        autoPromptedBootstrapRef.current = true
+        setShowBootstrapModal(true)
+      }
+    } catch {
+      // Ignore probe error
+    }
+  }
+
   const refreshAll = async () => {
     if (!backend.isAvailable()) return
     try {
@@ -410,6 +432,7 @@ export default function App() {
         .getUpdateState()
         .then(setUpdateState)
         .catch(() => {})
+      void refreshRuntimeEnv(true)
 
       await syncRuntimeData()
     } catch (e) {
@@ -555,6 +578,16 @@ export default function App() {
     const offUpdaterOpen = backend.onEvent('updater:open', () => {
       openUpdatePanel()
     })
+    const offBootstrapStatus = backend.onEvent('bootstrap:status', (raw) => {
+      const next = raw as BootstrapState
+      setBootstrapState(next)
+      if (next?.env?.checked_at) {
+        setRuntimeEnv(next.env)
+      }
+      if (next?.status === 'done' && next.env?.ready) {
+        window.setTimeout(() => void refreshAll(), 1200)
+      }
+    })
 
     const handleWindowWake = () => {
       if (document.visibilityState === 'hidden') return
@@ -576,6 +609,7 @@ export default function App() {
       offDeviceApproval()
       offUpdaterStatus()
       offUpdaterOpen()
+      offBootstrapStatus()
       window.removeEventListener('focus', handleWindowWake)
       document.removeEventListener('visibilitychange', handleWindowWake)
     }
@@ -864,6 +898,27 @@ export default function App() {
                 <ShieldAlert className="h-3 w-3" />
                 急停锁定生效中 (Ctrl+Alt+Shift+K)
               </span>
+            )}
+            {runtimeEnv && !runtimeEnv.ready && (
+              <button
+                type="button"
+                onClick={() => setShowBootstrapModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition hover:opacity-90"
+                style={{
+                  background: 'var(--warn-soft)',
+                  color: 'var(--warn)',
+                  border: '1px solid rgba(217,119,6,0.42)',
+                  cursor: 'pointer',
+                  // @ts-expect-error Wails custom CSS property
+                  '--wails-draggable': 'no-drag',
+                }}
+                data-tooltip={runtimeEnv.summary || '点击一键初始化本地 Python 引擎环境'}
+              >
+                <Cpu className="h-3 w-3" />
+                {bootstrapState?.status === 'running'
+                  ? '正在初始化引擎环境...'
+                  : '引擎环境未就绪 · 一键初始化'}
+              </button>
             )}
             {updateState?.has_update && !updateState.is_ignored && (
               <button
@@ -1231,7 +1286,28 @@ export default function App() {
           document.body,
         )}
 
+      {showBootstrapModal &&
+        deviceTrust.pending.length === 0 &&
+        createPortal(
+          <EnvBootstrapModal
+            open={showBootstrapModal}
+            envStatus={runtimeEnv}
+            bootstrapState={bootstrapState}
+            onRefreshEnv={() => refreshRuntimeEnv(false)}
+            onBootstrapStateChange={(st) => {
+              setBootstrapState(st)
+              if (st?.env?.checked_at) {
+                setRuntimeEnv(st.env)
+              }
+            }}
+            onNotify={notify}
+            onClose={() => setShowBootstrapModal(false)}
+          />,
+          document.body,
+        )}
+
       {showGuide &&
+        !showBootstrapModal &&
         deviceTrust.pending.length === 0 &&
         createPortal(
           <UsageGuideModal

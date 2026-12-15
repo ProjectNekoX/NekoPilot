@@ -36,6 +36,9 @@ import type {
   WebQuotaCredentialsUpdate,
   UpdatePreferences,
   UpdateState,
+  RuntimeEnvStatus,
+  BootstrapOptions,
+  BootstrapState,
 } from './types'
 
 interface WailsAppBinding {
@@ -136,6 +139,10 @@ interface WailsAppBinding {
   CancelUpdateDownload(): Promise<UpdateState>
   IgnoreUpdateVersion(version: string): Promise<UpdateState>
   InstallUpdateAndRestart(): Promise<void>
+  GetRuntimeEnvStatus(): Promise<RuntimeEnvStatus>
+  GetBootstrapState(): Promise<BootstrapState>
+  StartEnvBootstrap(opts: BootstrapOptions): Promise<BootstrapState>
+  CancelEnvBootstrap(): Promise<BootstrapState>
 }
 
 interface WailsRuntime {
@@ -265,6 +272,10 @@ export const backend = {
   cancelUpdateDownload: () => getApp().CancelUpdateDownload(),
   ignoreUpdateVersion: (version: string) => getApp().IgnoreUpdateVersion(version),
   installUpdateAndRestart: () => getApp().InstallUpdateAndRestart(),
+  getRuntimeEnvStatus: () => getApp().GetRuntimeEnvStatus(),
+  getBootstrapState: () => getApp().GetBootstrapState(),
+  startEnvBootstrap: (opts: BootstrapOptions) => getApp().StartEnvBootstrap(opts),
+  cancelEnvBootstrap: () => getApp().CancelEnvBootstrap(),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

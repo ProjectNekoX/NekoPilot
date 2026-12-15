@@ -733,3 +733,36 @@ export interface UpdateState {
   git_dirty: boolean
   repo_slug: string
 }
+
+export interface RuntimeEnvStatus {
+  ready: boolean
+  runtime_kind: 'portable' | 'venv' | 'system' | 'missing' | string
+  python_exe: string
+  python_version: string
+  has_server_source: boolean
+  has_portable_runtime: boolean
+  has_venv: boolean
+  has_system_python: boolean
+  system_python_exe: string
+  system_python_version: string
+  has_uv: boolean
+  missing_deps: string[]
+  can_auto_bootstrap: boolean
+  summary: string
+  checked_at: string
+}
+
+export interface BootstrapOptions {
+  use_china_mirror: boolean
+  force_reinstall: boolean
+}
+
+export interface BootstrapState {
+  status: 'idle' | 'running' | 'done' | 'error' | string
+  step: string
+  progress_pct: number
+  message: string
+  error: string
+  logs: string[]
+  env: RuntimeEnvStatus
+}

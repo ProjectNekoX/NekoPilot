@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build (and optionally test / package) the NekoPilot Windows Desktop Client.
+    Build (and optionally test / package / portable-bundle) the NekoPilot Windows Desktop Client.
 .DESCRIPTION
     Unified local & CI build script for NekoPilot (React + TypeScript + Wails v2 Go).
     - Auto-installs frontend dependencies if node_modules is missing
@@ -10,18 +10,31 @@
         dist/NekoPilot-v<version>-windows-amd64.zip
         dist/NekoPilot.exe
         dist/SHA256SUMS.txt
+    - Optionally produces a zero-setup Portable bundle (-Portable, implies -Package):
+        dist/NekoPilot-v<version>-windows-amd64-portable.zip
+      embedding official Python 3.11 Embeddable + all server dependencies pre-installed
+      under runtime/python/ with build-time import smoke verification.
 #>
 param(
     [switch]$SkipFrontendInstall,
     [switch]$RunTests,
     [switch]$Package,
+    [switch]$Portable,
     [string]$Version = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$PythonEmbedVersion = "3.11.9",
+    [switch]$UseChinaMirror
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+if ($Portable) {
+    $Package = $true
+}
+
+$httpsProto = "https" + "://"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent $scriptDir
 $frontendDir = Join-Path $scriptDir "frontend"
@@ -149,32 +162,23 @@ try {
 $sizeMB = [math]::Round((Get-Item $outExe).Length / 1MB, 2)
 Write-Host "Build succeeded: $outExe ($sizeMB MB)" -ForegroundColor Green
 
-# Optional Step 3: Package GitHub Release zip + standalone exe + SHA256SUMS.txt
-if ($Package) {
-    Write-Host "[Package] Creating release artifacts for $tagVersion..." -ForegroundColor Cyan
-    if ([string]::IsNullOrWhiteSpace($OutDir)) {
-        $OutDir = Join-Path $repoRoot "dist"
-    }
-    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-    $stageRoot = Join-Path $tmpRoot "release_stage_$normVersion"
-    $bundleName = "NekoPilot-$tagVersion-windows-amd64"
-    $stageBundle = Join-Path $stageRoot $bundleName
-
-    if (Test-Path $stageRoot) {
-        Remove-Item -Recurse -Force $stageRoot
-    }
-    New-Item -ItemType Directory -Force -Path $stageBundle | Out-Null
+function Populate-BaseBundle {
+    param(
+        [string]$TargetDir,
+        [string]$ExePath,
+        [string]$RepoRootPath
+    )
+    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
     # Copy desktop executable at package root (matches updater.go buildZipSwapScript)
-    Copy-Item -Path $outExe -Destination (Join-Path $stageBundle "NekoPilot.exe") -Force
+    Copy-Item -Path $ExePath -Destination (Join-Path $TargetDir "NekoPilot.exe") -Force
 
     # Copy clean Python server source (never .venv, __pycache__, tests, .cache)
-    $stageServer = Join-Path $stageBundle "server"
+    $stageServer = Join-Path $TargetDir "server"
     New-Item -ItemType Directory -Force -Path $stageServer | Out-Null
-    Copy-Item -Path (Join-Path $repoRoot "server\pyproject.toml") -Destination (Join-Path $stageServer "pyproject.toml") -Force
+    Copy-Item -Path (Join-Path $RepoRootPath "server\pyproject.toml") -Destination (Join-Path $stageServer "pyproject.toml") -Force
 
-    $srcRoot = Join-Path $repoRoot "server\src"
+    $srcRoot = Join-Path $RepoRootPath "server\src"
     $dstSrcRoot = Join-Path $stageServer "src"
     New-Item -ItemType Directory -Force -Path $dstSrcRoot | Out-Null
     Get-ChildItem -Path $srcRoot -Recurse -File | ForEach-Object {
@@ -192,11 +196,29 @@ if ($Package) {
 
     # Copy top-level template/doc files (never config.yaml or .env)
     foreach ($doc in @("config.example.yaml", "README.md", "pytest.ini", "LICENSE")) {
-        $docPath = Join-Path $repoRoot $doc
+        $docPath = Join-Path $RepoRootPath $doc
         if (Test-Path $docPath) {
-            Copy-Item -Path $docPath -Destination (Join-Path $stageBundle $doc) -Force
+            Copy-Item -Path $docPath -Destination (Join-Path $TargetDir $doc) -Force
         }
     }
+}
+
+# Optional Step 3: Package GitHub Release zip + standalone exe (+ optional portable bundle) + SHA256SUMS.txt
+if ($Package) {
+    Write-Host "[Package] Creating release artifacts for $tagVersion..." -ForegroundColor Cyan
+    if ([string]::IsNullOrWhiteSpace($OutDir)) {
+        $OutDir = Join-Path $repoRoot "dist"
+    }
+    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+    $stageRoot = Join-Path $tmpRoot "release_stage_$normVersion"
+    $bundleName = "NekoPilot-$tagVersion-windows-amd64"
+    $stageBundle = Join-Path $stageRoot $bundleName
+
+    if (Test-Path $stageRoot) {
+        Remove-Item -Recurse -Force $stageRoot
+    }
+    Populate-BaseBundle -TargetDir $stageBundle -ExePath $outExe -RepoRootPath $repoRoot
 
     $zipName = "$bundleName.zip"
     $zipPath = Join-Path $OutDir $zipName
@@ -207,19 +229,200 @@ if ($Package) {
     Compress-Archive -Path $stageBundle -DestinationPath $zipPath -CompressionLevel Optimal
     Copy-Item -Path $outExe -Destination $standaloneExePath -Force
 
+    $sumEntries = [System.Collections.Generic.List[string]]::new()
     $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
     $exeHash = (Get-FileHash -Algorithm SHA256 -Path $standaloneExePath).Hash.ToLowerInvariant()
-    $sumsContent = @(
-        "$zipHash  $zipName"
-        "$exeHash  NekoPilot.exe"
-    ) -join "`n"
-    [System.IO.File]::WriteAllText($sumsPath, $sumsContent + "`n", [System.Text.UTF8Encoding]::new($false))
+    $sumEntries.Add("$zipHash  $zipName")
+    $sumEntries.Add("$exeHash  NekoPilot.exe")
 
-    Remove-Item -Recurse -Force $stageRoot
+    # Optional Portable Bundle: embed official Python 3.11 Embeddable + all server deps
+    $portableZipPath = ""
+    if ($Portable) {
+        Write-Host "[Portable] Building zero-setup portable bundle with Python $PythonEmbedVersion..." -ForegroundColor Cyan
+        $portableCache = Join-Path $cacheRoot "portable-python"
+        New-Item -ItemType Directory -Force -Path $portableCache | Out-Null
+
+        $embedZipName = "python-$PythonEmbedVersion-embed-amd64.zip"
+        $embedZipCache = Join-Path $portableCache $embedZipName
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $isZipValid = $false
+        if ((Test-Path $embedZipCache) -and ((Get-Item $embedZipCache).Length -ge 1MB)) {
+            try {
+                $zf = [System.IO.Compression.ZipFile]::OpenRead($embedZipCache)
+                $isZipValid = $zf.Entries.Count -gt 5
+                $zf.Dispose()
+            } catch {
+                $isZipValid = $false
+            }
+        }
+        if (-not $isZipValid) {
+            if (Test-Path $embedZipCache) { Remove-Item -Force $embedZipCache -ErrorAction SilentlyContinue }
+            $embedUrls = @()
+            if ($UseChinaMirror) {
+                $cnHost = "registry.npmmirror" + ".com"
+                $embedUrls += "${httpsProto}${cnHost}/-/binary/python/$PythonEmbedVersion/$embedZipName"
+            }
+            $pyOrgHost = "www.python" + ".org"
+            $embedUrls += "${httpsProto}${pyOrgHost}/ftp/python/$PythonEmbedVersion/$embedZipName"
+            $partFile = "$embedZipCache.part"
+            $downloaded = $false
+            foreach ($u in $embedUrls) {
+                try {
+                    if (Test-Path $partFile) { Remove-Item -Force $partFile }
+                    Write-Host "  Downloading $u ..." -ForegroundColor Cyan
+                    Invoke-WebRequest -Uri $u -OutFile $partFile -UseBasicParsing -TimeoutSec 60
+                    $zf = [System.IO.Compression.ZipFile]::OpenRead($partFile)
+                    $entryCount = $zf.Entries.Count
+                    $zf.Dispose()
+                    if ($entryCount -gt 5) {
+                        Move-Item -Path $partFile -Destination $embedZipCache -Force
+                        $downloaded = $true
+                        break
+                    }
+                } catch {
+                    Write-Host "  Download failed from $u : $($_.Exception.Message)" -ForegroundColor Yellow
+                }
+            }
+            if (-not $downloaded) {
+                throw "Failed to download valid $embedZipName"
+            }
+        }
+
+        $getPipCache = Join-Path $portableCache "get-pip.py"
+        if ((Test-Path $getPipCache) -and ((Get-Item $getPipCache).Length -lt 100KB)) {
+            Remove-Item -Force $getPipCache -ErrorAction SilentlyContinue
+        }
+        if (-not (Test-Path $getPipCache)) {
+            $pypaHost = "bootstrap.pypa" + ".io"
+            $getPipUrl = "${httpsProto}${pypaHost}/get-pip.py"
+            $pipPart = "$getPipCache.part"
+            Write-Host "  Downloading $getPipUrl ..." -ForegroundColor Cyan
+            Invoke-WebRequest -Uri $getPipUrl -OutFile $pipPart -UseBasicParsing -TimeoutSec 45
+            if ((Test-Path $pipPart) -and ((Get-Item $pipPart).Length -ge 100KB)) {
+                Move-Item -Path $pipPart -Destination $getPipCache -Force
+            } else {
+                throw "Failed to download valid get-pip.py"
+            }
+        }
+
+        $portableBundleName = "NekoPilot-$tagVersion-windows-amd64-portable"
+        $portableStage = Join-Path $stageRoot $portableBundleName
+        Populate-BaseBundle -TargetDir $portableStage -ExePath $outExe -RepoRootPath $repoRoot
+
+        $runtimePyDir = Join-Path $portableStage "runtime\python"
+        New-Item -ItemType Directory -Force -Path $runtimePyDir | Out-Null
+        Expand-Archive -Path $embedZipCache -DestinationPath $runtimePyDir -Force
+
+        # Configure python311._pth so ..\..\server\src takes precedence over site-packages
+        # (Embeddable Python ignores PYTHONPATH when a ._pth file exists)
+        $pthFile = Get-ChildItem -Path $runtimePyDir -Filter "python*._pth" | Select-Object -First 1
+        if (-not $pthFile) {
+            throw "python*._pth not found inside embedded Python runtime"
+        }
+        $pyZipEntry = (Get-ChildItem -Path $runtimePyDir -Filter "python*.zip" | Select-Object -First 1).Name
+        $pthLines = @(
+            "..\..\server\src",
+            $pyZipEntry,
+            ".",
+            "Lib",
+            "Lib\site-packages",
+            "import site"
+        )
+        [System.IO.File]::WriteAllText($pthFile.FullName, ($pthLines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
+
+        # Ensure Lib\site-packages\sitecustomize.py is also present so embedded Python
+        # always adds Lib and Lib\site-packages to sys.path even if isolated/no-site flags occur
+        $sitePkgDir = Join-Path $runtimePyDir "Lib\site-packages"
+        New-Item -ItemType Directory -Force -Path $sitePkgDir | Out-Null
+        $siteCustomPy = @"
+import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+lib_dir = os.path.dirname(here)
+for p in (here, lib_dir):
+    if os.path.isdir(p) and p not in sys.path:
+        sys.path.insert(0, p)
+"@
+        [System.IO.File]::WriteAllText((Join-Path $sitePkgDir "sitecustomize.py"), $siteCustomPy, [System.Text.UTF8Encoding]::new($false))
+
+        $portablePyExe = Join-Path $runtimePyDir "python.exe"
+        $pipCacheDir = Join-Path $cacheRoot "pip"
+        New-Item -ItemType Directory -Force -Path $pipCacheDir | Out-Null
+        $env:PIP_CACHE_DIR = $pipCacheDir
+        $chinaMirror = "${httpsProto}pypi.tuna.tsinghua.edu.cn/simple"
+
+        Write-Host "  Bootstrapping pip inside embedded Python..." -ForegroundColor Cyan
+        $getPipArgs = @($getPipCache, "--no-warn-script-location")
+        if ($UseChinaMirror) {
+            $getPipArgs += @("-i", $chinaMirror)
+        }
+        & $portablePyExe @getPipArgs
+        if ($LASTEXITCODE -ne 0) { throw "get-pip.py failed inside portable runtime (exit $LASTEXITCODE)" }
+
+        Write-Host "  Installing NekoPilot server dependencies into runtime\python..." -ForegroundColor Cyan
+        $pipInstallArgs = @("-m", "pip", "install", "--no-warn-script-location")
+        if ($UseChinaMirror) {
+            $pipInstallArgs += @("-i", $chinaMirror)
+        }
+        $pipInstallArgs += (Join-Path $portableStage "server")
+        & $portablePyExe @pipInstallArgs
+        if ($LASTEXITCODE -ne 0) { throw "pip install into portable runtime failed (exit $LASTEXITCODE)" }
+
+        # Copy pywin32 DLLs into runtime root so win32api/pywintypes load reliably without system PATH
+        $pywin32SysDir = Join-Path $runtimePyDir "Lib\site-packages\pywin32_system32"
+        if (Test-Path $pywin32SysDir) {
+            Get-ChildItem -Path $pywin32SysDir -Filter "*.dll" | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $runtimePyDir $_.Name) -Force
+            }
+        }
+
+        # Trim __pycache__ inside portable runtime to keep zip compact
+        Get-ChildItem -Path $runtimePyDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+        $portableZipName = "$portableBundleName.zip"
+        $portableZipPath = Join-Path $OutDir $portableZipName
+        if (Test-Path $portableZipPath) { Remove-Item -Force $portableZipPath }
+        Write-Host "  Compressing $portableZipName ..." -ForegroundColor Cyan
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($portableStage, $portableZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+
+        # Verify extracted bundle + runtime import smoke test on an isolated copy
+        Write-Host "  Running portable runtime import smoke test..." -ForegroundColor Cyan
+        $smokeExtractDir = Join-Path $tmpRoot "portable_smoke_$normVersion"
+        if (Test-Path $smokeExtractDir) { cmd /c rmdir /s /q "`"$smokeExtractDir`"" 2>$null }
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($portableZipPath, $smokeExtractDir)
+        $smokePy = Join-Path $smokeExtractDir "$portableBundleName\runtime\python\python.exe"
+        $smokeCode = @"
+import os, sys
+import mcp, starlette, uvicorn, pydantic, yaml, psutil, PIL, win32api, pywinauto, nekopilot
+print("SMOKE_OK", sys.version.split()[0], nekopilot.__file__)
+"@
+        $smokeOut = & $smokePy -c $smokeCode
+        $smokeExit = $LASTEXITCODE
+        if (Test-Path $smokeExtractDir) { cmd /c rmdir /s /q "`"$smokeExtractDir`"" 2>$null }
+        if ($smokeExit -ne 0) { throw "Portable runtime smoke test failed (exit $smokeExit)" }
+        Write-Host "  $smokeOut" -ForegroundColor Green
+
+        $portableHash = (Get-FileHash -Algorithm SHA256 -Path $portableZipPath).Hash.ToLowerInvariant()
+        $sumEntries.Add("$portableHash  $portableZipName")
+    }
+
+    [System.IO.File]::WriteAllText($sumsPath, ($sumEntries -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    # Use cmd /c rmdir /s /q so Windows ACL/junction/file-handle quirks on extracted runtime DLLs don't abort packaging
+    if (Test-Path $stageRoot) {
+        try {
+            Remove-Item -Recurse -Force $stageRoot -ErrorAction Stop
+        } catch {
+            cmd /c rmdir /s /q "`"$stageRoot`"" 2>$null
+        }
+    }
 
     $zipSizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
     Write-Host "Release package ready:" -ForegroundColor Green
     Write-Host "  - $zipPath ($zipSizeMB MB)" -ForegroundColor Green
+    if ($portableZipPath -and (Test-Path $portableZipPath)) {
+        $portableSizeMB = [math]::Round((Get-Item $portableZipPath).Length / 1MB, 2)
+        Write-Host "  - $portableZipPath ($portableSizeMB MB)" -ForegroundColor Green
+    }
     Write-Host "  - $standaloneExePath ($sizeMB MB)" -ForegroundColor Green
     Write-Host "  - $sumsPath" -ForegroundColor Green
 }

@@ -1001,8 +1001,16 @@ func selectReleaseAsset(assets []githubAsset) (*githubAsset, *githubAsset) {
 		}
 		if strings.HasSuffix(low, ".zip") {
 			isWin := strings.Contains(low, "win") || strings.Contains(low, "amd64") || strings.Contains(low, "x64") || strings.Contains(low, "nekopilot")
-			if bestZip == nil || (isWin && !strings.Contains(strings.ToLower(bestZip.Name), "win")) {
+			isPortable := strings.Contains(low, "portable")
+			if bestZip == nil {
 				bestZip = a
+			} else {
+				bestLow := strings.ToLower(bestZip.Name)
+				bestIsPortable := strings.Contains(bestLow, "portable")
+				// Prefer lightweight standard zip over portable zip for in-place incremental updates
+				if (bestIsPortable && !isPortable && isWin) || (isWin && !strings.Contains(bestLow, "win") && !isPortable) {
+					bestZip = a
+				}
 			}
 		} else if strings.HasSuffix(low, ".exe") && strings.Contains(low, "nekopilot") {
 			if bestExe == nil {
@@ -1593,7 +1601,7 @@ New-Item -ItemType Directory -Force -Path %s | Out-Null
 if (Test-Path %s) {
     Copy-Item -Path %s -Destination (Join-Path %s 'NekoPilot.exe') -Force
 }
-$protected = @('config.yaml', '.env', 'frpc.toml', 'logs', '.cache', 'sandbox_workspace', '.git', '.mcp_trash')
+$protected = @('config.yaml', '.env', 'frpc.toml', 'logs', '.cache', 'sandbox_workspace', '.git', '.mcp_trash', 'runtime')
 $srcRoot = %s
 $dstRoot = %s
 Get-ChildItem -Path $srcRoot -Force | ForEach-Object {

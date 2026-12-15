@@ -91,19 +91,21 @@ func (s *Supervisor) closeLogFileLocked() {
 }
 
 func (s *Supervisor) resolvePython() (string, string, error) {
+	pySrc := filepath.Join(s.repoRoot, "server", "src")
 	candidates := []string{
+		filepath.Join(s.repoRoot, "runtime", "python", "python.exe"),
 		filepath.Join(s.repoRoot, "server", ".venv", "Scripts", "python.exe"),
 		filepath.Join(s.repoRoot, ".venv", "Scripts", "python.exe"),
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
-			return c, filepath.Join(s.repoRoot, "server", "src"), nil
+			return c, pySrc, nil
 		}
 	}
 	if p, err := exec.LookPath("python"); err == nil {
-		return p, filepath.Join(s.repoRoot, "server", "src"), nil
+		return p, pySrc, nil
 	}
-	return "", "", fmt.Errorf("python executable not found (checked server/.venv and PATH)")
+	return "", "", fmt.Errorf("未检测到可用的 Python 引擎环境（请点击「一键初始化环境」自动部署）")
 }
 
 func (s *Supervisor) Start() error {

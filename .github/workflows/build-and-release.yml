@@ -77,16 +77,16 @@ jobs:
           go vet ./...
           go test -count=1 ./...
 
-      - name: Build Windows desktop client & release package
+      - name: Build Windows desktop client & release packages
         shell: pwsh
         run: |
           $isTag = "${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true"
           $wantPkg = $isTag -or ("${{ github.event.inputs.package_release }}" -eq "true")
           if ($isTag) {
             $ver = "${{ github.ref_name }}"
-            .\desktop\build.ps1 -SkipFrontendInstall -Package -Version $ver
+            .\desktop\build.ps1 -SkipFrontendInstall -Package -Portable -Version $ver
           } elseif ($wantPkg) {
-            .\desktop\build.ps1 -SkipFrontendInstall -Package
+            .\desktop\build.ps1 -SkipFrontendInstall -Package -Portable
           } else {
             .\desktop\build.ps1 -SkipFrontendInstall
           }
@@ -98,6 +98,7 @@ jobs:
           path: |
             desktop/build/bin/NekoPilot.exe
             dist/NekoPilot-*-windows-amd64.zip
+            dist/NekoPilot-*-windows-amd64-portable.zip
             dist/SHA256SUMS.txt
           if-no-files-found: warn
 
@@ -109,5 +110,6 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/NekoPilot-*-windows-amd64.zip
+            dist/NekoPilot-*-windows-amd64-portable.zip
             dist/NekoPilot.exe
             dist/SHA256SUMS.txt
