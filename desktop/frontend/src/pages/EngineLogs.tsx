@@ -10,6 +10,10 @@ import {
 } from 'lucide-react'
 import type { EngineState } from '../types'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
+import {
+  classifyUnstructuredEngineLog,
+  isEngineStartupNoticeMessage,
+} from '../utils/logAlerts'
 
 interface Props {
   engineState: EngineState
@@ -206,36 +210,13 @@ function parseEngineLogLine(rawLine: string, index: number): ParsedEngineLog {
       httpPath,
       httpStatus,
       metaChips,
-      isStartupNotice: msg.includes('TURBO UNRESTRICTED MODE IS ENABLED'),
+      isStartupNotice: isEngineStartupNoticeMessage(msg),
     }
   }
 
-  // Fallback for non-standard lines (tracebacks, supervisor notices, raw stderr)
-  const upper = body.toUpperCase()
-  let level: LogLevel = 'raw'
-  let levelText = stream === 'stderr' ? 'ERR' : 'LOG'
-  if (
-    upper.includes('[ERROR]') ||
-    upper.includes('[CRITICAL]') ||
-    upper.includes('TRACEBACK (MOST RECENT CALL LAST)') ||
-    /\b(ERROR|CRITICAL|EXCEPTION):/.test(upper)
-  ) {
-    level = 'err'
-    levelText = 'ERR'
-  } else if (
-    upper.includes('[WARNING]') ||
-    upper.includes('[WARN]') ||
-    /\bWARNING:/.test(upper)
-  ) {
-    level = 'warn'
-    levelText = 'WRN'
-  } else if (upper.includes('[INFO]')) {
-    level = 'info'
-    levelText = 'INF'
-  } else if (stream === 'stderr') {
-    level = 'err'
-    levelText = 'ERR'
-  }
+  // Fallback for non-standard lines (tracebacks, Python warnings, supervisor notices, raw stderr)
+  // Shares exact classification rules with logAlerts.ts so notification counts match log levels.
+  const fallback = classifyUnstructuredEngineLog(body, stream)
 
   return {
     kind: 'entry',
@@ -244,12 +225,13 @@ function parseEngineLogLine(rawLine: string, index: number): ParsedEngineLog {
     stream,
     timeLabel: '',
     fullTime: '',
-    level,
-    levelText,
+    level: fallback.level,
+    levelText: fallback.levelText,
     loggerFull: stream ? `[${stream}]` : '',
     loggerShort: stream === 'supervisor' ? 'SUPV' : '',
     message: body,
     metaChips: [],
+    isStartupNotice: fallback.isStartupNotice,
   }
 }
 

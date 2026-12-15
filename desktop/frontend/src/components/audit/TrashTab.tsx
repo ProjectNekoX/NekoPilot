@@ -194,7 +194,7 @@ export default function TrashTab({
       </div>
 
       {/* Full-Height Trash Items Card */}
-      <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[380px]">
+      <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[460px]">
         {loadingTrash && <div className="neko-loading-bar" />}
         <div
           className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-bold"

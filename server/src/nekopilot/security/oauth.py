@@ -29,7 +29,7 @@ from nekopilot.security.device_trust import (
     resolve_oauth_device_identity,
 )
 
-ALL_MODULES = ("filesystem", "terminal", "gui", "system")
+ALL_MODULES = ("filesystem", "terminal", "gui", "system", "browser")
 
 
 @dataclass
@@ -1128,18 +1128,28 @@ def _render_consent_html(
             "任意应用启停与完整进程信息" if turbo_mode else "白名单应用与系统状态",
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>',
         ),
+        "browser": (
+            "浏览器操控",
+            "托管 Edge/Chrome 与任意网页自动化" if turbo_mode else "域名受控的网页语义自动化",
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',
+        ),
     }
 
+    fallback_icon = (
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round">'
+        '<rect width="18" height="18" x="3" y="3" rx="4"/><circle cx="12" cy="12" r="3"/></svg>'
+    )
     checks_html = "".join(
         f'''<label class="mod-tile">
           <input type="checkbox" name="modules" value="{esc(m)}" checked>
           <div class="mod-card">
-            <div class="mod-top">
-              <span class="mod-icon">{mod_meta.get(m, (m, m, ""))[2]}</span>
-              <span class="mod-check" aria-hidden="true">✓</span>
+            <span class="mod-icon">{mod_meta.get(m, (m, m, fallback_icon))[2]}</span>
+            <div class="mod-text">
+              <div class="mod-name">{esc(mod_meta.get(m, (m, m, fallback_icon))[0])}</div>
+              <div class="mod-desc">{esc(mod_meta.get(m, (m, m, fallback_icon))[1])}</div>
             </div>
-            <div class="mod-name">{esc(mod_meta.get(m, (m, m, ""))[0])}</div>
-            <div class="mod-desc">{esc(mod_meta.get(m, (m, m, ""))[1])}</div>
+            <span class="mod-check" aria-hidden="true">✓</span>
           </div>
         </label>'''
         for m in enabled_modules
@@ -1417,7 +1427,7 @@ def _render_consent_html(
   }}
 
   /* Right Consent Form */
-  .main {{ padding: 24px 26px; display: flex; flex-direction: column; gap: 14px; }}
+  .main {{ padding: 22px 26px; display: flex; flex-direction: column; gap: 12px; }}
   .eyebrow {{
     display: inline-flex;
     align-items: center;
@@ -1612,40 +1622,50 @@ def _render_consent_html(
   .mods-grid {{
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px;
+    gap: 8px;
   }}
   .mod-tile {{ position: relative; cursor: pointer; display: block; }}
+  .mod-tile:last-child:nth-child(odd) {{ grid-column: 1 / -1; }}
   .mod-tile input {{ position: absolute; opacity: 0; pointer-events: none; }}
   .mod-card {{
     height: 100%;
     padding: 10px 11px;
-    border-radius: 14px;
+    border-radius: 13px;
     border: 1.5px solid var(--line);
     background: var(--surface-strong);
+    display: flex;
+    align-items: center;
+    gap: 10px;
     transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease, opacity 0.16s ease;
     opacity: 0.62;
+  }}
+  .mod-tile:hover .mod-card {{
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
   }}
   .mod-tile input:checked + .mod-card {{
     opacity: 1;
     border-color: var(--accent);
-    box-shadow: 0 6px 16px rgba(109, 92, 231, 0.14);
+    box-shadow: 0 5px 14px rgba(109, 92, 231, 0.13);
   }}
-  .mod-top {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }}
   .mod-icon {{
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     background: var(--accent-soft);
     color: var(--accent);
   }}
-  .mod-icon svg {{ width: 15px; height: 15px; }}
+  .mod-icon svg {{ width: 16px; height: 16px; display: block; }}
+  .mod-text {{ flex: 1; min-width: 0; }}
   .mod-check {{
     width: 18px;
     height: 18px;
     border-radius: 50%;
+    flex-shrink: 0;
     border: 1.5px solid var(--line-strong);
     display: inline-flex;
     align-items: center;
@@ -1660,8 +1680,8 @@ def _render_consent_html(
     background: linear-gradient(135deg, var(--accent), var(--accent2));
     color: #fff;
   }}
-  .mod-name {{ font-size: 12.5px; font-weight: 800; }}
-  .mod-desc {{ font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.35; }}
+  .mod-name {{ font-size: 12.5px; font-weight: 800; line-height: 1.25; }}
+  .mod-desc {{ font-size: 10.8px; color: var(--muted); margin-top: 2px; line-height: 1.32; }}
 
   .pass-wrap {{ position: relative; }}
   .pass-input {{

@@ -98,7 +98,7 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
   )
 
   return (
-    <>
+    <div className="flex flex-1 flex-col gap-3">
       <div className="neko-card flex flex-wrap items-center gap-2 py-2.5 px-3.5">
         <div className="relative flex-1 min-w-[180px]">
           <Search
@@ -211,7 +211,7 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
         </div>
       )}
 
-      <div className="neko-card relative overflow-hidden p-0">
+      <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[460px]">
         {loadingAuditDate && <div className="neko-loading-bar" />}
         <div
           className="grid grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
@@ -229,7 +229,7 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
           <div className="col-span-1 text-right">耗时</div>
         </div>
 
-        <div className="max-h-[58vh] overflow-y-auto p-1.5 space-y-1">
+        <div className={filtered.length === 0 ? 'flex flex-1 flex-col items-center justify-center p-4' : 'max-h-[58vh] flex-1 overflow-y-auto p-1.5 space-y-1'}>
           {loadingAuditDate && filtered.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: 'var(--muted)' }}>
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -373,6 +373,6 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
           )}
         </div>
       </div>
-    </>
+    </div>
   )
 }

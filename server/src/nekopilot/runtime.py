@@ -176,10 +176,12 @@ class RuntimeState:
         # Passively observed external public base URLs from incoming requests (url -> metadata)
         self._observed_public_urls: dict[str, dict[str, Any]] = {}
 
-        # Controlled graceful engine restart state (opt-in via modules.system.allow_engine_restart)
+        # Controlled graceful engine restart & shutdown broadcast state
         self._restart_requested = False
         self._restart_reason: str = ""
         self._on_restart_request: Callable[[], None] | None = None
+        self._shutting_down = False
+        self._shutdown_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 
         # Async semaphore rebuilt when config reloads
         self.concurrency_semaphore = asyncio.Semaphore(config.server.max_concurrency)
@@ -193,6 +195,45 @@ class RuntimeState:
     def restart_requested(self) -> bool:
         with self._lock:
             return self._restart_requested
+
+    @property
+    def is_shutting_down(self) -> bool:
+        with self._lock:
+            return self._shutting_down
+
+    @property
+    def active_requests(self) -> int:
+        with self._lock:
+            return self._active_requests
+
+    def register_shutdown_event(self) -> asyncio.Event:
+        """Create an asyncio.Event that fires as soon as engine shutdown/restart begins."""
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        with self._lock:
+            if self._shutting_down:
+                ev.set()
+            else:
+                self._shutdown_waiters.add((loop, ev))
+        return ev
+
+    def unregister_shutdown_event(self, ev: asyncio.Event) -> None:
+        with self._lock:
+            self._shutdown_waiters = {
+                pair for pair in self._shutdown_waiters if pair[1] is not ev
+            }
+
+    def notify_shutting_down(self) -> None:
+        """Signal all long-lived streaming connections (e.g. Admin SSE) to close cleanly."""
+        with self._lock:
+            self._shutting_down = True
+            waiters = list(self._shutdown_waiters)
+        for loop, ev in waiters:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
 
     def set_restart_callback(self, callback: Callable[[], None] | None) -> None:
         with self._lock:

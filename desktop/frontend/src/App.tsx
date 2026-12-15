@@ -114,6 +114,7 @@ export default function App() {
   })
   const [health, setHealth] = useState<HealthSnapshot | null>(null)
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([])
+  const [todayAuditTotal, setTodayAuditTotal] = useState<number>(0)
   const [engineLogs, setEngineLogs] = useState<string[]>([])
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus>({
     running: false,
@@ -325,13 +326,18 @@ export default function App() {
   const syncRuntimeData = async () => {
     if (!backend.isAvailable()) return
     try {
-      const [h, evs, devSt] = await Promise.all([
+      const [h, evs, devSt, auditDatesRes] = await Promise.all([
         backend.getHealth(),
-        backend.getRecentAudit(200, '', ''),
+        backend.getRecentAudit(500, '', ''),
         backend.getDeviceTrustState(),
+        backend.getAuditDates().catch(() => null),
       ])
       setHealth(h)
-      setAuditEvents(evs.reverse())
+      const reversedEvs = [...evs].reverse()
+      setAuditEvents(reversedEvs)
+      const todayEntry = auditDatesRes?.dates?.find((d) => d.is_today)
+      const realTodayCount = todayEntry?.count ?? 0
+      setTodayAuditTotal(Math.max(realTodayCount, reversedEvs.length))
       setDeviceTrust(devSt)
       setSyncTick((n) => n + 1)
     } catch {
@@ -371,7 +377,8 @@ export default function App() {
     refreshAll()
     const offAudit = backend.onEvent('audit:event', (ev) => {
       const parsed = ev as AuditEvent
-      setAuditEvents((prev) => [parsed, ...prev].slice(0, 400))
+      setAuditEvents((prev) => [parsed, ...prev].slice(0, 1000))
+      setTodayAuditTotal((n) => n + 1)
       if (parsed.status === 'DEVICE_PENDING_APPROVAL') {
         return
       }
@@ -654,7 +661,9 @@ export default function App() {
                 data-tooltip={
                   hasAlert && alertBucket?.lastText
                     ? `未读异常 (${alertBucket.count})：${alertBucket.lastText}`
-                    : undefined
+                    : key === 'audit' && todayAuditTotal > 0
+                      ? `今日审计总计 ${todayAuditTotal} 条${todayAuditTotal > auditEvents.length ? `（列表展示最近 ${auditEvents.length} 条）` : ''}`
+                      : undefined
                 }
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -674,7 +683,7 @@ export default function App() {
                   </span>
                 ) : (
                   key === 'audit' &&
-                  auditEvents.length > 0 && (
+                  Math.max(todayAuditTotal, auditEvents.length) > 0 && (
                     <span
                       className="ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-bold"
                       style={{
@@ -683,7 +692,10 @@ export default function App() {
                         color: tab === key ? '#ffffff' : 'var(--accent)',
                       }}
                     >
-                      {auditEvents.length}
+                      {(() => {
+                        const total = Math.max(todayAuditTotal, auditEvents.length)
+                        return total > 999 ? '999+' : total
+                      })()}
                     </span>
                   )
                 )}

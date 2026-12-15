@@ -787,7 +787,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     "method": "win32_sendinput_unicode",
                     "background": False,
                 }
-            from pywinauto.keyboard import send_keys  # type: ignore
+            from nekopilot.modules.gui_com import com_mta_scope
 
             escaped = (
                 text.replace("{", "{{}")
@@ -797,7 +797,10 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 .replace("%", "{%}")
                 .replace("~", "{~}")
             )
-            send_keys(escaped, with_spaces=True)
+            with com_mta_scope():
+                from pywinauto.keyboard import send_keys  # type: ignore
+
+                send_keys(escaped, with_spaces=True)
             return {"window_id": win.hwnd, "chars_typed": len(text), "background": False}
 
     if _enabled("gui_action_batch"):

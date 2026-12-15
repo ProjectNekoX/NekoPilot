@@ -1,10 +1,17 @@
 export type AlertSeverity = 'err' | 'warn'
+export type EngineFallbackLevel = 'err' | 'warn' | 'info' | 'raw'
 
 export interface LogAnomalyInfo {
   severity: AlertSeverity
   summary: string
   // Startup banner warnings (e.g. Turbo mode reminder) are still counted in logs,
   // but should not trigger pop-up alert toasts on every app boot.
+  isStartupNotice?: boolean
+}
+
+export interface UnstructuredEngineLogClassification {
+  level: EngineFallbackLevel
+  levelText: string
   isStartupNotice?: boolean
 }
 
@@ -20,10 +27,75 @@ const CLOUDFLARED_RE =
 const FRPC_RE =
   /^(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+\[([IWEFD])\]\s+(.*)$/
 
+// Unstructured Python / runtime error patterns (checked BEFORE warning patterns)
+const UNSTRUCTURED_ERROR_COLON_RE = /\b(?:[A-Z_]*ERROR|[A-Z_]*EXCEPTION|CRITICAL|FATAL)\s*:/
+const PYTHON_EXCEPTION_LINE_RE = /^(?:[a-z_][\w.]*\.)?[A-Z]\w*(?:Error|Exception)\b/
+
+// Unstructured warning patterns (matches WARNING:, WARN:, UserWarning:, DeprecationWarning:, etc.)
+const UNSTRUCTURED_WARNING_COLON_RE = /\b(?:[A-Z_]*WARNING|WARN)\s*:/
+
 function shortenText(text: string, maxLen = 72): string {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= maxLen) return cleaned
   return `${cleaned.slice(0, maxLen - 1)}…`
+}
+
+export function isEngineStartupNoticeMessage(msg: string): boolean {
+  return msg.toUpperCase().includes('TURBO UNRESTRICTED MODE IS ENABLED')
+}
+
+/**
+ * Shared fallback classifier for unstructured (non-timestamped) engine log lines.
+ * Used by BOTH notification alerts (App.tsx) and the EngineLogs viewer (EngineLogs.tsx)
+ * so anomaly counts and displayed log levels always remain strictly consistent.
+ *
+ * Priority:
+ *   1. ERROR / CRITICAL / FATAL / Traceback / Python Exception
+ *   2. WARNING / WARN / Python Warning (e.g. UserWarning, DeprecationWarning)
+ *   3. INFO
+ *   4. Raw / plain output (stderr is NOT unconditionally escalated to error)
+ */
+export function classifyUnstructuredEngineLog(
+  body: string,
+  stream: string,
+): UnstructuredEngineLogClassification {
+  const trimmed = body.trim()
+  const upper = body.toUpperCase()
+
+  if (
+    upper.includes('[ERROR]') ||
+    upper.includes('[CRITICAL]') ||
+    upper.includes('[FATAL]') ||
+    upper.includes('TRACEBACK (MOST RECENT CALL LAST)') ||
+    UNSTRUCTURED_ERROR_COLON_RE.test(upper) ||
+    PYTHON_EXCEPTION_LINE_RE.test(trimmed)
+  ) {
+    return {
+      level: 'err',
+      levelText: upper.includes('[CRITICAL]') ? 'CRT' : 'ERR',
+    }
+  }
+
+  if (
+    upper.includes('[WARNING]') ||
+    upper.includes('[WARN]') ||
+    UNSTRUCTURED_WARNING_COLON_RE.test(upper)
+  ) {
+    return {
+      level: 'warn',
+      levelText: 'WRN',
+      isStartupNotice: isEngineStartupNoticeMessage(body),
+    }
+  }
+
+  if (upper.includes('[INFO]')) {
+    return { level: 'info', levelText: 'INF' }
+  }
+
+  return {
+    level: 'raw',
+    levelText: stream === 'stderr' ? 'STD' : 'LOG',
+  }
 }
 
 export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null {
@@ -32,7 +104,7 @@ export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null
   const stream = prefixMatch ? prefixMatch[1].toLowerCase() : ''
   const body = prefixMatch ? cleaned.slice(prefixMatch[0].length) : cleaned
 
-  if (/^[╭├╰│]/.test(body)) {
+  if (!body.trim() || /^[╭├╰│]/.test(body)) {
     return null
   }
 
@@ -81,32 +153,24 @@ export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null
       return { severity: 'err', summary: `引擎错误：${shortenText(msg)}` }
     }
     if (rawLevel === 'WARNING' || rawLevel === 'WARN') {
-      const isTurboStartup = msg.includes('TURBO UNRESTRICTED MODE IS ENABLED')
       return {
         severity: 'warn',
         summary: `引擎警告：${shortenText(msg)}`,
-        isStartupNotice: isTurboStartup,
+        isStartupNotice: isEngineStartupNoticeMessage(msg),
       }
     }
     return null
   }
 
-  const upper = body.toUpperCase()
-  if (
-    upper.includes('[ERROR]') ||
-    upper.includes('[CRITICAL]') ||
-    upper.includes('TRACEBACK (MOST RECENT CALL LAST)') ||
-    /\b(ERROR|CRITICAL|EXCEPTION):/.test(upper) ||
-    stream === 'stderr'
-  ) {
+  const fallback = classifyUnstructuredEngineLog(body, stream)
+  if (fallback.level === 'err') {
     return { severity: 'err', summary: `引擎异常：${shortenText(body)}` }
   }
-  if (upper.includes('[WARNING]') || upper.includes('[WARN]') || /\bWARNING:/.test(upper)) {
-    const isTurboStartup = upper.includes('TURBO UNRESTRICTED MODE IS ENABLED')
+  if (fallback.level === 'warn') {
     return {
       severity: 'warn',
       summary: `引擎警告：${shortenText(body)}`,
-      isStartupNotice: isTurboStartup,
+      isStartupNotice: fallback.isStartupNotice,
     }
   }
   return null

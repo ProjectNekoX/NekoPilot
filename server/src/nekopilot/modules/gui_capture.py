@@ -306,53 +306,59 @@ def _capture_window_image(
 def _dump_uia_tree(win: WindowInfo, max_depth: int, max_nodes: int = 120) -> dict[str, Any]:
     if os.name != "nt":
         raise SandboxViolationError("UNSUPPORTED_OS", "UI Automation requires Windows.")
-    from pywinauto import Desktop  # type: ignore
+    from nekopilot.modules.gui_com import com_mta_scope
 
-    wrapper = Desktop(backend="uia").window(handle=win.hwnd).wrapper_object()
-    counter = {"count": 0}
-    depth_cap = max(1, min(max_depth, 6))
+    with com_mta_scope():
+        from pywinauto import Desktop  # type: ignore
 
-    def _serialize(elem: Any, depth: int) -> dict[str, Any]:
-        counter["count"] += 1
-        info = elem.element_info
-        node: dict[str, Any] = {
-            "control_type": getattr(info, "control_type", "") or "",
-            "name": (getattr(info, "name", "") or "")[:120],
-            "automation_id": (getattr(info, "automation_id", "") or "")[:80],
-        }
-        try:
-            rect = elem.rectangle()
-            node["rel_rect"] = {
-                "x": rect.left - win.left,
-                "y": rect.top - win.top,
-                "w": rect.width(),
-                "h": rect.height(),
-                "center_x": (rect.left + rect.right) // 2 - win.left,
-                "center_y": (rect.top + rect.bottom) // 2 - win.top,
+        wrapper = Desktop(backend="uia").window(handle=win.hwnd).wrapper_object()
+        counter = {"count": 0}
+        depth_cap = max(1, min(max_depth, 6))
+
+        def _serialize(elem: Any, depth: int) -> dict[str, Any]:
+            counter["count"] += 1
+            info = elem.element_info
+            node: dict[str, Any] = {
+                "control_type": getattr(info, "control_type", "") or "",
+                "name": (getattr(info, "name", "") or "")[:120],
+                "automation_id": (getattr(info, "automation_id", "") or "")[:80],
             }
-        except Exception:
-            pass
-
-        if depth < depth_cap and counter["count"] < max_nodes:
-            children_nodes: list[dict[str, Any]] = []
             try:
-                for child in elem.children():
-                    if counter["count"] >= max_nodes:
-                        break
-                    children_nodes.append(_serialize(child, depth + 1))
+                rect = elem.rectangle()
+                node["rel_rect"] = {
+                    "x": rect.left - win.left,
+                    "y": rect.top - win.top,
+                    "w": rect.width(),
+                    "h": rect.height(),
+                    "center_x": (rect.left + rect.right) // 2 - win.left,
+                    "center_y": (rect.top + rect.bottom) // 2 - win.top,
+                }
             except Exception:
                 pass
-            if children_nodes:
-                node["children"] = children_nodes
-        return node
 
-    tree = _serialize(wrapper, 1)
-    return {
-        "window": win.to_dict(),
-        "node_count": counter["count"],
-        "truncated": counter["count"] >= max_nodes,
-        "tree": tree,
-    }
+            if depth < depth_cap and counter["count"] < max_nodes:
+                children_nodes: list[dict[str, Any]] = []
+                try:
+                    for child in elem.children():
+                        if counter["count"] >= max_nodes:
+                            break
+                        children_nodes.append(_serialize(child, depth + 1))
+                except Exception:
+                    pass
+                if children_nodes:
+                    node["children"] = children_nodes
+            return node
+
+        try:
+            tree = _serialize(wrapper, 1)
+        finally:
+            wrapper = None
+        return {
+            "window": win.to_dict(),
+            "node_count": counter["count"],
+            "truncated": counter["count"] >= max_nodes,
+            "tree": tree,
+        }
 
 
 def _capture_desktop_via_win32_dc() -> Any | None:

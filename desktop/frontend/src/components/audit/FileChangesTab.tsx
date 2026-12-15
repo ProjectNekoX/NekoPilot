@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { CheckCheck, CheckCircle2, Loader2, RotateCcw } from 'lucide-react'
+import { CheckCheck, CheckCircle2, FileDiff, History, Loader2, RotateCcw, ShieldCheck } from 'lucide-react'
 import type { FileChangeDiff, FileChangeRecord } from '../../types'
 import { backend } from '../../wailsBridge'
 import DiffViewer from '../DiffViewer'
@@ -182,10 +182,13 @@ export default function FileChangesTab({
     })
   }
 
+  const isChangesEmpty = filteredChanges.length === 0
+
   return (
-    <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-12">
-      {/* Left: Change List */}
-      <div className="neko-card relative overflow-hidden p-0 lg:sticky lg:top-0 lg:col-span-4">
+    <div className="flex flex-1 flex-col gap-3">
+      <div className="grid flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
+        {/* Left: Change List */}
+        <div className="neko-card relative flex min-h-[460px] flex-col overflow-hidden p-0 lg:col-span-4">
         {loadingChanges && <div className="neko-loading-bar" />}
         <div
           className="space-y-2 px-3.5 py-2.5"
@@ -246,13 +249,45 @@ export default function FileChangesTab({
           </div>
         </div>
 
-        <div className="max-h-[56vh] overflow-y-auto p-2 space-y-1.5">
-          {filteredChanges.length === 0 ? (
-            <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-              {changes.length === 0
-                ? '暂无通过 fs_* 记录的文件改动；执行写入、编辑、移动或删除后将自动记录快照与 Diff'
-                : '当前筛选条件下暂无记录'}
-            </div>
+        <div
+          className={
+            isChangesEmpty
+              ? 'flex flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
+              : 'min-h-0 flex-1 max-h-[calc(100vh-235px)] overflow-y-auto p-2 space-y-1.5'
+          }
+        >
+          {isChangesEmpty ? (
+            <>
+              <div
+                className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                style={{
+                  background: 'var(--good-soft)',
+                  color: 'var(--good)',
+                  border: '1px solid rgba(14, 165, 122, 0.24)',
+                }}
+              >
+                <FileDiff className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-[13.5px] font-bold">
+                  {changes.length === 0 ? '暂无文件改动记录' : '当前筛选下暂无记录'}
+                </div>
+                <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                  {changes.length === 0
+                    ? 'AI 执行 fs_write_file / fs_edit_file / fs_move_file / fs_delete_file 后，将自动记录修改前快照与 Diff。'
+                    : '当前筛选状态下没有匹配的文件改动，可切换筛选查看全部历史。'}
+                </div>
+              </div>
+              {changes.length > 0 && changeFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setChangeFilter('all')}
+                  className="neko-btn neko-btn-soft mt-1 py-1.5 px-3 text-xs"
+                >
+                  查看全部 ({changes.length})
+                </button>
+              )}
+            </>
           ) : (
             filteredChanges.map((rec) => {
               const badge = actionBadge(rec.action)
@@ -328,14 +363,62 @@ export default function FileChangesTab({
       </div>
 
       {/* Right: Diff Viewer + Approve + Rollback (Zero-flicker with smooth loading animation) */}
-      <div className="neko-card relative space-y-3 overflow-hidden lg:col-span-8">
+      <div className="neko-card relative flex min-h-[460px] flex-col gap-3 overflow-hidden lg:col-span-8">
         {loadingDiff && selectedDiff && <PanelLoadingOverlay label="正在刷新改动差异..." />}
 
         {!selectedDiff && loadingDiff ? (
           <DiffSkeleton label="正在加载文件改动 Diff..." />
         ) : !selectedDiff ? (
-          <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
-            在左侧选择一条文件改动以查看红删绿增 Diff、标记检查通过或一键回滚
+          <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4 py-8 text-center">
+            <div
+              className="flex h-12 w-12 items-center justify-center rounded-2xl"
+              style={{
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                border: '1px solid var(--line-strong)',
+              }}
+            >
+              <ShieldCheck className="h-6 w-6" />
+            </div>
+            <div className="max-w-md space-y-1">
+              <div className="text-[14px] font-bold">
+                {changes.length === 0
+                  ? '文件改动追踪已就绪，等待 AI 文件操作'
+                  : '在左侧选择一条文件改动查看详情'}
+              </div>
+              <p className="m-0 text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>
+                所有通过 MCP 文件工具触发的写入、编辑、移动与删除都会自动留存前后快照，支持逐行审查红删绿增 Diff、标记检查通过或一键回滚。
+              </p>
+            </div>
+            <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+              <div className="neko-subbox p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                  <History className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  修改前自动快照
+                </div>
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                  每次写入或编辑前自动备份原始内容至 <code className="mono">.cache/snapshots</code>，改动过程全程可追溯。
+                </div>
+              </div>
+              <div className="neko-subbox p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                  <FileDiff className="h-3.5 w-3.5" style={{ color: 'var(--accent-2)' }} />
+                  红删绿增 Diff 审查
+                </div>
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                  支持文本代码行级 Diff 与图片前后视觉对比，逐条核对无误后可点击「检查通过」归档。
+                </div>
+              </div>
+              <div className="neko-subbox p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-bold">
+                  <RotateCcw className="h-3.5 w-3.5" style={{ color: 'var(--good)' }} />
+                  快照一键回滚
+                </div>
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                  发现误改随时点击「一键回滚」秒级恢复至 AI 修改前状态，回滚记录同步写入审计流水。
+                </div>
+              </div>
+            </div>
           </div>
         ) : (
           <>
@@ -445,10 +528,12 @@ export default function FileChangesTab({
               images={selectedDiff.images}
               truncated={selectedDiff.truncated}
               note={selectedDiff.note}
-              maxHeightClass="max-h-[50vh]"
+              maxHeightClass="max-h-[calc(100vh-285px)]"
+              fillHeight
             />
           </>
         )}
+        </div>
       </div>
     </div>
   )

@@ -14,6 +14,7 @@ interface Props {
   note?: string
   emptyText?: string
   maxHeightClass?: string
+  fillHeight?: boolean
 }
 
 interface LightboxState {
@@ -52,6 +53,7 @@ export default function DiffViewer({
   note = '',
   emptyText = '暂无差异内容',
   maxHeightClass = 'max-h-[48vh]',
+  fillHeight = false,
 }: Props) {
   const [lightbox, setLightbox] = useState<LightboxState | null>(null)
   const [renderLimit, setRenderLimit] = useState<number>(INITIAL_RENDER_LINES)
@@ -177,7 +179,9 @@ export default function DiffViewer({
   if (!hasImages && (!lines || lines.length === 0)) {
     return (
       <div
-        className="neko-subbox px-4 py-8 text-center text-xs"
+        className={`neko-subbox px-4 text-center text-xs ${
+          fillHeight ? 'flex flex-1 items-center justify-center py-10' : 'py-8'
+        }`}
         style={{ color: 'var(--muted)' }}
       >
         {note || emptyText}
@@ -186,7 +190,7 @@ export default function DiffViewer({
   }
 
   return (
-    <div className="space-y-3">
+    <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
       {/* Visual Image Diff Preview */}
       {hasImages && (
         <div className="space-y-2.5">
@@ -377,7 +381,7 @@ export default function DiffViewer({
       {/* Structured Text Diff Table */}
       {hasMeaningfulTextLines && (
         <div
-          className="overflow-hidden rounded-xl"
+          className={`overflow-hidden rounded-xl ${fillHeight ? 'flex min-h-0 flex-1 flex-col' : ''}`}
           style={{
             border: '1px solid var(--line)',
             background: 'var(--surface-soft)',
@@ -433,7 +437,7 @@ export default function DiffViewer({
           </div>
           <div
             ref={scrollBoxRef}
-            className={`${maxHeightClass} overflow-auto mono text-[11.5px] leading-[1.55]`}
+            className={`${maxHeightClass} ${fillHeight ? 'min-h-0 flex-1' : ''} overflow-auto mono text-[11.5px] leading-[1.55]`}
           >
             {visibleLines.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--muted)' }}>

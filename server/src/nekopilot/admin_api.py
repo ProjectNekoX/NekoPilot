@@ -343,7 +343,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             limit = int(request.query_params.get("limit", "100"))
         except ValueError:
             limit = 100
-        limit = max(1, min(limit, 500))
+        limit = max(1, min(limit, 2000))
         module = request.query_params.get("module") or None
         decision = request.query_params.get("decision") or None
         date_str = request.query_params.get("date") or None
@@ -560,15 +560,20 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
 
         audit_queue = runtime.audit.subscribe()
         device_queue = runtime.device_trust.subscribe()
+        shutdown_ev = runtime.register_shutdown_event()
 
         async def event_generator():
             audit_task: asyncio.Task[dict[str, Any]] | None = None
             device_task: asyncio.Task[dict[str, Any]] | None = None
+            shutdown_task: asyncio.Task[bool] | None = None
             try:
+                if runtime.is_shutting_down:
+                    return
                 # Send an initial hello event with health snapshot
                 init_payload = json.dumps(runtime.snapshot_health(), ensure_ascii=False)
                 yield f"event: health\ndata: {init_payload}\n\n"
-                while True:
+                shutdown_task = asyncio.create_task(shutdown_ev.wait())
+                while not runtime.is_shutting_down:
                     if await request.is_disconnected():
                         break
                     if audit_task is None:
@@ -576,10 +581,12 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                     if device_task is None:
                         device_task = asyncio.create_task(device_queue.get())
                     done, _ = await asyncio.wait(
-                        {audit_task, device_task},
+                        {audit_task, device_task, shutdown_task},
                         timeout=15.0,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
+                    if shutdown_task in done or runtime.is_shutting_down:
+                        break
                     if not done:
                         yield ": keepalive\n\n"
                         continue
@@ -593,10 +600,17 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                         device_task = None
                         payload = json.dumps(dev_event, ensure_ascii=False)
                         yield f"event: device_approval\ndata: {payload}\n\n"
+            except asyncio.CancelledError:
+                return
             finally:
-                for t in (audit_task, device_task):
+                pending: list[asyncio.Task[Any]] = []
+                for t in (audit_task, device_task, shutdown_task):
                     if t is not None and not t.done():
                         t.cancel()
+                        pending.append(t)
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                runtime.unregister_shutdown_event(shutdown_ev)
                 runtime.audit.unsubscribe(audit_queue)
                 runtime.device_trust.unsubscribe(device_queue)
 

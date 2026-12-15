@@ -33,30 +33,15 @@ _SYSTEM_TRAY_UTILITY_NAMES = frozenset({"显示桌面", "show desktop"})
 
 @contextmanager
 def _uia_session() -> Iterator[tuple[Any, Any]]:
-    """Manage COM initialization and yield (uia_client, raw_walker)."""
-    import comtypes  # type: ignore
-    import comtypes.client  # type: ignore
+    """Manage unified MTA COM initialization and yield (uia_client, raw_walker)."""
+    from nekopilot.modules.gui_com import uia_client_scope
 
-    com_inited = False
-    try:
-        comtypes.CoInitialize()
-        com_inited = True
-    except OSError:
-        com_inited = False
-
-    try:
-        uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
-        uia = comtypes.client.CreateObject(
-            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
-            interface=uia_mod.IUIAutomation,
-        )
-        yield uia, uia.RawViewWalker
-    finally:
-        if com_inited:
-            try:
-                comtypes.CoUninitialize()
-            except Exception:
-                pass
+    with uia_client_scope() as (uia, _uia_mod):
+        walker = uia.RawViewWalker
+        try:
+            yield uia, walker
+        finally:
+            walker = None
 
 
 def _rect_to_dict(rect: Any) -> dict[str, int]:

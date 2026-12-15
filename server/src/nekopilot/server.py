@@ -443,9 +443,16 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
     data_app = build_data_plane_app(mcp, runtime)
     admin_app = create_admin_app(runtime)
 
+    class _GracefulUvicornServer(uvicorn.Server):
+        """Uvicorn server that broadcasts shutdown to long-lived SSE streams immediately on exit signals."""
+
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            runtime.notify_shutting_down()
+            super().handle_exit(sig, frame)
+
     # Pass log_config=None & log_level=None so dual uvicorn instances never overwrite each other's loggers;
-    # bound graceful shutdown so keep-alive / StreamableHTTP connections never stall controlled restarts.
-    data_uv = uvicorn.Server(
+    # allow 5s graceful drain for in-flight MCP calls while SSE streams exit immediately via notify_shutting_down().
+    data_uv = _GracefulUvicornServer(
         uvicorn.Config(
             app=data_app,
             host=config.server.host,
@@ -454,10 +461,10 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
             log_level=None,
             access_log=False,
             use_colors=False,
-            timeout_graceful_shutdown=2,
+            timeout_graceful_shutdown=5,
         )
     )
-    admin_uv = uvicorn.Server(
+    admin_uv = _GracefulUvicornServer(
         uvicorn.Config(
             app=admin_app,
             host=config.server.admin_host,
@@ -466,7 +473,7 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
             log_level=None,
             access_log=False,
             use_colors=False,
-            timeout_graceful_shutdown=2,
+            timeout_graceful_shutdown=5,
         )
     )
 
@@ -497,9 +504,11 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
                 hide_gui_control_indicator()
             except Exception:
                 pass
+            # Wake all long-lived SSE streams (e.g. /admin/audit/stream) immediately before uvicorn drains
+            runtime.notify_shutting_down()
             data_uv.should_exit = True
             admin_uv.should_exit = True
-            watchdog = threading.Timer(4.0, _force_restart_exit)
+            watchdog = threading.Timer(8.0, _force_restart_exit)
             watchdog.daemon = True
             watchdog.start()
             restart_watchdog.append(watchdog)
