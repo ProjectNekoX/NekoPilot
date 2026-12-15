@@ -38,10 +38,10 @@ jobs:
           cache: "pip"
           cache-dependency-path: "server/pyproject.toml"
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: "desktop/frontend/package-lock.json"
 
@@ -62,13 +62,13 @@ jobs:
         run: |
           python -m pytest server/tests -v
 
-      - name: Install & test Frontend (React + TypeScript)
+      - name: Install, test & build Frontend (React + TypeScript)
         shell: pwsh
         working-directory: desktop/frontend
         run: |
           npm ci
           npm test
-          npx tsc --noEmit
+          npm run build
 
       - name: Run Go vet & unit tests
         shell: pwsh

@@ -72,6 +72,16 @@ if (-not $SkipFrontendInstall -and -not (Test-Path $nodeModules)) {
     }
 }
 
+# Step 1: Build TypeScript + React frontend (must precede go vet/test because main.go embeds frontend/dist)
+Write-Host "[1/2] Building TypeScript + React frontend..." -ForegroundColor Cyan
+Push-Location $frontendDir
+try {
+    npm run build
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit $LASTEXITCODE)" }
+} finally {
+    Pop-Location
+}
+
 # Optional: Run full test suite
 if ($RunTests) {
     Write-Host "[Test 1/3] Running frontend unit tests..." -ForegroundColor Cyan
@@ -104,16 +114,6 @@ if ($RunTests) {
     } finally {
         Pop-Location
     }
-}
-
-# Step 1: Build TypeScript + React frontend
-Write-Host "[1/2] Building TypeScript + React frontend..." -ForegroundColor Cyan
-Push-Location $frontendDir
-try {
-    npm run build
-    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit $LASTEXITCODE)" }
-} finally {
-    Pop-Location
 }
 
 # Step 2: Compile Wails v2 Windows executable
