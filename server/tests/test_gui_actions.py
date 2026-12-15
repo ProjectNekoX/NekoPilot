@@ -25,6 +25,8 @@ from nekopilot.config import (
     WindowRuleConfig,
 )
 from nekopilot.modules import gui as gui_mod
+from nekopilot.modules import gui_capture as gui_cap_mod
+from nekopilot.modules import gui_input as gui_inp_mod
 from nekopilot.runtime import RuntimeState
 from nekopilot.security.gui_guard import GuiGuard, WindowInfo
 from nekopilot.server import build_mcp_server
@@ -195,7 +197,7 @@ async def test_fullscreen_capture_falls_back_when_mss_bitblt_fails(
 
     # 2. All fullscreen capture backends fail -> surfaces actionable diagnostic error
     monkeypatch.setattr(ImageGrab, "grab", lambda *a, **kw: (_ for _ in ()).throw(OSError("screen grab failed")))
-    monkeypatch.setattr(gui_mod, "_capture_desktop_via_win32_dc", lambda: (_ for _ in ()).throw(OSError("BitBlt failed")))
+    monkeypatch.setattr(gui_cap_mod, "_capture_desktop_via_win32_dc", lambda: (_ for _ in ()).throw(OSError("BitBlt failed")))
 
     with pytest.raises(Exception) as exc_all:
         await mcp.call_tool("gui_screenshot", {"window_id": 0})
@@ -256,15 +258,15 @@ async def test_gui_background_mode_does_not_focus_or_move_cursor(
     )
 
     posted_msgs: list[tuple[int, int, int, int]] = []
-    monkeypatch.setattr(gui_mod, "_resolve_child_window_at", lambda hwnd, ax, ay: (556677, ax - 100, ay - 200))
-    monkeypatch.setattr(gui_mod, "_get_hwnd_class_name", lambda hwnd: "Edit" if hwnd == 556677 else "Notepad")
+    monkeypatch.setattr(gui_inp_mod, "_resolve_child_window_at", lambda hwnd, ax, ay: (556677, ax - 100, ay - 200))
+    monkeypatch.setattr(gui_inp_mod, "_get_hwnd_class_name", lambda hwnd: "Edit" if hwnd == 556677 else "Notepad")
     monkeypatch.setattr(
-        gui_mod,
+        gui_inp_mod,
         "_resolve_bg_keyboard_target",
         lambda hwnd: (556677, "Edit", "gui_thread_focus"),
     )
     monkeypatch.setattr(
-        gui_mod,
+        gui_inp_mod,
         "_post_win_msg",
         lambda hwnd, msg, wp, lp: posted_msgs.append((hwnd, msg, wp, lp)) or True,
     )
@@ -348,24 +350,24 @@ def test_bg_keyboard_target_resolution_priority_and_post_failure(
 
     valid_children = {focus_child, caret_child, clicked_child, fallback_child}
     monkeypatch.setattr(
-        gui_mod, "_is_valid_child_of", lambda top, ch: top == top_hwnd and ch in valid_children
+        gui_inp_mod, "_is_valid_child_of", lambda top, ch: top == top_hwnd and ch in valid_children
     )
     monkeypatch.setattr(
-        gui_mod, "_get_hwnd_class_name", lambda h: "Edit" if h in valid_children else "TopCls"
+        gui_inp_mod, "_get_hwnd_class_name", lambda h: "Edit" if h in valid_children else "TopCls"
     )
-    monkeypatch.setattr(gui_mod, "_find_editable_child_hwnd", lambda top: (fallback_child, "Edit"))
+    monkeypatch.setattr(gui_inp_mod, "_find_editable_child_hwnd", lambda top: (fallback_child, "Edit"))
     gui_mod._remember_bg_target(top_hwnd, clicked_child)
 
     # 1. gui_thread_focus takes highest priority
-    monkeypatch.setattr(gui_mod, "_get_gui_thread_focus_targets", lambda top: (focus_child, caret_child))
+    monkeypatch.setattr(gui_inp_mod, "_get_gui_thread_focus_targets", lambda top: (focus_child, caret_child))
     assert gui_mod._resolve_bg_keyboard_target(top_hwnd) == (focus_child, "Edit", "gui_thread_focus")
 
     # 2. gui_thread_caret used when hwndFocus is absent
-    monkeypatch.setattr(gui_mod, "_get_gui_thread_focus_targets", lambda top: (0, caret_child))
+    monkeypatch.setattr(gui_inp_mod, "_get_gui_thread_focus_targets", lambda top: (0, caret_child))
     assert gui_mod._resolve_bg_keyboard_target(top_hwnd) == (caret_child, "Edit", "gui_thread_caret")
 
     # 3. last_clicked_child used when thread has no focus/caret (background window)
-    monkeypatch.setattr(gui_mod, "_get_gui_thread_focus_targets", lambda top: (0, 0))
+    monkeypatch.setattr(gui_inp_mod, "_get_gui_thread_focus_targets", lambda top: (0, 0))
     assert gui_mod._resolve_bg_keyboard_target(top_hwnd) == (clicked_child, "Edit", "last_clicked_child")
 
     # 4. editable_child_fallback used when no remembered child is valid
@@ -373,7 +375,7 @@ def test_bg_keyboard_target_resolution_priority_and_post_failure(
     assert gui_mod._resolve_bg_keyboard_target(top_hwnd) == (fallback_child, "Edit", "editable_child_fallback")
 
     # 5. top_window fallback when no child controls exist
-    monkeypatch.setattr(gui_mod, "_find_editable_child_hwnd", lambda top: (0, ""))
+    monkeypatch.setattr(gui_inp_mod, "_find_editable_child_hwnd", lambda top: (0, ""))
     assert gui_mod._resolve_bg_keyboard_target(top_hwnd) == (top_hwnd, "TopCls", "top_window")
 
     # 6. PostMessageW failure must raise GUI_BG_POST_FAILED instead of false success
@@ -381,7 +383,7 @@ def test_bg_keyboard_target_resolution_priority_and_post_failure(
         gui_mod._LAST_POST_ERROR_TLS.code = 5
         return False
 
-    monkeypatch.setattr(gui_mod, "_post_win_msg", _fail_uipi)
+    monkeypatch.setattr(gui_inp_mod, "_post_win_msg", _fail_uipi)
     win = WindowInfo(
         hwnd=top_hwnd,
         title="Elevated Window",
@@ -397,7 +399,7 @@ def test_bg_keyboard_target_resolution_priority_and_post_failure(
     assert exc_kb.value.code == "GUI_BG_POST_FAILED"
     assert "UIPI" in str(exc_kb.value)
 
-    monkeypatch.setattr(gui_mod, "_resolve_child_window_at", lambda h, x, y: (focus_child, 10, 10))
+    monkeypatch.setattr(gui_inp_mod, "_resolve_child_window_at", lambda h, x, y: (focus_child, 10, 10))
     with pytest.raises(gui_mod.SandboxViolationError) as exc_ms:
         gui_mod._bg_mouse_action(win, "click", 10, 10, 10, 10)
     assert exc_ms.value.code == "GUI_BG_POST_FAILED"
@@ -557,10 +559,10 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
         height=600,
     )
     posted: list[tuple[int, int]] = []
-    monkeypatch.setattr(gui_mod, "_resolve_child_window_at", lambda h, x, y: (h, x - 100, y - 100))
-    monkeypatch.setattr(gui_mod, "_get_hwnd_class_name", lambda h: "HwndWrapper[WPFApp;;demo]")
+    monkeypatch.setattr(gui_inp_mod, "_resolve_child_window_at", lambda h, x, y: (h, x - 100, y - 100))
+    monkeypatch.setattr(gui_inp_mod, "_get_hwnd_class_name", lambda h: "HwndWrapper[WPFApp;;demo]")
     monkeypatch.setattr(
-        gui_mod, "_post_win_msg", lambda h, m, wp, lp: posted.append((h, m)) or True
+        gui_inp_mod, "_post_win_msg", lambda h, m, wp, lp: posted.append((h, m)) or True
     )
 
     # 1. Background click uses UIA invoke when available and skips PostMessageW
@@ -581,7 +583,7 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
         "cursor_moved": False,
         "focus_changed": False,
     }
-    monkeypatch.setattr(gui_mod, "_try_bg_uia_click_at", lambda *a, **kw: uia_click_result)
+    monkeypatch.setattr(gui_inp_mod, "_try_bg_uia_click_at", lambda *a, **kw: uia_click_result)
     res_uia = gui_mod._bg_mouse_action(win, "click", 300, 250, 200, 150)
     assert res_uia["method"] == "uia_invoke"
     assert res_uia["uia_name"] == "启动"
@@ -589,7 +591,7 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
     assert gui_mod._get_remembered_bg_uia_point(win.hwnd) == (300, 250)
 
     # 2. When UIA click returns None, falls back cleanly to Win32 PostMessageW
-    monkeypatch.setattr(gui_mod, "_try_bg_uia_click_at", lambda *a, **kw: None)
+    monkeypatch.setattr(gui_inp_mod, "_try_bg_uia_click_at", lambda *a, **kw: None)
     res_fb = gui_mod._bg_mouse_action(win, "click", 310, 260, 210, 160)
     assert res_fb["method"] == "win32_post_message"
     assert len(posted) == 3
@@ -597,13 +599,13 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
     # 3. Windowless WPF class uses UIA ValuePattern for text input
     posted.clear()
     monkeypatch.setattr(
-        gui_mod,
+        gui_inp_mod,
         "_resolve_bg_keyboard_target",
         lambda h: (win.hwnd, "HwndWrapper[WPFApp;;demo]", "top_window"),
     )
     uia_text_calls: list[str] = []
     monkeypatch.setattr(
-        gui_mod,
+        gui_inp_mod,
         "_try_bg_uia_text_input",
         lambda w, txt, **kw: uia_text_calls.append(txt)
         or {
@@ -625,7 +627,7 @@ def test_bg_mouse_and_keyboard_uia_dispatch_and_fallback(
     # 4. Native Edit class skips UIA text input and uses Win32 WM_CHAR directly
     uia_text_calls.clear()
     monkeypatch.setattr(
-        gui_mod,
+        gui_inp_mod,
         "_resolve_bg_keyboard_target",
         lambda h: (556677, "Edit", "gui_thread_focus"),
     )

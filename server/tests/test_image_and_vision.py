@@ -20,6 +20,7 @@ from nekopilot.config import (
 )
 from nekopilot.modules import filesystem as fs_mod
 from nekopilot.modules import gui as gui_mod
+from nekopilot.modules import gui_capture as gui_cap_mod
 from nekopilot.modules import image_utils as img_mod
 from nekopilot.runtime import RuntimeState
 from nekopilot.security.gui_guard import WindowInfo
@@ -163,9 +164,15 @@ async def test_gui_screenshot_copy_to_clipboard_and_guard(
     )
     fake_img = PILImage.new("RGB", (400, 300), color=(240, 220, 230))
     monkeypatch.setattr(gui_mod.GuiGuard, "verify_window_allowed", lambda self, wid: fake_win)
+    monkeypatch.setattr(gui_cap_mod, "_grab_window_pil", lambda w, prefer_background=False: (fake_img, "print_window", False))
     monkeypatch.setattr(gui_mod, "_grab_window_pil", lambda w, prefer_background=False: (fake_img, "print_window", False))
 
     copied: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        gui_cap_mod,
+        "copy_pil_image_to_clipboard",
+        lambda pil_img: copied.append(pil_img.size) or True,
+    )
     monkeypatch.setattr(
         gui_mod,
         "copy_pil_image_to_clipboard",

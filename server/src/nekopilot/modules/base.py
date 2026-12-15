@@ -45,6 +45,8 @@ _SANDBOX_HINTS: dict[str, str] = {
     "FULLSCREEN_CAPTURE_BLOCKED": "Pass an allowlisted window_id from gui_list_windows, or enable allow_fullscreen_capture.",
     "FULLSCREEN_INPUT_BLOCKED": "Pass a specific allowlisted window_id, or enable Turbo Mode for global desktop input (window_id=0).",
     "COORDS_OUT_OF_SCREEN": "Use virtual desktop coordinates within screen bounds returned by gui_screenshot(window_id=0).",
+    "TRAY_ICON_NOT_FOUND": "Call gui_list_tray_icons(include_taskbar_apps=true) to inspect currently available tray and taskbar icon names.",
+    "TRAY_ACCESS_BLOCKED": "System tray inspection/activation requires Turbo Mode (or allow_fullscreen_capture for read-only listing).",
     "DESKTOP_LOCKED": "Unlock the Windows desktop screen (exit Lock Screen / UAC prompt) before retrying GUI or clipboard operations.",
     "GUI_BG_POST_FAILED": "Target window may be elevated (UIPI) or ignore background messages; run NekoPilot as Admin or retry with background=false.",
     "HOTKEY_BLOCKED": "This system hotkey is blocked by GUI safety rules.",

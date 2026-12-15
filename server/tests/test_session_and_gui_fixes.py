@@ -22,6 +22,7 @@ from nekopilot.config import (
     TokenEntry,
 )
 from nekopilot.modules import gui as gui_mod
+from nekopilot.modules import gui_capture as gui_cap_mod
 from nekopilot.runtime import RuntimeState
 from nekopilot.security.gui_guard import WindowInfo
 from nekopilot.server import (
@@ -182,10 +183,10 @@ def test_occluded_window_prefers_print_window_and_ocr_meta(
     )
     non_black = PILImage.new("RGB", (640, 360), color=(40, 80, 120))
 
-    monkeypatch.setattr(gui_mod, "_is_window_foreground", lambda hwnd: False)
-    monkeypatch.setattr(gui_mod, "_capture_via_print_window", lambda hwnd, w, h: non_black)
+    monkeypatch.setattr(gui_cap_mod, "_is_window_foreground", lambda hwnd: False)
+    monkeypatch.setattr(gui_cap_mod, "_capture_via_print_window", lambda hwnd, w, h: non_black)
     monkeypatch.setattr(
-        gui_mod,
+        gui_cap_mod,
         "_run_winrt_ocr",
         lambda path, scale_x=1.0, scale_y=1.0, language="": {
             "ok": True,

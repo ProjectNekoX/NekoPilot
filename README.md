@@ -72,7 +72,7 @@
 
 ---
 
-## 内置 MCP 工具一览（共 41 个）
+## 内置 MCP 工具一览（共 43 个）
 
 所有模块均可在 `config.yaml` 或桌面端「沙箱策略」页按模块或单工具粒度动态开关。
 
@@ -113,6 +113,8 @@
 | `gui_manage_window` | 管理窗口状态与几何位置（最小化、最大化、还原、关闭、移动、缩放、置顶/取消置顶） | 永久禁止关闭系统关键窗口与 NekoPilot 自身窗口 |
 | `gui_wait_for` | 轮询等待目标窗口、OCR 文本或 UIA 控件出现（上限 30s） | 减少多轮盲等与重复截屏，遵循窗口与全屏权限边界 |
 | `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式，并校验桌面未锁屏 |
+| `gui_list_tray_icons` | 枚举 Windows 10/11 系统托盘、隐藏溢出区及可选任务栏图标列表（不抢焦点） | 需开启 Turbo 模式或 `allow_fullscreen_capture` |
+| `gui_tray_action` | 按名称子串原生唤醒或点击/双击/右键托盘与溢出区图标，自动展开溢出区并返回唤醒窗口 `window_id` | 仅 Turbo 模式可用，并校验桌面未锁屏（解决 Electron 托盘假醒） |
 
 ### 系统与应用管理 (`system`)
 
@@ -291,7 +293,7 @@ NekoPilot/
 │   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
 │   │   ├── modules/             # filesystem / terminal / gui / system / browser / image_utils 工具实现
 │   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / browser & gui guards
-│   └── tests/                   # 79+ 项安全、沙箱、OAuth、浏览器、视觉桥接与 GUI 单元测试
+│   └── tests/                   # 82+ 项安全、沙箱、OAuth、浏览器、视觉桥接、托盘唤醒与 GUI 单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
     ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
     ├── build.ps1                # 一键构建脚本
@@ -311,7 +313,7 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（79 passed, 2 skipped）
+# 运行 Python 后端单元测试（82 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
 # 运行 Go 桌面端单元测试（39 项）与静态检查
