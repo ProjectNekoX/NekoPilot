@@ -202,6 +202,10 @@ func SaveVisionBridgeSettings(envPath string, upd VisionBridgeUpdate) (VisionBri
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return VisionBridgeSettings{}, fmt.Errorf("API Base URL 格式无效，请以 http:// 或 https:// 开头")
 		}
+		host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+		if (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0.0.0.0") && parsed.Port() == "8766" {
+			return VisionBridgeSettings{}, fmt.Errorf("禁止将视觉桥接地址指向 NekoPilot 本地管理面端口（8766）")
+		}
 		baseURL = strings.TrimRight(baseURL, "/")
 	}
 

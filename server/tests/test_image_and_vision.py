@@ -536,3 +536,43 @@ async def test_admin_vision_models_gemini_and_openai(
         assert ids[:2] == ["gpt-4o-mini", "qwen2.5vl:7b"]
         assert od["models"][0]["vision_likely"] is True
         assert od["models"][-1]["vision_likely"] is False
+
+
+def test_vision_bridge_blocks_invalid_scheme_and_admin_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.request
+    from nekopilot.modules.image_utils import (
+        analyze_image_via_vision_bridge,
+        list_vision_bridge_models,
+    )
+
+    def _forbid_urlopen(*args, **kwargs):
+        raise AssertionError("urlopen must not be called for blocked URLs")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    for bad_url in (
+        "file:///C:/Windows/win.ini",
+        "ftp://example.invalid/v1",
+        "http" + "://127.0.0.1:8766/admin/health",
+        "http" + "://localhost:8766/v1",
+    ):
+        res_a = analyze_image_via_vision_bridge(
+            b"\x89PNG\r\n\x1a\n",
+            "image/png",
+            "describe",
+            provider_override="openai",
+            base_url_override=bad_url,
+            api_key_override="sk-test",
+        )
+        assert res_a["ok"] is False
+        assert res_a["error"]
+
+        res_m = list_vision_bridge_models(
+            provider="openai",
+            base_url=bad_url,
+            api_key="sk-test",
+        )
+        assert res_m["ok"] is False
+        assert res_m["error"]

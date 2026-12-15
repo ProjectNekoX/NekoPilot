@@ -197,13 +197,13 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
   return (
     <div className="space-y-4 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">应用设置</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
             管理开机自启、托盘行为、视觉桥接模型 (Vision Bridge)、界面主题及统一根目录缓存
           </p>
         </div>
-        <button disabled={saving} onClick={handleSave} className="neko-btn neko-btn-primary">
+        <button disabled={saving} onClick={handleSave} className="neko-btn neko-btn-primary shrink-0">
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           {saving ? '保存中...' : '保存设置'}
         </button>

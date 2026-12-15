@@ -13,8 +13,8 @@
   --bg: #fdf5f8;
   --bg-deep: #fae8ef;
   --sidebar-bg: rgba(255, 248, 251, 0.9);
-  --surface: rgba(255, 255, 255, 0.86);
-  --surface-strong: rgba(255, 255, 255, 0.96);
+  --surface: rgba(255, 255, 255, 0.91);
+  --surface-strong: rgba(255, 255, 255, 0.97);
   --surface-soft: rgba(255, 241, 246, 0.82);
   --card: #ffffff;
   --ink: #361c2a;
@@ -46,8 +46,8 @@
   --bg: #171022;
   --bg-deep: #0e0917;
   --sidebar-bg: rgba(26, 17, 38, 0.9);
-  --surface: rgba(34, 23, 50, 0.82);
-  --surface-strong: rgba(42, 29, 61, 0.95);
+  --surface: rgba(34, 23, 50, 0.88);
+  --surface-strong: rgba(42, 29, 61, 0.96);
   --surface-soft: rgba(52, 36, 74, 0.74);
   --card: #221733;
   --ink: #fdf2f7;
@@ -664,6 +664,7 @@ body,
 .neko-workspace-shell {
   position: relative;
   z-index: 1;
+  isolation: isolate;
   grid-column: 2;
   grid-row: 1;
   display: flex;
@@ -806,6 +807,7 @@ body,
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  isolation: isolate;
   padding: 4px 20px 18px;
 }
 
@@ -985,7 +987,6 @@ body,
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   padding: 15px 18px;
-  backdrop-filter: blur(18px) saturate(145%);
   box-shadow: var(--shadow), inset 0 1px var(--glint);
 }
 
@@ -1266,6 +1267,7 @@ body,
   right: 0;
   height: 2.5px;
   overflow: hidden;
+  contain: strict;
   border-radius: 999px;
   background: var(--accent-soft);
   z-index: 12;

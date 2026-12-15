@@ -21,6 +21,7 @@ frpc.toml
 logs/
 *.log
 .cache/
+.mcp_trash/
 sandbox_workspace/
 
 # Wails / Node / Go

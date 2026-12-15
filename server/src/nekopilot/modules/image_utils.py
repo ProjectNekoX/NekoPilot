@@ -459,6 +459,30 @@ def _is_local_url(url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
+def _validate_vision_base_url(url: str) -> str | None:
+    """Validate that a Vision Bridge base URL uses http(s) and never targets the local admin plane."""
+    raw = (url or "").strip()
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return "Vision Bridge Base URL 格式无效。"
+
+    if scheme not in {"http", "https"} or not host:
+        return "Vision Bridge Base URL 仅支持 http:// 或 https:// 协议且必须包含有效主机名。"
+
+    admin_ports = {8766}
+    env_admin_port = os.environ.get("NEKOPILOT_ADMIN_PORT", "").strip()
+    if env_admin_port.isdigit():
+        admin_ports.add(int(env_admin_port))
+
+    if host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} and port in admin_ports:
+        return f"禁止将视觉桥接地址指向 NekoPilot 本地管理面端口（{port}）。"
+    return None
+
+
 _VISION_ENV_KEYS = (
     "NEKOPILOT_VISION_PROVIDER",
     "NEKOPILOT_VISION_BASE_URL",
@@ -599,6 +623,15 @@ def analyze_image_via_vision_bridge(
     base_url = str(cfg["base_url"])
     api_key = str(cfg["api_key"])
     resolved_model = str(cfg["model"])
+
+    if url_err := _validate_vision_base_url(base_url):
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": provider,
+            "model": resolved_model,
+            "error": url_err,
+        }
 
     try:
         if provider == "gemini":
@@ -901,6 +934,17 @@ def list_vision_bridge_models(
             "models": [],
             "total_count": 0,
             "error": "请先填写有效的 API Key 或本地服务地址（如 Ollama）后再获取模型列表。",
+        }
+
+    if url_err := _validate_vision_base_url(resolved_base):
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": resolved_provider,
+            "base_url": resolved_base,
+            "models": [],
+            "total_count": 0,
+            "error": url_err,
         }
 
     try:

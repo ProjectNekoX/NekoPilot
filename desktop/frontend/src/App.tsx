@@ -154,6 +154,9 @@ export default function App() {
 
   useEffect(() => {
     tabRef.current = tab
+    if (!pendingAnchorRef.current && scrollAreaRef.current) {
+      scrollAreaRef.current.scrollTop = 0
+    }
     if (tab === 'audit' || tab === 'logs' || tab === 'tunnel') {
       setUnreadAlerts((prev) =>
         prev[tab].count === 0

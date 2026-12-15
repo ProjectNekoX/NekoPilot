@@ -84,4 +84,20 @@ func TestVisionBridgeSettingsSaveLoadAndClear(t *testing.T) {
 	if !strings.Contains(string(raw), "NEKOPILOT_TOKEN=nekomcp_keep_me") {
 		t.Fatalf("unrelated .env token was clobbered:\n%s", string(raw))
 	}
+
+	// 5. Reject invalid schemes and local admin plane port 8766
+	for _, badURL := range []string{
+		"file:///etc/passwd",
+		"ftp://example.invalid/v1",
+		"http" + "://127.0.0.1:8766",
+		"http" + "://localhost:8766/v1",
+	} {
+		if _, err := SaveVisionBridgeSettings(envPath, VisionBridgeUpdate{
+			Provider: "openai",
+			BaseURL:  badURL,
+			APIKey:   "sk-demo",
+		}); err == nil {
+			t.Fatalf("expected error for blocked base URL %q, got nil", badURL)
+		}
+	}
 }
