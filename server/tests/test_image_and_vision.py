@@ -362,3 +362,177 @@ async def test_gui_analyze_image_window_capture_and_fullscreen_guard(
     assert data["ocr"]["full_text"] == "Hello"
     assert Path(data["saved_path"]).is_file()
 
+
+
+@pytest.mark.asyncio
+async def test_admin_vision_reload_and_test_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from nekopilot.admin_api import create_admin_app
+    from nekopilot.modules import image_utils
+
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "vision-admin-secret")
+    for k in (
+        "NEKOPILOT_VISION_PROVIDER",
+        "NEKOPILOT_VISION_BASE_URL",
+        "NEKOPILOT_VISION_API_KEY",
+        "NEKOPILOT_VISION_MODEL",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    ollama_url = "http" + "://127.0.0.1:11434/v1"
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"NEKOPILOT_VISION_PROVIDER=openai\n"
+        f"NEKOPILOT_VISION_BASE_URL={ollama_url}\n"
+        f"NEKOPILOT_VISION_MODEL=qwen2.5vl:7b\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(
+        server=ServerConfig(
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg, config_path=tmp_path / "config.yaml")
+    app = create_admin_app(runtime)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        r_reload = await client.post(
+            "/admin/vision/reload",
+            headers={"X-Admin-Secret": "vision-admin-secret"},
+        )
+        assert r_reload.status_code == 200
+        st = r_reload.json()
+        assert st["configured"] is True
+        assert st["provider"] == "openai"
+        assert st["model"] == "qwen2.5vl:7b"
+        assert st["base_url"] == ollama_url
+
+        def _fake_analyze(image_bytes, mime_type, prompt, **kw):
+            return {
+                "ok": True,
+                "configured": True,
+                "provider": kw.get("provider_override") or "openai",
+                "model": kw.get("model") or "qwen2.5vl:7b",
+                "analysis": "OK, pink solid image.",
+            }
+
+        monkeypatch.setattr(image_utils, "analyze_image_via_vision_bridge", _fake_analyze)
+        r_test = await client.post(
+            "/admin/vision/test",
+            headers={"X-Admin-Secret": "vision-admin-secret"},
+            json={"provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": "AIzaDemo"},
+        )
+        assert r_test.status_code == 200
+        td = r_test.json()
+        assert td["ok"] is True
+        assert td["provider"] == "gemini"
+        assert td["model"] == "gemini-3.5-flash-lite"
+        assert "OK" in td["analysis"]
+
+
+@pytest.mark.asyncio
+async def test_admin_vision_models_gemini_and_openai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    import urllib.request
+    from nekopilot.admin_api import create_admin_app
+
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "vision-models-secret")
+    cfg = AppConfig(
+        server=ServerConfig(
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg, config_path=tmp_path / "config.yaml")
+    app = create_admin_app(runtime)
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._raw = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(req, timeout=15.0):
+        url = req.full_url
+        if "v1beta/models" in url:
+            return _FakeResp(
+                {
+                    "models": [
+                        {
+                            "name": "models/text-embedding-004",
+                            "displayName": "Text Embedding",
+                            "supportedGenerationMethods": ["embedContent"],
+                        },
+                        {
+                            "name": "models/gemini-2.5-pro",
+                            "displayName": "Gemini 2.5 Pro",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.5-flash-lite",
+                            "displayName": "Gemini 3.5 Flash Lite",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                }
+            )
+        return _FakeResp(
+            {
+                "data": [
+                    {"id": "text-embedding-3-small"},
+                    {"id": "gpt-4o-mini"},
+                    {"id": "qwen2.5-coder:7b"},
+                    {"id": "qwen2.5vl:7b"},
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        r_gem = await client.post(
+            "/admin/vision/models",
+            headers={"X-Admin-Secret": "vision-models-secret"},
+            json={"provider": "gemini", "api_key": "AIzaTestKey"},
+        )
+        assert r_gem.status_code == 200
+        gd = r_gem.json()
+        assert gd["ok"] is True
+        assert [m["id"] for m in gd["models"]] == ["gemini-3.5-flash-lite", "gemini-2.5-pro"]
+
+        r_oai = await client.post(
+            "/admin/vision/models",
+            headers={"X-Admin-Secret": "vision-models-secret"},
+            json={"provider": "openai", "base_url": "https://example.invalid/v1", "api_key": "sk-demo"},
+        )
+        assert r_oai.status_code == 200
+        od = r_oai.json()
+        assert od["ok"] is True
+        ids = [m["id"] for m in od["models"]]
+        assert "text-embedding-3-small" not in ids
+        # Vision-likely models sorted ahead of text-only models
+        assert ids[:2] == ["gpt-4o-mini", "qwen2.5vl:7b"]
+        assert od["models"][0]["vision_likely"] is True
+        assert od["models"][-1]["vision_likely"] is False

@@ -266,7 +266,7 @@ cd desktop
 
 ### 已知限制与实用建议
 - **Web 网页端 Agent 无法直接查看 `ImageContent` 截图**：部分网页 MCP 宿主会过滤工具返回的二进制 `ImageContent` 图像块；在此类环境下可采用三种方式：
-  1. 在 `.env` 中配置 `GEMINI_API_KEY`（默认调用 `gemini-3.5-flash-lite`，亦可通过 `NEKOPILOT_VISION_BASE_URL` + `NEKOPILOT_VISION_MODEL` 接入 OpenAI 兼容接口或本地 Ollama VLM），直接调用 **`gui_analyze_image`** 以纯文本获取完整图像识别结果；
+  1. 在桌面端「**设置 → 视觉桥接模型 (Vision Bridge)**」中选择快捷预设（Google Gemini / OpenAI 官方 / OpenRouter / 硅基流动 / 本地 Ollama VLM）或填写协议、端点与密钥（亦可在 `.env` 中配置 `GEMINI_API_KEY` 或 `NEKOPILOT_VISION_*`），点击「**获取支持模型**」自动拉取可用模型并「**测试连通性**」与「**保存并热生效**」，随后即可调用 **`gui_analyze_image`** 以纯文本获取完整图像识别结果；
   2. 调用 `fs_read_image(..., copy_to_clipboard=True)` 或 `gui_screenshot(..., copy_to_clipboard=True)` 将图片写入系统剪贴板后，在网页对话框按 `Ctrl+V` 直接粘贴；
   3. 仅识别软件界面文字与按钮坐标时，优先调用 `gui_ocr_window` 或 `gui_inspect_ui_tree`。
 - **临时终端启动的应用随命令退出而关闭**：`term_exec` 与 `term_run_shell` 为防止僵尸进程均绑定了 Windows Job Object，命令结束时会自动回收其子进程树。如需启动常驻 GUI 或后台程序，请直接调用 **`sys_launch_app`**（独立进程组且自动纳入受管 PID 列表）。
@@ -313,16 +313,17 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（82 passed, 2 skipped）
+# 运行 Python 后端单元测试（90 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
-# 运行 Go 桌面端单元测试（39 项）与静态检查
+# 运行 Go 桌面端单元测试与静态检查
 cd desktop
-go test -count=1 -v ./internal/...
+go test -count=1 ./...
 go vet ./...
 
-# 前端 TypeScript 类型检查
+# 前端单元测试与 TypeScript 类型检查
 cd frontend
+npm test
 .\node_modules\.bin\tsc.cmd --noEmit
 ```
 

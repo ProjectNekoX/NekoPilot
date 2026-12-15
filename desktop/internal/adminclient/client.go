@@ -565,6 +565,69 @@ func (c *Client) EmptyTrash(ctx context.Context) (TrashEmptyResult, error) {
 	return res, err
 }
 
+type VisionReloadResult struct {
+	Configured bool   `json:"configured"`
+	Provider   string `json:"provider"`
+	BaseURL    string `json:"base_url"`
+	Model      string `json:"model"`
+	HasAPIKey  bool   `json:"has_api_key"`
+}
+
+type VisionTestRequest struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url"`
+	APIKey   string `json:"api_key"`
+	Model    string `json:"model"`
+}
+
+type VisionTestResult struct {
+	OK         bool    `json:"ok"`
+	Configured bool    `json:"configured"`
+	Provider   string  `json:"provider"`
+	BaseURL    string  `json:"base_url"`
+	Model      string  `json:"model"`
+	LatencyMs  float64 `json:"latency_ms"`
+	Analysis   string  `json:"analysis"`
+	Error      string  `json:"error"`
+}
+
+func (c *Client) ReloadVisionBridge(ctx context.Context) (VisionReloadResult, error) {
+	var res VisionReloadResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/vision/reload", map[string]any{}, &res)
+	return res, err
+}
+
+func (c *Client) TestVisionBridge(ctx context.Context, req VisionTestRequest) (VisionTestResult, error) {
+	var res VisionTestResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/vision/test", req, &res)
+	return res, err
+}
+
+type VisionModelItem struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	VisionLikely bool   `json:"vision_likely"`
+}
+
+type VisionModelsResult struct {
+	OK         bool              `json:"ok"`
+	Configured bool              `json:"configured"`
+	Provider   string            `json:"provider"`
+	BaseURL    string            `json:"base_url"`
+	Models     []VisionModelItem `json:"models"`
+	TotalCount int               `json:"total_count"`
+	Error      string            `json:"error"`
+}
+
+func (c *Client) ListVisionModels(ctx context.Context, req VisionTestRequest) (VisionModelsResult, error) {
+	var res VisionModelsResult
+	err := c.doJSON(ctx, http.MethodPost, "/admin/vision/models", req, &res)
+	if res.Models == nil {
+		res.Models = []VisionModelItem{}
+	}
+	return res, err
+}
+
 func (c *Client) SetUITheme(ctx context.Context, theme string) error {
 	var res map[string]string
 	return c.doJSON(ctx, http.MethodPost, "/admin/ui-theme", map[string]string{"theme": theme}, &res)

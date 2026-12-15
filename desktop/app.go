@@ -1316,3 +1316,72 @@ func (a *App) StartWebQuotaBrowserAuth(provider string) (webquota.BrowserAuthRes
 func (a *App) CancelWebQuotaBrowserAuth() {
 	a.ensureQuotaMgr().CancelBrowserAuth()
 }
+
+func (a *App) visionEnvPath() string {
+	a.mu.Lock()
+	cfgPath := a.configPath
+	root := a.repoRoot
+	a.mu.Unlock()
+	if strings.TrimSpace(cfgPath) != "" {
+		return filepath.Join(filepath.Dir(cfgPath), ".env")
+	}
+	return filepath.Join(root, ".env")
+}
+
+func (a *App) GetVisionBridgeSettings() (configstore.VisionBridgeSettings, error) {
+	return configstore.LoadVisionBridgeSettings(a.visionEnvPath())
+}
+
+func (a *App) SaveVisionBridgeSettings(upd configstore.VisionBridgeUpdate) (configstore.VisionBridgeSettings, error) {
+	st, err := configstore.SaveVisionBridgeSettings(a.visionEnvPath(), upd)
+	if err != nil {
+		return st, err
+	}
+	if a.admin != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = a.admin.ReloadVisionBridge(ctx)
+		cancel()
+	}
+	return st, nil
+}
+
+func (a *App) ClearVisionBridgeSettings() (configstore.VisionBridgeSettings, error) {
+	st, err := configstore.ClearVisionBridgeSettings(a.visionEnvPath())
+	if err != nil {
+		return st, err
+	}
+	if a.admin != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = a.admin.ReloadVisionBridge(ctx)
+		cancel()
+	}
+	return st, nil
+}
+
+func (a *App) TestVisionBridge(upd configstore.VisionBridgeUpdate) (adminclient.VisionTestResult, error) {
+	if a.admin == nil {
+		return adminclient.VisionTestResult{}, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再测试连通性")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	return a.admin.TestVisionBridge(ctx, adminclient.VisionTestRequest{
+		Provider: strings.TrimSpace(upd.Provider),
+		BaseURL:  strings.TrimSpace(upd.BaseURL),
+		APIKey:   strings.TrimSpace(upd.APIKey),
+		Model:    strings.TrimSpace(upd.Model),
+	})
+}
+
+func (a *App) ListVisionBridgeModels(upd configstore.VisionBridgeUpdate) (adminclient.VisionModelsResult, error) {
+	if a.admin == nil {
+		return adminclient.VisionModelsResult{Models: []adminclient.VisionModelItem{}}, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再获取模型列表")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	return a.admin.ListVisionModels(ctx, adminclient.VisionTestRequest{
+		Provider: strings.TrimSpace(upd.Provider),
+		BaseURL:  strings.TrimSpace(upd.BaseURL),
+		APIKey:   strings.TrimSpace(upd.APIKey),
+		Model:    strings.TrimSpace(upd.Model),
+	})
+}

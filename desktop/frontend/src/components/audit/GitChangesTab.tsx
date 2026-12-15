@@ -465,7 +465,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
               >
                 {loadingGitDiff && gitFileDiff && <PanelLoadingOverlay label="正在刷新 Git Diff..." />}
                 {isInitialLoading ? (
-                  <DiffSkeleton label="正在加载仓库状态与最近提交速览..." />
+                  <DiffSkeleton label="正在加载仓库状态与最近提交速览..." fillHeight variant="overview" />
                 ) : selectedGitFile ? (
                   <>
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -475,7 +475,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                       </span>
                     </div>
                     {loadingGitDiff && !gitFileDiff ? (
-                      <DiffSkeleton label="正在读取 Git Diff..." />
+                      <DiffSkeleton label="正在读取 Git Diff..." fillHeight />
                     ) : (
                       <DiffViewer
                         lines={gitFileDiff?.lines ?? []}
@@ -624,8 +624,9 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
             </div>
             <div className="min-h-0 flex-1 max-h-[calc(100vh-275px)] overflow-y-auto p-2 space-y-1.5">
               {gitCommits.length === 0 ? (
-                <div className="px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
-                  {loadingGit ? '正在加载提交历史...' : '暂无本地提交记录'}
+                <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                  {loadingGit && <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />}
+                  <span>{loadingGit ? '正在加载提交历史...' : '暂无本地提交记录'}</span>
                 </div>
               ) : (
                 gitCommits.map((c) => {
@@ -673,8 +674,11 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
             {(() => {
               const activeCommit = gitCommits.find((c) => c.hash === selectedCommitHash)
               if (!activeCommit) {
+                if (loadingGit) {
+                  return <DiffSkeleton label="正在加载本地提交历史..." fillHeight variant="overview" />
+                }
                 return (
-                  <div className="py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
+                  <div className="flex flex-1 items-center justify-center py-16 text-center text-xs" style={{ color: 'var(--muted)' }}>
                     在左侧选择一条提交记录按文件懒加载查看 Commit Diff
                   </div>
                 )
@@ -757,7 +761,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                   )}
 
                   {loadingCommitFiles && allFiles.length === 0 ? (
-                    <DiffSkeleton label="正在读取提交改动文件清单..." />
+                    <DiffSkeleton label="正在读取提交改动文件清单..." fillHeight />
                   ) : commitFilesResult?.error ? (
                     <div className="neko-subbox px-4 py-8 text-center text-xs" style={{ color: 'var(--bad)' }}>
                       {commitFilesResult.error}

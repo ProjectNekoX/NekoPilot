@@ -616,16 +616,17 @@ export default function UsageGuideModal({
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-1.5 text-[13px] font-bold">
                     <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                    <span>后台操控、视觉与提权</span>
+                    <span>后台操控、视觉桥接与提权</span>
                   </div>
                   <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-                    启动常驻应用用 <code className="mono text-[11.5px]">sys_launch_app</code>
-                    ；操控网页优先 <code className="mono text-[11.5px]">browser_snapshot</code>
-                    ；识图用 <code className="mono text-[11.5px]">gui_analyze_image</code> / 深色 OCR。
+                    在「设置」中可配置{' '}
+                    <code className="mono text-[11.5px]">Vision Bridge</code>（自动拉取模型、测通与热生效）；操控网页优先{' '}
+                    <code className="mono text-[11.5px]">browser_snapshot</code>；常驻应用用{' '}
+                    <code className="mono text-[11.5px]">sys_launch_app</code>。
                   </p>
                 </div>
                 <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  开启 <code className="mono">allow_elevated_launch</code> + 管理员模式可免 UAC 直开。
+                  管理员模式 + <code className="mono">allow_elevated_launch</code> 可免 UAC 直开提权应用。
                 </div>
               </div>
             </div>

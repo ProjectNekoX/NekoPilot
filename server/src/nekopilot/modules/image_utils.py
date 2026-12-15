@@ -459,11 +459,61 @@ def _is_local_url(url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
-def resolve_vision_bridge_config(model_override: str = "") -> dict[str, Any]:
-    """Resolve optional Vision Bridge backend settings from environment variables (.env)."""
-    raw_provider = os.environ.get("NEKOPILOT_VISION_PROVIDER", "auto").strip().lower()
-    base_url = os.environ.get("NEKOPILOT_VISION_BASE_URL", "").strip()
-    vision_key = os.environ.get("NEKOPILOT_VISION_API_KEY", "").strip()
+_VISION_ENV_KEYS = (
+    "NEKOPILOT_VISION_PROVIDER",
+    "NEKOPILOT_VISION_BASE_URL",
+    "NEKOPILOT_VISION_API_KEY",
+    "NEKOPILOT_VISION_MODEL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+)
+
+
+def reload_vision_bridge_from_dotenv(env_path: Path) -> dict[str, Any]:
+    """Hot-reload Vision Bridge environment variables from .env into os.environ without restarting."""
+    from dotenv import dotenv_values
+
+    values = dotenv_values(env_path) if env_path.exists() and env_path.is_file() else {}
+    for key in _VISION_ENV_KEYS:
+        raw = values.get(key)
+        if raw is not None and str(raw).strip() != "":
+            os.environ[key] = str(raw).strip()
+        else:
+            os.environ.pop(key, None)
+    cfg = resolve_vision_bridge_config()
+    return {
+        "configured": bool(cfg["configured"]),
+        "provider": str(cfg["provider"]),
+        "base_url": str(cfg["base_url"]),
+        "model": str(cfg["model"]),
+        "has_api_key": bool(cfg["api_key"]),
+    }
+
+
+def resolve_vision_bridge_config(
+    model_override: str = "",
+    *,
+    provider_override: str | None = None,
+    base_url_override: str | None = None,
+    api_key_override: str | None = None,
+) -> dict[str, Any]:
+    """Resolve optional Vision Bridge backend settings from environment variables (.env) with optional overrides."""
+    raw_provider = (
+        provider_override
+        if provider_override is not None
+        else os.environ.get("NEKOPILOT_VISION_PROVIDER", "auto")
+    ).strip().lower() or "auto"
+    base_url = (
+        base_url_override
+        if base_url_override is not None
+        else os.environ.get("NEKOPILOT_VISION_BASE_URL", "")
+    ).strip()
+    vision_key = (
+        api_key_override
+        if api_key_override is not None and api_key_override.strip() != ""
+        else os.environ.get("NEKOPILOT_VISION_API_KEY", "")
+    ).strip()
     vision_model = (model_override or os.environ.get("NEKOPILOT_VISION_MODEL", "")).strip()
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -519,9 +569,17 @@ def analyze_image_via_vision_bridge(
     *,
     model: str = "",
     timeout_sec: float = 45.0,
+    provider_override: str | None = None,
+    base_url_override: str | None = None,
+    api_key_override: str | None = None,
 ) -> dict[str, Any]:
     """Send an image to a configured Vision API (Gemini / OpenAI-compatible / local Ollama VLM) and return text analysis."""
-    cfg = resolve_vision_bridge_config(model_override=model)
+    cfg = resolve_vision_bridge_config(
+        model_override=model,
+        provider_override=provider_override,
+        base_url_override=base_url_override,
+        api_key_override=api_key_override,
+    )
     if not cfg["configured"]:
         ollama_sample = _HTTP_SCHEME + "127.0.0.1:11434/v1"
         return {
@@ -665,5 +723,313 @@ def analyze_image_via_vision_bridge(
             "configured": True,
             "provider": provider,
             "model": resolved_model,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def test_vision_bridge_connection(
+    *,
+    provider: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    timeout_sec: float = 20.0,
+) -> dict[str, Any]:
+    """Run a lightweight real vision probe with a synthetic 64x32 PNG to verify bridge connectivity."""
+    from PIL import Image as PILImage  # type: ignore
+
+    buf = io.BytesIO()
+    PILImage.new("RGB", (64, 32), color=(236, 72, 153)).save(buf, format="PNG")
+    probe_bytes = buf.getvalue()
+
+    prov_ov = provider.strip() if provider.strip() else None
+    url_ov = base_url.strip() if (provider.strip() or base_url.strip()) else None
+    key_ov = api_key.strip() if api_key.strip() else None
+    resolved = resolve_vision_bridge_config(
+        model_override=model.strip(),
+        provider_override=prov_ov,
+        base_url_override=url_ov,
+        api_key_override=key_ov,
+    )
+
+    started = time.perf_counter()
+    res = analyze_image_via_vision_bridge(
+        probe_bytes,
+        "image/png",
+        "Reply briefly with OK and the dominant color of this solid test image.",
+        model=model.strip(),
+        timeout_sec=timeout_sec,
+        provider_override=prov_ov,
+        base_url_override=url_ov,
+        api_key_override=key_ov,
+    )
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    return {
+        "ok": bool(res.get("ok")),
+        "configured": bool(res.get("configured", resolved["configured"])),
+        "provider": str(res.get("provider") or resolved["provider"]),
+        "base_url": str(resolved["base_url"]),
+        "model": str(res.get("model") or resolved["model"]),
+        "latency_ms": latency_ms,
+        "analysis": str(res.get("analysis", "") or "")[:240],
+        "error": str(res.get("error", "") or "")[:300],
+    }
+
+
+_NON_VISION_MODEL_TOKENS = (
+    "embedding",
+    "embed-",
+    "text-embedding",
+    "whisper",
+    "tts-",
+    "-tts",
+    "dall-e",
+    "imagen",
+    "veo-",
+    "lyria",
+    "moderation",
+    "rerank",
+    "babbage",
+    "davinci",
+    "aqa",
+    "gecko",
+    "bison",
+    "transcribe",
+    "speech",
+    "audio-preview",
+)
+
+_VISION_LIKELY_TOKENS = (
+    "vl",
+    "vision",
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-5",
+    "o3",
+    "o4",
+    "gemini",
+    "claude-3",
+    "claude-4",
+    "claude-sonnet",
+    "claude-opus",
+    "claude-haiku",
+    "llava",
+    "minicpm-v",
+    "internvl",
+    "glm-4v",
+    "glm-4.5v",
+    "pixtral",
+    "gemma-3",
+    "llama-3.2",
+    "llama-4",
+    "omni",
+    "qvq",
+    "step-1v",
+    "bakllava",
+    "moondream",
+    "cogvlm",
+    "yi-vl",
+)
+
+
+def _is_non_vision_utility_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(tok in low for tok in _NON_VISION_MODEL_TOKENS)
+
+
+def _is_vision_likely_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(tok in low for tok in _VISION_LIKELY_TOKENS)
+
+
+def _gemini_model_sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
+    mid = str(item.get("id", "")).lower()
+    # Prefer newest gemini-3.5 / 2.5 / 2.0 flash & pro models at the top
+    tier = 9
+    if mid.startswith("gemini-3.5"):
+        tier = 0
+    elif mid.startswith("gemini-3"):
+        tier = 1
+    elif mid.startswith("gemini-2.5"):
+        tier = 2
+    elif mid.startswith("gemini-2.0"):
+        tier = 3
+    elif mid.startswith("gemini-1.5"):
+        tier = 4
+    elif mid.startswith("gemini-"):
+        tier = 5
+    elif mid.startswith("gemma-3"):
+        tier = 6
+    kind = 2
+    if "flash-lite" in mid:
+        kind = 0
+    elif "flash" in mid:
+        kind = 1
+    elif "pro" in mid:
+        kind = 2
+    else:
+        kind = 3
+    return (tier, kind, mid)
+
+
+def list_vision_bridge_models(
+    *,
+    provider: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    timeout_sec: float = 15.0,
+) -> dict[str, Any]:
+    """Query the configured (or draft) Vision Bridge endpoint for supported models."""
+    prov_ov = provider.strip() if provider.strip() else None
+    url_ov = base_url.strip() if (provider.strip() or base_url.strip()) else None
+    key_ov = api_key.strip() if api_key.strip() else None
+    cfg = resolve_vision_bridge_config(
+        provider_override=prov_ov,
+        base_url_override=url_ov,
+        api_key_override=key_ov,
+    )
+    resolved_provider = str(cfg["provider"])
+    resolved_base = str(cfg["base_url"])
+    resolved_key = str(cfg["api_key"])
+    if not cfg["configured"]:
+        return {
+            "ok": False,
+            "configured": False,
+            "provider": resolved_provider,
+            "base_url": resolved_base,
+            "models": [],
+            "total_count": 0,
+            "error": "请先填写有效的 API Key 或本地服务地址（如 Ollama）后再获取模型列表。",
+        }
+
+    try:
+        models_out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        if resolved_provider == "gemini":
+            endpoint = f"{resolved_base}/v1beta/models?pageSize=200"
+            req = urllib.request.Request(
+                endpoint,
+                headers={"x-goog-api-key": resolved_key, "Accept": "application/json"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for item in data.get("models") or []:
+                if not isinstance(item, dict):
+                    continue
+                methods = item.get("supportedGenerationMethods") or []
+                if methods and "generateContent" not in methods:
+                    continue
+                raw_name = str(item.get("name") or "").strip()
+                mid = raw_name[7:] if raw_name.startswith("models/") else raw_name
+                if not mid or mid in seen or _is_non_vision_utility_model(mid):
+                    continue
+                seen.add(mid)
+                display = str(item.get("displayName") or "").strip()
+                models_out.append(
+                    {
+                        "id": mid,
+                        "label": display if display and display.lower() != mid.lower() else mid,
+                        "vision_likely": True,
+                    }
+                )
+            models_out.sort(key=_gemini_model_sort_key)
+        else:
+            # OpenAI-compatible /models (plus Ollama native /api/tags fallback)
+            def _fetch_openai_models() -> list[dict[str, Any]]:
+                endpoint = resolved_base
+                if endpoint.endswith("/chat/completions"):
+                    endpoint = endpoint[: -len("/chat/completions")] + "/models"
+                elif not endpoint.endswith("/models"):
+                    endpoint = f"{endpoint}/models"
+                headers = {"Accept": "application/json"}
+                if resolved_key:
+                    headers["Authorization"] = f"Bearer {resolved_key}"
+                req = urllib.request.Request(endpoint, headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                raw_list = payload.get("data") if isinstance(payload, dict) else payload
+                if not isinstance(raw_list, list):
+                    return []
+                out: list[dict[str, Any]] = []
+                for entry in raw_list:
+                    if not isinstance(entry, dict):
+                        continue
+                    mid = str(entry.get("id") or entry.get("name") or "").strip()
+                    if not mid or mid in seen or _is_non_vision_utility_model(mid):
+                        continue
+                    seen.add(mid)
+                    out.append(
+                        {
+                            "id": mid,
+                            "label": str(entry.get("name") or mid).strip() or mid,
+                            "vision_likely": _is_vision_likely_model(mid),
+                        }
+                    )
+                return out
+
+            try:
+                models_out = _fetch_openai_models()
+            except Exception as primary_exc:
+                # Local Ollama fallback: /api/tags
+                if ":11434" in resolved_base:
+                    parsed = urllib.parse.urlparse(resolved_base)
+                    tags_url = f"{parsed.scheme}://{parsed.netloc}/api/tags"
+                    req = urllib.request.Request(tags_url, headers={"Accept": "application/json"}, method="GET")
+                    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    for entry in payload.get("models") or []:
+                        if not isinstance(entry, dict):
+                            continue
+                        mid = str(entry.get("name") or entry.get("model") or "").strip()
+                        if not mid or mid in seen or _is_non_vision_utility_model(mid):
+                            continue
+                        seen.add(mid)
+                        models_out.append(
+                            {
+                                "id": mid,
+                                "label": mid,
+                                "vision_likely": _is_vision_likely_model(mid),
+                            }
+                        )
+                else:
+                    raise primary_exc
+
+            models_out.sort(key=lambda x: (0 if x["vision_likely"] else 1, str(x["id"]).lower()))
+
+        return {
+            "ok": True,
+            "configured": True,
+            "provider": resolved_provider,
+            "base_url": resolved_base,
+            "models": models_out[:200],
+            "total_count": len(models_out),
+            "error": "",
+        }
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:260]
+        except Exception:
+            pass
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": resolved_provider,
+            "base_url": resolved_base,
+            "models": [],
+            "total_count": 0,
+            "error": f"HTTP {exc.code}: {err_body or exc.reason}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "configured": True,
+            "provider": resolved_provider,
+            "base_url": resolved_base,
+            "models": [],
+            "total_count": 0,
             "error": f"{type(exc).__name__}: {exc}",
         }

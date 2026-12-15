@@ -180,10 +180,17 @@ export default function WebQuotaCard({ onNotify }: Props) {
 
   const fetchQuota = async (force = false, silent = true) => {
     if (!backend.isAvailable()) return
+    const startedAt = performance.now()
     setLoading(true)
     if (force) setManualRefreshing(true)
     try {
       const snap = await backend.getWebQuota(force)
+      if (force) {
+        const elapsed = performance.now() - startedAt
+        if (elapsed < 320) {
+          await new Promise((r) => window.setTimeout(r, 320 - elapsed))
+        }
+      }
       cachedQuotaSnapshot = snap
       setSnapshot(snap)
       const count = (snap.providers ?? []).filter((p) => p.status !== 'unconfigured').length
@@ -462,7 +469,8 @@ export default function WebQuotaCard({ onNotify }: Props) {
 
   return (
     <>
-      <div id="tour-web-quota" className="neko-card space-y-3">
+      <div id="tour-web-quota" className="neko-card relative overflow-hidden space-y-3">
+        {loading && <div className="neko-loading-bar" />}
         <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Gauge className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -479,6 +487,19 @@ export default function WebQuotaCard({ onNotify }: Props) {
               <span className="mono text-[10.5px]" style={{ color: 'var(--muted)' }}>
                 更新于 {formatSyncTime(snapshot.fetched_at)}
                 {snapshot.cached ? ' (缓存)' : ''}
+              </span>
+            )}
+            {loading && snapshot !== null && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                style={{
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  border: '1px solid var(--line-strong)',
+                }}
+              >
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                正在同步...
               </span>
             )}
           </div>
@@ -506,6 +527,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
               disabled={loading}
               onClick={() => fetchQuota(true, false)}
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+              style={loading ? { color: 'var(--accent)', borderColor: 'var(--line-strong)' } : undefined}
             >
               <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
               {loading ? '同步中...' : '刷新额度'}
@@ -735,7 +757,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
             </div>
           )}
 
-          {manualRefreshing && snapshot !== null && (
+          {loading && snapshot !== null && (
             <div className="neko-loading-overlay">
               <div
                 className="inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold shadow-sm"
@@ -746,7 +768,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
                 }}
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                正在同步最新网页端额度...
+                {manualRefreshing ? '正在强制同步最新网页端额度...' : '正在后台同步网页端额度...'}
               </div>
             </div>
           )}

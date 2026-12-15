@@ -436,6 +436,7 @@ export default function EngineLogs({
   const [autoScroll, setAutoScroll] = useState<boolean>(readPersistedAutoScroll)
   const [atBottom, setAtBottom] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [copiedRowIdx, setCopiedRowIdx] = useState<number | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
   const logBoxRef = useRef<HTMLDivElement | null>(null)
@@ -591,8 +592,18 @@ export default function EngineLogs({
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={onRefresh} className="neko-btn neko-btn-soft">
-            <RefreshCw className="h-3.5 w-3.5" /> 同步
+          <button
+            disabled={syncing}
+            onClick={() => {
+              if (syncing) return
+              setSyncing(true)
+              onRefresh()
+              window.setTimeout(() => setSyncing(false), 380)
+            }}
+            className="neko-btn neko-btn-soft"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />{' '}
+            {syncing ? '同步中' : '同步'}
           </button>
           <button
             onClick={copyAll}

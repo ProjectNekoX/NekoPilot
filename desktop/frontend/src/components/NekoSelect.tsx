@@ -31,6 +31,7 @@ interface MenuPosition {
   bottom?: number
   left: number
   minWidth: number
+  maxWidth: number
   maxHeight: number
   placement: 'bottom' | 'top'
 }
@@ -55,11 +56,16 @@ export default function NekoSelect<T extends string | number = string>({
 
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+  const shouldScrollHighlightRef = useRef(false)
 
   const selectedIndex = useMemo(
     () => options.findIndex((o) => o.value === value),
     [options, value],
   )
+  const selectedIndexRef = useRef(selectedIndex)
+  selectedIndexRef.current = selectedIndex
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
   const computePosition = useCallback(() => {
@@ -70,15 +76,17 @@ export default function NekoSelect<T extends string | number = string>({
     const viewportH = window.innerHeight
     const gap = 6
     const padding = 10
+    const opts = optionsRef.current
 
-    const estimatedItemH = options.some((o) => o.description) ? 46 : 34
-    const estimatedH = Math.min(280, options.length * estimatedItemH + 12)
+    const estimatedItemH = opts.some((o) => o.description) ? 46 : 34
+    const estimatedH = Math.min(280, opts.length * estimatedItemH + 12)
 
     const spaceBelow = viewportH - rect.bottom - padding
     const spaceAbove = rect.top - padding
     const openUpward = spaceBelow < Math.min(estimatedH, 180) && spaceAbove > spaceBelow
 
     const minWidth = Math.max(rect.width, 150)
+    const maxWidth = Math.max(minWidth, Math.min(420, viewportW - padding * 2))
     let left = rect.left
     if (left + minWidth > viewportW - padding) {
       left = Math.max(padding, viewportW - padding - minWidth)
@@ -89,6 +97,7 @@ export default function NekoSelect<T extends string | number = string>({
         bottom: viewportH - rect.top + gap,
         left,
         minWidth,
+        maxWidth,
         maxHeight: Math.max(120, Math.min(300, spaceAbove - gap)),
         placement: 'top',
       })
@@ -97,20 +106,28 @@ export default function NekoSelect<T extends string | number = string>({
         top: rect.bottom + gap,
         left,
         minWidth,
+        maxWidth,
         maxHeight: Math.max(120, Math.min(300, spaceBelow - gap)),
         placement: 'bottom',
       })
     }
-  }, [options])
+  }, [])
 
   useLayoutEffect(() => {
     if (!open) return
     computePosition()
   }, [open, computePosition])
 
+  // Initialize highlight & scroll selected item into view ONLY when opening,
+  // never on unrelated parent re-renders or inline options array updates.
   useEffect(() => {
     if (!open) return
-    setHighlightIdx(selectedIndex >= 0 ? selectedIndex : 0)
+    shouldScrollHighlightRef.current = true
+    setHighlightIdx(selectedIndexRef.current >= 0 ? selectedIndexRef.current : 0)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
 
     const handleOutsideMouseDown = (e: MouseEvent) => {
       const target = e.target as Node | null
@@ -122,7 +139,7 @@ export default function NekoSelect<T extends string | number = string>({
 
     const handleScrollOrResize = (e: Event) => {
       const target = e.target as Node | null
-      if (target && menuRef.current?.contains(target)) return
+      if (target && (target === menuRef.current || menuRef.current?.contains(target))) return
       computePosition()
     }
 
@@ -139,15 +156,26 @@ export default function NekoSelect<T extends string | number = string>({
       window.removeEventListener('scroll', handleScrollOrResize, true)
       window.removeEventListener('blur', handleWindowBlur)
     }
-  }, [open, selectedIndex, computePosition])
+  }, [open, computePosition])
 
+  // Scroll strictly within menuRef (never scrollIntoView on outer page) and ONLY on initial open / keyboard nav.
   useEffect(() => {
-    if (!open || highlightIdx < 0) return
-    const itemEl = menuRef.current?.querySelector<HTMLElement>(
-      `[data-option-idx="${highlightIdx}"]`,
-    )
-    itemEl?.scrollIntoView({ block: 'nearest' })
-  }, [open, highlightIdx])
+    if (!open || !menuPos || highlightIdx < 0 || !shouldScrollHighlightRef.current) return
+    shouldScrollHighlightRef.current = false
+    const menu = menuRef.current
+    if (!menu) return
+    const itemEl = menu.querySelector<HTMLElement>(`[data-option-idx="${highlightIdx}"]`)
+    if (!itemEl) return
+    const itemTop = itemEl.offsetTop
+    const itemBottom = itemTop + itemEl.offsetHeight
+    const viewTop = menu.scrollTop
+    const viewBottom = viewTop + menu.clientHeight
+    if (itemTop < viewTop) {
+      menu.scrollTop = Math.max(0, itemTop - 5)
+    } else if (itemBottom > viewBottom) {
+      menu.scrollTop = itemBottom - menu.clientHeight + 5
+    }
+  }, [open, menuPos, highlightIdx])
 
   const selectAt = (idx: number) => {
     const opt = options[idx]
@@ -163,6 +191,7 @@ export default function NekoSelect<T extends string | number = string>({
     for (let step = 0; step < options.length; step++) {
       next = (next + delta + options.length) % options.length
       if (!options[next].disabled) {
+        shouldScrollHighlightRef.current = true
         setHighlightIdx(next)
         return
       }
@@ -254,7 +283,7 @@ export default function NekoSelect<T extends string | number = string>({
               bottom: menuPos.bottom,
               left: menuPos.left,
               minWidth: menuPos.minWidth,
-              maxWidth: 'min(360px, calc(100vw - 20px))',
+              maxWidth: menuPos.maxWidth,
               maxHeight: menuPos.maxHeight,
             }}
           >
@@ -269,7 +298,11 @@ export default function NekoSelect<T extends string | number = string>({
                   aria-selected={isSelected}
                   disabled={opt.disabled}
                   data-option-idx={idx}
-                  onMouseEnter={() => !opt.disabled && setHighlightIdx(idx)}
+                  onMouseMove={() => {
+                    if (!opt.disabled && highlightIdx !== idx) {
+                      setHighlightIdx(idx)
+                    }
+                  }}
                   onMouseDown={(e) => {
                     e.preventDefault()
                     selectAt(idx)

@@ -187,7 +187,7 @@ export default function TrashTab({
                 : '永久删除所有受控回收站中的文件与还原元数据'
             }
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            {emptyingTrash ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
             {emptyingTrash ? '清空中...' : '清空回收站'}
           </button>
         </div>
@@ -215,7 +215,12 @@ export default function TrashTab({
         </div>
 
         <div className="flex flex-1 flex-col overflow-y-auto p-3">
-          {trashItems.length === 0 ? (
+          {loadingTrash && trashItems.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-xs" style={{ color: 'var(--muted)' }}>
+              <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />
+              <span>正在扫描受控回收站...</span>
+            </div>
+          ) : trashItems.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4 py-8 text-center">
               <div
                 className="flex h-12 w-12 items-center justify-center rounded-2xl"

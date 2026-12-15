@@ -159,9 +159,9 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "rule": (
                 "部分网页端 MCP 宿主会过滤二进制 ImageContent 块；若无法直接看到 gui_screenshot 或 fs_read_image 图片，"
                 + (
-                    "优先调用 gui_analyze_image（已配置 Vision Bridge，可直接返回纯文本画面理解与 OCR）、"
+                    "优先调用 gui_analyze_image（已配置 Vision Bridge，可直接返回纯文本画面理解与 OCR；用户也可在桌面端「设置 → 视觉桥接模型」自动拉取模型、测试连通性与热生效）、"
                     if vision_configured
-                    else "优先调用 gui_analyze_image（自动回退本地 WinRT OCR）、"
+                    else "优先调用 gui_analyze_image（自动回退本地 WinRT OCR；用户可在桌面端「设置 → 视觉桥接模型」配置并热生效）、"
                 )
                 + "gui_ocr_window 或 gui_inspect_ui_tree 获取文字与窗口相对点击坐标 (rel_x, rel_y)。"
                 "执行鼠标/键盘操作时默认优先使用 background=true 后台静默派发（不抢用户鼠标和前台焦点）；"

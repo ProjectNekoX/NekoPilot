@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   FolderOpen,
   HardDrive,
+  Loader2,
   Monitor,
   Moon,
   Power,
@@ -15,6 +16,7 @@ import {
 import type { CacheStats, DesktopSettings } from '../types'
 import { backend } from '../wailsBridge'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
+import VisionBridgeCard from '../components/VisionBridgeCard'
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -73,15 +75,28 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
   const [relaunching, setRelaunching] = useState(false)
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cleaningScope, setCleaningScope] = useState<string>('')
+  const [loadingCache, setLoadingCache] = useState(false)
   const [confirmState, setConfirmState] = useState<ConfirmModalState | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
 
-  const loadCacheStats = () => {
+  const loadCacheStats = async (showAnim = false) => {
     if (!backend.isAvailable()) return
-    backend
-      .getCacheStats()
-      .then(setCacheStats)
-      .catch(() => {})
+    const started = performance.now()
+    if (showAnim) setLoadingCache(true)
+    try {
+      const stats = await backend.getCacheStats()
+      setCacheStats(stats)
+    } catch {
+      // ignore
+    } finally {
+      if (showAnim) {
+        const elapsed = performance.now() - started
+        if (elapsed < 280) {
+          await new Promise((r) => window.setTimeout(r, 280 - elapsed))
+        }
+        setLoadingCache(false)
+      }
+    }
   }
 
   useEffect(() => {
@@ -90,7 +105,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
       .getDesktopSettings()
       .then(setSettings)
       .catch(() => {})
-    loadCacheStats()
+    void loadCacheStats(false)
   }, [])
 
   const handleClearCache = (scope: string, label: string) => {
@@ -185,20 +200,20 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
         <div>
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">应用设置</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            管理开机自启、系统托盘与窗口关闭行为、界面主题及统一根目录缓存
+            管理开机自启、托盘行为、视觉桥接模型 (Vision Bridge)、界面主题及统一根目录缓存
           </p>
         </div>
         <button disabled={saving} onClick={handleSave} className="neko-btn neko-btn-primary">
-          <Save className="h-3.5 w-3.5" />
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           {saving ? '保存中...' : '保存设置'}
         </button>
       </div>
 
       {/* 1. Startup & Window Close Behavior */}
-      <section className="neko-card space-y-3.5">
+      <section id="tour-settings-startup" className="neko-card space-y-2.5 scroll-mt-3">
         <div className="flex items-center gap-2.5">
           <div
-            className="flex h-8 w-8 items-center justify-center rounded-xl"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
           >
             <Power className="h-4 w-4" />
@@ -211,25 +226,41 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           </div>
         </div>
 
-        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
-          <div>
-            <div className="font-semibold">Windows 开机自动启动</div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              {settings.run_as_admin
-                ? '通过系统计划任务静默提权自启，开机登录后免 UAC 弹窗'
-                : '登录 Windows 后自动启动 NekoPilot 客户端与本地 MCP 引擎'}
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="neko-subbox flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+            <div className="min-w-0">
+              <div className="font-semibold">Windows 开机自动启动</div>
+              <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+                {settings.run_as_admin
+                  ? '通过系统计划任务静默提权自启，免 UAC 弹窗'
+                  : '登录 Windows 后自动拉起桌面端与 MCP 引擎'}
+              </div>
             </div>
+            <PillSwitch
+              label="Windows 开机自动启动"
+              checked={settings.auto_start}
+              onChange={(checked) => setSettings({ ...settings, auto_start: checked })}
+            />
           </div>
-          <PillSwitch
-            label="Windows 开机自动启动"
-            checked={settings.auto_start}
-            onChange={(checked) => setSettings({ ...settings, auto_start: checked })}
-          />
+
+          <div className="neko-subbox flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+            <div className="min-w-0">
+              <div className="font-semibold">开机启动时静默最小化到托盘</div>
+              <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+                开机自启时不弹出主窗口，直接在系统托盘后台常驻
+              </div>
+            </div>
+            <PillSwitch
+              label="开机启动时最小化到托盘"
+              checked={settings.start_minimized}
+              onChange={(checked) => setSettings({ ...settings, start_minimized: checked })}
+            />
+          </div>
         </div>
 
-        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">默认以管理员权限运行（管理员模式）</span>
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-bold"
@@ -242,7 +273,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
               </span>
             </div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开启后下次启动将默认以管理员身份运行，可免弹窗启动需提权应用，并支持操控管理员权限窗口
+              开启后下次启动默认以管理员身份运行，可免弹窗启动需提权应用，并解除 UIPI 隔离操控高权限窗口
             </div>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
@@ -255,7 +286,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
                 style={{ color: 'var(--accent)' }}
                 data-tooltip="立即触发一次 UAC，以管理员身份重启 NekoPilot"
               >
-                <Shield className="h-3.5 w-3.5" />
+                {relaunching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
                 {relaunching ? '重启中...' : '立即以管理员重启'}
               </button>
             )}
@@ -275,21 +306,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           </div>
         </div>
 
-        <div className="neko-subbox flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
-          <div>
-            <div className="font-semibold">开机启动时静默最小化到系统托盘</div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              开机自启时不弹出主窗口，直接在右下角系统托盘静默运行
-            </div>
-          </div>
-          <PillSwitch
-            label="开机启动时最小化到托盘"
-            checked={settings.start_minimized}
-            onChange={(checked) => setSettings({ ...settings, start_minimized: checked })}
-          />
-        </div>
-
-        <div className="neko-subbox flex flex-wrap items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+        <div className="neko-subbox flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
           <div>
             <div className="font-semibold">点击窗口关闭按钮 (×) 时的行为</div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
@@ -313,11 +330,14 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
         </div>
       </section>
 
-      {/* 2. Appearance & Unified Root Cache */}
-      <section className="neko-card space-y-3">
+      {/* 2. Vision Bridge Model Configuration */}
+      <VisionBridgeCard onNotify={onNotify} onRequestConfirm={setConfirmState} />
+
+      {/* 3. Appearance & Unified Root Cache */}
+      <section className="neko-card space-y-2.5">
         <div className="flex items-center gap-2.5">
           <div
-            className="flex h-8 w-8 items-center justify-center rounded-xl"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent-2)' }}
           >
             <Monitor className="h-4 w-4" />
@@ -330,44 +350,49 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           </div>
         </div>
 
-        <div className="neko-subbox flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-          <span className="font-semibold">界面色彩主题</span>
-          <div className="neko-modes">
-            <button aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
-              <Sun className="mr-1 inline h-3 w-3" /> 浅色樱花粉
-            </button>
-            <button aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
-              <Moon className="mr-1 inline h-3 w-3" /> 深色暮玫夜
-            </button>
-          </div>
-        </div>
-
-        <div className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-          <div className="min-w-0">
-            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              统一缓存根目录 (WebView2 / Temp / PyCache)
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+          <div className="neko-subbox flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 text-xs lg:col-span-5">
+            <span className="font-semibold">界面色彩主题</span>
+            <div className="neko-modes">
+              <button aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
+                <Sun className="mr-1 inline h-3 w-3" /> 浅色樱花粉
+              </button>
+              <button aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
+                <Moon className="mr-1 inline h-3 w-3" /> 深色暮玫夜
+              </button>
             </div>
-            <div className="mono truncate font-semibold mt-0.5 select-text">{settings.cache_dir}</div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={() => backend.openCacheFolder()}
-              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
-            >
-              <FolderOpen className="h-3.5 w-3.5" /> 打开缓存目录
-            </button>
-            <button
-              onClick={() => backend.openConfigFolder()}
-              className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
-            >
-              <FolderOpen className="h-3.5 w-3.5" /> 打开项目目录
-            </button>
+
+          <div className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs lg:col-span-7">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                统一缓存根目录 (WebView2 / Temp / PyCache)
+              </div>
+              <div className="mono truncate font-semibold mt-0.5 select-text" data-tooltip={settings.cache_dir}>
+                {settings.cache_dir}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => backend.openCacheFolder()}
+                className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> 缓存目录
+              </button>
+              <button
+                onClick={() => backend.openConfigFolder()}
+                className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> 项目目录
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* 3. Cache Inspection & Cleanup */}
-      <section className="neko-card space-y-3">
+      {/* 4. Cache Inspection & Cleanup */}
+      <section id="tour-settings-cache" className="neko-card relative overflow-hidden space-y-3 scroll-mt-3">
+        {(loadingCache || cleaningScope !== '') && <div className="neko-loading-bar" />}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5">
             <div
@@ -399,11 +424,12 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={loadCacheStats}
-              disabled={cleaningScope !== ''}
+              onClick={() => void loadCacheStats(true)}
+              disabled={cleaningScope !== '' || loadingCache}
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 刷新统计
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCache ? 'animate-spin' : ''}`} />{' '}
+              {loadingCache ? '统计中...' : '刷新统计'}
             </button>
             <button
               onClick={() => handleClearCache('all', '全部缓存')}
@@ -411,7 +437,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
               style={{ color: 'var(--bad)' }}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              {cleaningScope === 'all' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
               {cleaningScope === 'all' ? '清理中...' : '一键清理全部缓存'}
             </button>
           </div>
@@ -443,7 +469,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
                 className="neko-btn neko-btn-soft py-1 px-2.5 text-[11px] shrink-0"
                 style={{ color: cat.files > 0 ? 'var(--bad)' : 'var(--muted)' }}
               >
-                <Trash2 className="h-3 w-3" />
+                {cleaningScope === cat.key ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
                 {cleaningScope === cat.key ? '清理中...' : '清理'}
               </button>
             </div>

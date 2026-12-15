@@ -7,6 +7,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  Loader2,
   Monitor,
   Plus,
   Save,
@@ -392,7 +393,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
           onClick={handleSave}
           className="neko-btn neko-btn-primary"
         >
-          <Save className="h-3.5 w-3.5" />
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           {saving ? '保存中...' : '保存并重启生效'}
         </button>
       </div>
@@ -855,7 +856,7 @@ export default function SandboxConfig({ config, onSave, onNotify }: Props) {
             onClick={scanWindows}
             className="neko-btn neko-btn-soft"
           >
-            <Search className="h-3.5 w-3.5" />
+            {scanningWins ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
             {scanningWins ? '扫描中...' : '扫描当前窗口并加白'}
           </button>
           <div className="ml-auto flex flex-wrap items-center gap-4 text-xs" style={{ color: 'var(--muted)' }}>

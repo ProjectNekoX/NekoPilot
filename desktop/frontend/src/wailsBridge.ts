@@ -29,6 +29,10 @@ import type {
   QuotaSnapshot,
   WebQuotaBrowserAuthResult,
   WebQuotaCredentialStatus,
+  VisionBridgeSettings,
+  VisionBridgeUpdate,
+  VisionModelsResult,
+  VisionTestResult,
   WebQuotaCredentialsUpdate,
 } from './types'
 
@@ -117,6 +121,11 @@ interface WailsAppBinding {
   ClearWebQuotaCredentials(provider: string): Promise<WebQuotaCredentialStatus>
   StartWebQuotaBrowserAuth(provider: string): Promise<WebQuotaBrowserAuthResult>
   CancelWebQuotaBrowserAuth(): Promise<void>
+  GetVisionBridgeSettings(): Promise<VisionBridgeSettings>
+  SaveVisionBridgeSettings(upd: VisionBridgeUpdate): Promise<VisionBridgeSettings>
+  ClearVisionBridgeSettings(): Promise<VisionBridgeSettings>
+  TestVisionBridge(upd: VisionBridgeUpdate): Promise<VisionTestResult>
+  ListVisionBridgeModels(upd: VisionBridgeUpdate): Promise<VisionModelsResult>
 }
 
 interface WailsRuntime {
@@ -233,6 +242,11 @@ export const backend = {
   clearWebQuotaCredentials: (provider: string) => getApp().ClearWebQuotaCredentials(provider),
   startWebQuotaBrowserAuth: (provider: string) => getApp().StartWebQuotaBrowserAuth(provider),
   cancelWebQuotaBrowserAuth: () => getApp().CancelWebQuotaBrowserAuth(),
+  getVisionBridgeSettings: () => getApp().GetVisionBridgeSettings(),
+  saveVisionBridgeSettings: (upd: VisionBridgeUpdate) => getApp().SaveVisionBridgeSettings(upd),
+  clearVisionBridgeSettings: () => getApp().ClearVisionBridgeSettings(),
+  testVisionBridge: (upd: VisionBridgeUpdate) => getApp().TestVisionBridge(upd),
+  listVisionBridgeModels: (upd: VisionBridgeUpdate) => getApp().ListVisionBridgeModels(upd),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

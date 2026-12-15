@@ -84,6 +84,74 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         applied = set_gui_indicator_theme(theme, cache_dir=runtime.cache_dir)
         return JSONResponse({"theme": applied})
 
+    async def vision_reload(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        from nekopilot.modules.image_utils import reload_vision_bridge_from_dotenv
+
+        env_dir = runtime.config_path.parent if runtime.config_path is not None else runtime.config.base_dir
+        env_path = env_dir / ".env"
+        status = reload_vision_bridge_from_dotenv(env_path)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="security",
+            tool="vision_bridge_reload",
+            args={
+                "provider": status["provider"],
+                "model": status["model"],
+                "configured": status["configured"],
+            },
+            decision="ALLOW",
+            status="OK",
+            duration_ms=0.0,
+            message=(
+                f"Hot-reloaded Vision Bridge config ({status['provider']} / {status['model']}, "
+                f"configured={status['configured']})."
+            ),
+        )
+        return JSONResponse(status)
+
+    async def vision_test(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        from nekopilot.modules.image_utils import test_vision_bridge_connection
+
+        res = await asyncio.to_thread(
+            test_vision_bridge_connection,
+            provider=str(body.get("provider", "") or ""),
+            base_url=str(body.get("base_url", "") or ""),
+            api_key=str(body.get("api_key", "") or ""),
+            model=str(body.get("model", "") or ""),
+            timeout_sec=20.0,
+        )
+        return JSONResponse(res)
+
+    async def vision_models(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        from nekopilot.modules.image_utils import list_vision_bridge_models
+
+        res = await asyncio.to_thread(
+            list_vision_bridge_models,
+            provider=str(body.get("provider", "") or ""),
+            base_url=str(body.get("base_url", "") or ""),
+            api_key=str(body.get("api_key", "") or ""),
+            timeout_sec=15.0,
+        )
+        return JSONResponse(res)
+
     async def discover_windows(request: Request) -> JSONResponse:
         if err := _auth_guard(request):
             return err
@@ -630,6 +698,9 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/resume", resume, methods=["POST"]),
         Route("/admin/allowed-hosts", add_allowed_host, methods=["POST"]),
         Route("/admin/ui-theme", set_ui_theme, methods=["POST"]),
+        Route("/admin/vision/reload", vision_reload, methods=["POST"]),
+        Route("/admin/vision/test", vision_test, methods=["POST"]),
+        Route("/admin/vision/models", vision_models, methods=["POST"]),
         Route("/admin/windows/discover", discover_windows, methods=["GET"]),
         Route("/admin/oauth/state", oauth_state, methods=["GET"]),
         Route("/admin/oauth/rotate-passcode", oauth_rotate_passcode, methods=["POST"]),

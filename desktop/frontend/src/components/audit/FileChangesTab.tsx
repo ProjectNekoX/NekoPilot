@@ -214,7 +214,7 @@ export default function FileChangesTab({
                 }}
                 data-tooltip="将所有未回滚的待检查改动一次性标记为已通过"
               >
-                <CheckCheck className="h-3 w-3" />
+                {reviewingAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCheck className="h-3 w-3" />}
                 {reviewingAll ? '处理中...' : '全部通过'}
               </button>
             )}
@@ -256,7 +256,12 @@ export default function FileChangesTab({
               : 'min-h-0 flex-1 max-h-[calc(100vh-235px)] overflow-y-auto p-2 space-y-1.5'
           }
         >
-          {isChangesEmpty ? (
+          {loadingChanges && changes.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2.5 text-xs" style={{ color: 'var(--muted)' }}>
+              <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />
+              <span>正在加载 AI 文件改动记录...</span>
+            </div>
+          ) : isChangesEmpty ? (
             <>
               <div
                 className="flex h-11 w-11 items-center justify-center rounded-2xl"
@@ -366,8 +371,8 @@ export default function FileChangesTab({
       <div className="neko-card relative flex min-h-[460px] flex-col gap-3 overflow-hidden lg:col-span-8">
         {loadingDiff && selectedDiff && <PanelLoadingOverlay label="正在刷新改动差异..." />}
 
-        {!selectedDiff && loadingDiff ? (
-          <DiffSkeleton label="正在加载文件改动 Diff..." />
+        {!selectedDiff && (loadingDiff || (loadingChanges && changes.length === 0)) ? (
+          <DiffSkeleton label="正在加载文件改动 Diff..." fillHeight />
         ) : !selectedDiff ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4 py-8 text-center">
             <div
@@ -488,7 +493,7 @@ export default function FileChangesTab({
                         : '确认此文件改动无误并标记为检查通过'
                     }
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {reviewingId === selectedDiff.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
                     {reviewingId === selectedDiff.id
                       ? '处理中...'
                       : selectedDiff.reviewed
@@ -513,7 +518,7 @@ export default function FileChangesTab({
                         : '该记录无可用回滚快照'
                   }
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  {rollingBackId === selectedDiff.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                   {rollingBackId === selectedDiff.id
                     ? '回滚中...'
                     : selectedDiff.rolled_back

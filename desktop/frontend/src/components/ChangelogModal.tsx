@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Calendar, History, Sparkles, X } from 'lucide-react'
+import { Loader2, Calendar, History, Sparkles, X } from 'lucide-react'
 import type { AppChangelog } from '../types'
 import { backend } from '../wailsBridge'
 
@@ -104,8 +104,18 @@ export default function ChangelogModal({ open, onClose }: Props) {
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
           {loading && !data ? (
-            <div className="neko-subbox py-10 text-center text-xs" style={{ color: 'var(--muted)' }}>
-              正在加载版本更新日志...
+            <div className="neko-subbox relative overflow-hidden p-5 space-y-3" aria-busy="true">
+              <div className="neko-loading-bar" />
+              <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>正在加载版本更新日志...</span>
+              </div>
+              <div className="space-y-2.5 pt-1">
+                <div className="neko-skeleton-line w-1/3" />
+                <div className="neko-skeleton-line w-5/6" />
+                <div className="neko-skeleton-line w-2/3" />
+                <div className="neko-skeleton-line w-4/5" />
+              </div>
             </div>
           ) : (
             releases.map((rel, idx) => {

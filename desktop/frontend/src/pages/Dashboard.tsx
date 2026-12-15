@@ -6,6 +6,7 @@ import {
   EyeOff,
   KeyRound,
   Laptop,
+  Loader2,
   Pencil,
   Play,
   RefreshCw,
@@ -70,6 +71,8 @@ export default function Dashboard({
   const [snippetTab, setSnippetTab] = useState<'http' | 'sse'>('http')
   const [copiedKey, setCopiedKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [refreshingOAuth, setRefreshingOAuth] = useState(false)
+  const [refreshingDevices, setRefreshingDevices] = useState(false)
   const [editingDeviceKey, setEditingDeviceKey] = useState('')
   const [editingAlias, setEditingAlias] = useState('')
   const [savingAlias, setSavingAlias] = useState(false)
@@ -89,16 +92,41 @@ export default function Dashboard({
     }
   }
 
-  const loadOAuthState = () => {
+  const loadOAuthState = async (showAnim = false) => {
     if (!backend.isAvailable()) return
-    backend
-      .getOAuthState()
-      .then((st) => {
-        setOauthState(st)
-        setPasscodeRemainSec(Math.max(0, Math.round(st.passcode_expires_in_sec ?? 0)))
-        setLockoutRemainSec(Math.max(0, Math.round(st.passcode_lockout_remaining_sec ?? 0)))
-      })
-      .catch(() => {})
+    const started = performance.now()
+    if (showAnim) setRefreshingOAuth(true)
+    try {
+      const st = await backend.getOAuthState()
+      setOauthState(st)
+      setPasscodeRemainSec(Math.max(0, Math.round(st.passcode_expires_in_sec ?? 0)))
+      setLockoutRemainSec(Math.max(0, Math.round(st.passcode_lockout_remaining_sec ?? 0)))
+    } catch {
+      // Engine may be booting
+    } finally {
+      if (showAnim) {
+        const elapsed = performance.now() - started
+        if (elapsed < 280) {
+          await new Promise((r) => window.setTimeout(r, 280 - elapsed))
+        }
+        setRefreshingOAuth(false)
+      }
+    }
+  }
+
+  const handleRefreshDevices = async () => {
+    if (refreshingDevices) return
+    const started = performance.now()
+    setRefreshingDevices(true)
+    try {
+      await Promise.all([Promise.resolve(onReloadDeviceTrust()), loadOAuthState(false)])
+    } finally {
+      const elapsed = performance.now() - started
+      if (elapsed < 280) {
+        await new Promise((r) => window.setTimeout(r, 280 - elapsed))
+      }
+      setRefreshingDevices(false)
+    }
   }
 
   useEffect(() => {
@@ -338,7 +366,7 @@ export default function Dashboard({
                 onClick={() => runAction(() => backend.restartEngine(), 'MCP 引擎已重启')}
                 className="neko-hero-launch"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
                 重启引擎
               </button>
             )}
@@ -395,7 +423,7 @@ export default function Dashboard({
               onClick={handleRotateToken}
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
             >
-              <RefreshCw className="h-3 w-3" /> 轮换 Token
+              <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} /> 轮换 Token
             </button>
           </div>
 
@@ -545,7 +573,8 @@ export default function Dashboard({
       </div>
 
       {/* Bento Row 2: OAuth 2.1 Authorization & Separate Client ID / Secret Copy */}
-      <div id="neko-oauth-section" className="neko-card space-y-3 scroll-mt-3">
+      <div id="neko-oauth-section" className="neko-card relative overflow-hidden space-y-3 scroll-mt-3">
+        {refreshingOAuth && <div className="neko-loading-bar" />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -570,16 +599,19 @@ export default function Dashboard({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={loadOAuthState}
+              disabled={refreshingOAuth}
+              onClick={() => void loadOAuthState(true)}
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
             >
-              <RefreshCw className="h-3 w-3" /> 刷新会话
+              <RefreshCw className={`h-3 w-3 ${refreshingOAuth ? 'animate-spin' : ''}`} />{' '}
+              {refreshingOAuth ? '刷新中...' : '刷新会话'}
             </button>
             <button
               disabled={busy}
               onClick={handleRotatePasscode}
               className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
             >
+              {busy && <Loader2 className="h-3 w-3 animate-spin" />}
               刷新确认码
             </button>
           </div>
@@ -843,7 +875,8 @@ export default function Dashboard({
       </div>
 
       {/* Bento Row 3: Trusted Devices (Local 2FA Device Trust List) */}
-      <div className="neko-card space-y-3">
+      <div className="neko-card relative overflow-hidden space-y-3">
+        {refreshingDevices && <div className="neko-loading-bar" />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Laptop className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -875,13 +908,12 @@ export default function Dashboard({
             </span>
           </div>
           <button
-            onClick={() => {
-              onReloadDeviceTrust()
-              loadOAuthState()
-            }}
+            disabled={refreshingDevices}
+            onClick={() => void handleRefreshDevices()}
             className="neko-btn neko-btn-soft py-1 px-2.5 text-[11.5px]"
           >
-            <RefreshCw className="h-3 w-3" /> 刷新名单
+            <RefreshCw className={`h-3 w-3 ${refreshingDevices ? 'animate-spin' : ''}`} />{' '}
+            {refreshingDevices ? '刷新中...' : '刷新名单'}
           </button>
         </div>
 

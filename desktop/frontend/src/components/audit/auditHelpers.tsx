@@ -73,23 +73,67 @@ export function gitStatusBadge(status: string): { label: string; bg: string; col
   }
 }
 
-export function DiffSkeleton({ label = '正在加载差异内容...' }: { label?: string }) {
+export function DiffSkeleton({
+  label = '正在加载差异内容...',
+  fillHeight = false,
+  variant = 'diff',
+}: {
+  label?: string
+  fillHeight?: boolean
+  variant?: 'diff' | 'overview'
+}) {
   return (
     <div
-      className="rounded-xl p-4 space-y-3"
+      className={`relative overflow-hidden rounded-xl p-4 flex flex-col gap-3.5 ${
+        fillHeight ? 'flex-1 min-h-[360px]' : ''
+      }`}
       style={{ border: '1px solid var(--line)', background: 'var(--surface-soft)' }}
+      aria-busy="true"
     >
-      <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--accent)' }}>
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        <span>{label}</span>
+      <div className="neko-loading-bar" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+          <span>{label}</span>
+        </div>
+        <div className="neko-skeleton-line w-20 rounded-full" style={{ height: '14px' }} />
       </div>
-      <div className="space-y-2.5 pt-1">
-        <div className="neko-skeleton-line w-2/5" />
-        <div className="neko-skeleton-line w-4/5" />
-        <div className="neko-skeleton-line w-3/4" />
-        <div className="neko-skeleton-line w-11/12" />
-        <div className="neko-skeleton-line w-2/3" />
-        <div className="neko-skeleton-line w-5/6" />
+
+      {variant === 'overview' && (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {[0, 1, 2].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-xl p-3 space-y-2"
+              style={{ background: 'var(--surface)', border: '1px solid var(--line)' }}
+            >
+              <div className="neko-skeleton-line w-16" style={{ height: '10px' }} />
+              <div className="neko-skeleton-line w-28" style={{ height: '14px' }} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div
+        className={`rounded-xl p-3.5 space-y-3 ${fillHeight ? 'flex-1 flex flex-col justify-between' : ''}`}
+        style={{ background: 'var(--surface)', border: '1px solid var(--line)' }}
+      >
+        <div className="space-y-2.5">
+          <div className="neko-skeleton-line w-2/5" />
+          <div className="neko-skeleton-line w-4/5" />
+          <div className="neko-skeleton-line w-3/4" />
+          <div className="neko-skeleton-line w-11/12" />
+          <div className="neko-skeleton-line w-2/3" />
+          <div className="neko-skeleton-line w-5/6" />
+        </div>
+        {fillHeight && (
+          <div className="space-y-2.5 pt-2" style={{ borderTop: '1px dashed var(--line)' }}>
+            <div className="neko-skeleton-line w-1/3" />
+            <div className="neko-skeleton-line w-5/6" />
+            <div className="neko-skeleton-line w-3/5" />
+            <div className="neko-skeleton-line w-4/5" />
+          </div>
+        )}
       </div>
     </div>
   )

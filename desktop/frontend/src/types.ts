@@ -626,3 +626,52 @@ export interface WebQuotaBrowserAuthResult {
   message: string
   credential_status: WebQuotaCredentialStatus
 }
+
+export interface VisionBridgeSettings {
+  provider: 'auto' | 'gemini' | 'openai' | string
+  base_url: string
+  model: string
+  has_api_key: boolean
+  api_key_masked: string
+  api_key_source: string
+  effective_configured: boolean
+  effective_provider: string
+  effective_base_url: string
+  effective_model: string
+  env_path: string
+}
+
+export interface VisionBridgeUpdate {
+  provider: string
+  base_url: string
+  model: string
+  api_key: string
+  clear_api_key: boolean
+}
+
+export interface VisionTestResult {
+  ok: boolean
+  configured: boolean
+  provider: string
+  base_url: string
+  model: string
+  latency_ms: number
+  analysis: string
+  error: string
+}
+
+export interface VisionModelItem {
+  id: string
+  label: string
+  vision_likely: boolean
+}
+
+export interface VisionModelsResult {
+  ok: boolean
+  configured: boolean
+  provider: string
+  base_url: string
+  models: VisionModelItem[]
+  total_count: number
+  error: string
+}
