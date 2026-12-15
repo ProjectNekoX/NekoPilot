@@ -17,17 +17,17 @@ _RUN_LIVE_GUI_TESTS = os.environ.get("NEKOPILOT_LIVE_GUI_TESTS", "").strip().low
     "yes",
 }
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     GuiModuleConfig,
     ModulesConfig,
     ServerConfig,
     WindowRuleConfig,
 )
-from local_pc_mcp.modules import gui as gui_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules import gui as gui_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.gui_guard import GuiGuard, WindowInfo
+from nekopilot.server import build_mcp_server
 
 
 def _make_gui_server(tmp_path: Path, *, turbo: bool = False, allow_clipboard: bool = True):
@@ -835,7 +835,7 @@ $app.Run($win) | Out-Null
 async def test_gui_control_indicator_switch_on_and_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from local_pc_mcp.modules import gui_indicator as ind_mod
+    from nekopilot.modules import gui_indicator as ind_mod
 
     shown: list[str] = []
     contexts: list[dict[str, object]] = []
@@ -915,7 +915,7 @@ async def test_gui_control_indicator_switch_on_and_off(
 
 
 def test_gui_indicator_theme_sync_and_glass_renderer(tmp_path: Path) -> None:
-    from local_pc_mcp.modules import gui_indicator as ind_mod
+    from nekopilot.modules import gui_indicator as ind_mod
 
     prev_theme = ind_mod.get_gui_indicator_theme()
     try:
@@ -973,7 +973,7 @@ def test_gui_indicator_theme_sync_and_glass_renderer(tmp_path: Path) -> None:
 
 
 def test_server_startup_banner_alignment_and_fields(tmp_path: Path) -> None:
-    from local_pc_mcp.server import build_startup_banner
+    from nekopilot.server import build_startup_banner
 
     cfg = AppConfig(
         server=ServerConfig(
@@ -994,7 +994,7 @@ def test_server_startup_banner_alignment_and_fields(tmp_path: Path) -> None:
     widths = {len(line) for line in lines}
     assert len(widths) == 1, f"Inconsistent banner line widths: {widths}"
     assert "( ^.^ )" in banner
-    assert "Local PC MCP Engine" in banner
+    assert "NekoPilot MCP Engine" in banner
     assert "TURBO UNRESTRICTED" in banner
     assert "example.test/mcp" in banner
 
@@ -1002,7 +1002,7 @@ def test_server_startup_banner_alignment_and_fields(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only Win32 ctypes check")
 def test_gui_indicator_win32_apis_use_64bit_safe_handles() -> None:
     from ctypes import wintypes
-    from local_pc_mcp.modules import gui_indicator as ind_mod
+    from nekopilot.modules import gui_indicator as ind_mod
 
     user32, gdi32 = ind_mod._load_win32_apis()
     # Second argument of SetWindowPos (hWndInsertAfter = HWND_TOPMOST/-1) MUST be HWND (64-bit on amd64)
@@ -1025,7 +1025,7 @@ def test_gui_indicator_win32_apis_use_64bit_safe_handles() -> None:
 async def test_turbo_gui_global_desktop_drag_modifiers_and_window_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from local_pc_mcp.security import gui_guard as gg_mod
+    from nekopilot.security import gui_guard as gg_mod
 
     _, mcp = _make_gui_server(tmp_path, turbo=True, allow_clipboard=True)
     mock_win = WindowInfo(

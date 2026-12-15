@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     GuiModuleConfig,
@@ -16,11 +16,11 @@ from local_pc_mcp.config import (
     SystemModuleConfig,
     TerminalModuleConfig,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.cmd_guard import CmdGuard
-from local_pc_mcp.security.gui_guard import GuiGuard
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.cmd_guard import CmdGuard
+from nekopilot.security.gui_guard import GuiGuard
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.server import build_mcp_server
 
 
 def _make_turbo_config(tmp_path: Path, turbo: bool) -> AppConfig:

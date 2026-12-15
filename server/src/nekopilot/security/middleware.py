@@ -12,20 +12,20 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.auth import (
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.auth import (
     TokenPrincipal,
     reset_current_principal,
     set_current_principal,
     verify_bearer_token,
 )
-from local_pc_mcp.security.device_trust import (
+from nekopilot.security.device_trust import (
     extract_client_ip,
     extract_machine_id_from_headers,
     resolve_bearer_device_identity,
 )
 
-logger = logging.getLogger("local_pc_mcp.http")
+logger = logging.getLogger("nekopilot.http")
 
 _OAUTH_PUBLIC_PREFIXES = (
     "/.well-known/oauth-protected-resource",

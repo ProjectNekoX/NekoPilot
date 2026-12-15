@@ -12,7 +12,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
-	"local-pc-mcp-desktop/internal/winnative"
+	"nekopilot-desktop/internal/winnative"
 )
 
 //go:embed all:frontend/dist

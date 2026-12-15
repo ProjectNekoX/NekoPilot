@@ -14,13 +14,13 @@ import (
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"local-pc-mcp-desktop/internal/adminclient"
-	"local-pc-mcp-desktop/internal/configstore"
-	"local-pc-mcp-desktop/internal/gitinfo"
-	"local-pc-mcp-desktop/internal/supervisor"
-	"local-pc-mcp-desktop/internal/tunnelmgr"
-	"local-pc-mcp-desktop/internal/webquota"
-	"local-pc-mcp-desktop/internal/winnative"
+	"nekopilot-desktop/internal/adminclient"
+	"nekopilot-desktop/internal/configstore"
+	"nekopilot-desktop/internal/gitinfo"
+	"nekopilot-desktop/internal/supervisor"
+	"nekopilot-desktop/internal/tunnelmgr"
+	"nekopilot-desktop/internal/webquota"
+	"nekopilot-desktop/internal/winnative"
 )
 
 type App struct {
@@ -671,7 +671,7 @@ func (a *App) RotatePrimaryToken() (string, error) {
 		a.cfg.Auth.Tokens = []configstore.TokenEntry{
 			{
 				ID:             "default-web-agent",
-				TokenEnv:       "LOCAL_PC_MCP_TOKEN",
+				TokenEnv:       configstore.DefaultTokenEnvVar,
 				Token:          newTok,
 				AllowedModules: []string{"filesystem", "terminal", "gui", "system"},
 			},

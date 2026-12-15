@@ -87,13 +87,13 @@ function isBannerLine(line: string): boolean {
 
 function shortenLogger(loggerName: string): string {
   const low = loggerName.toLowerCase()
-  if (low === 'local_pc_mcp.tool') return 'TOOL'
-  if (low === 'local_pc_mcp.http') return 'HTTP'
-  if (low === 'local_pc_mcp.server') return 'SERVER'
-  if (low === 'local_pc_mcp.oauth') return 'OAUTH'
-  if (low === 'local_pc_mcp.gui' || low === 'local_pc_mcp.gui_indicator') return 'GUI'
-  if (low === 'local_pc_mcp.browser') return 'BROWSER'
-  if (low === 'local_pc_mcp.admin') return 'ADMIN'
+  if (low === 'nekopilot.tool') return 'TOOL'
+  if (low === 'nekopilot.http') return 'HTTP'
+  if (low === 'nekopilot.server') return 'SERVER'
+  if (low === 'nekopilot.oauth') return 'OAUTH'
+  if (low === 'nekopilot.gui' || low === 'nekopilot.gui_indicator') return 'GUI'
+  if (low === 'nekopilot.browser') return 'BROWSER'
+  if (low === 'nekopilot.admin') return 'ADMIN'
   if (low.includes('streamable_http')) return 'MCP'
   if (low.startsWith('uvicorn')) return 'UVICORN'
   const parts = loggerName.split('.')
@@ -367,7 +367,7 @@ function renderBannerLine(body: string, keyIdx: number) {
 
     const verMatch = /(v\d+\.\d+\.\d+)/.exec(rightPart)
     const isSubtitle =
-      rightPart.includes('Local PC MCP Engine') || rightPart.includes('Sakura Control Core')
+      rightPart.includes('NekoPilot MCP Engine') || rightPart.includes('Sakura Control Core')
 
     return (
       <div key={keyIdx} className="whitespace-pre leading-[1.2]">

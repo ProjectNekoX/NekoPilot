@@ -142,7 +142,7 @@ export default function Dashboard({
 
   const primaryToken = config?.auth?.tokens?.[0]?.token || ''
   const oauthClientId =
-    oauthState?.static_client_id || config?.auth?.oauth?.static_client_id || 'local-pc-mcp-client'
+    oauthState?.static_client_id || config?.auth?.oauth?.static_client_id || 'nekopilot-client'
   const oauthClientSecret = config?.auth?.oauth?.static_client_secret || ''
   const oauthPasscode =
     oauthState?.approval_passcode || config?.auth?.oauth?.approval_passcode || '------'
@@ -407,7 +407,7 @@ export default function Dashboard({
               {showToken
                 ? primaryToken
                 : primaryToken
-                  ? 'lpcmcp_••••••••••••••••••••••••••••••••'
+                  ? 'nekomcp_••••••••••••••••••••••••••••••••'
                   : '(未初始化)'}
             </code>
             <button
@@ -723,7 +723,7 @@ export default function Dashboard({
                 {showOAuthSecret
                   ? oauthClientSecret || '(未配置)'
                   : oauthClientSecret
-                    ? 'lpcsec_••••••••••••••••••••••••'
+                    ? 'nekosec_••••••••••••••••••••••••'
                     : '(未配置)'}
               </code>
               <div className="flex items-center gap-1 shrink-0">

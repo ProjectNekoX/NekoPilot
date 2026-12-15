@@ -22,13 +22,13 @@ func TestLoadOrCreateCreatesDefaultConfigAndIsolatesSecretsInDotEnv(t *testing.T
 	if cfg.Server.Port != 8765 || cfg.Server.AdminPort != 8766 {
 		t.Fatalf("unexpected default ports: %d / %d", cfg.Server.Port, cfg.Server.AdminPort)
 	}
-	if len(cfg.Auth.Tokens) == 0 || !strings.HasPrefix(cfg.Auth.Tokens[0].Token, "lpcmcp_") {
+	if len(cfg.Auth.Tokens) == 0 || !strings.HasPrefix(cfg.Auth.Tokens[0].Token, "nekomcp_") {
 		t.Fatalf("expected generated primary token in memory, got %+v", cfg.Auth.Tokens)
 	}
 	if len(cfg.Auth.OAuth.ApprovalPasscode) != 6 {
 		t.Fatalf("expected 6-digit approval passcode in memory, got %q", cfg.Auth.OAuth.ApprovalPasscode)
 	}
-	if !strings.HasPrefix(cfg.Auth.OAuth.StaticClientSecret, "lpcsec_") {
+	if !strings.HasPrefix(cfg.Auth.OAuth.StaticClientSecret, "nekosec_") {
 		t.Fatalf("expected generated oauth client secret in memory, got %q", cfg.Auth.OAuth.StaticClientSecret)
 	}
 
@@ -203,13 +203,13 @@ server:
 auth:
   tokens:
     - id: default-web-agent
-      token: lpcmcp_legacy_plain_tok_123
+      token: nekomcp_legacy_plain_tok_123
       allowed_modules: [filesystem]
   oauth:
     enabled: true
     approval_passcode: "654321"
-    static_client_id: local-pc-mcp-client
-    static_client_secret: lpcsec_legacy_plain_sec_999
+    static_client_id: nekopilot-client
+    static_client_secret: nekosec_legacy_plain_sec_999
     store_path: ./logs/oauth_store.json
 `
 	if err := os.WriteFile(cfgPath, []byte(legacyPlainYAML), 0o600); err != nil {
@@ -225,9 +225,9 @@ auth:
 	if err != nil {
 		t.Fatalf("LoadOrCreate migration failed: %v", err)
 	}
-	if migrated.Auth.Tokens[0].Token != "lpcmcp_legacy_plain_tok_123" ||
+	if migrated.Auth.Tokens[0].Token != "nekomcp_legacy_plain_tok_123" ||
 		migrated.Auth.OAuth.ApprovalPasscode != "654321" ||
-		migrated.Auth.OAuth.StaticClientSecret != "lpcsec_legacy_plain_sec_999" {
+		migrated.Auth.OAuth.StaticClientSecret != "nekosec_legacy_plain_sec_999" {
 		t.Fatalf("unexpected migrated values: %+v", migrated.Auth)
 	}
 
@@ -235,24 +235,24 @@ auth:
 	if err != nil {
 		t.Fatalf("read migrated yaml: %v", err)
 	}
-	for _, secret := range []string{"lpcmcp_legacy_plain_tok_123", "654321", "lpcsec_legacy_plain_sec_999"} {
+	for _, secret := range []string{"nekomcp_legacy_plain_tok_123", "654321", "nekosec_legacy_plain_sec_999"} {
 		if strings.Contains(string(yamlAfter), secret) {
 			t.Fatalf("legacy plaintext secret %q still present in config.yaml after migration", secret)
 		}
 	}
 
 	// Process environment variables take precedence over .env
-	t.Setenv(DefaultTokenEnvVar, "lpcmcp_from_proc_env")
+	t.Setenv(DefaultTokenEnvVar, "nekomcp_from_proc_env")
 	t.Setenv(DefaultOAuthPasscodeEnvVar, "998877")
-	t.Setenv(DefaultOAuthClientSecretEnvVar, "lpcsec_from_proc_env")
+	t.Setenv(DefaultOAuthClientSecretEnvVar, "nekosec_from_proc_env")
 
 	fromEnv, err := LoadOrCreate(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadOrCreate with process env failed: %v", err)
 	}
-	if fromEnv.Auth.Tokens[0].Token != "lpcmcp_from_proc_env" ||
+	if fromEnv.Auth.Tokens[0].Token != "nekomcp_from_proc_env" ||
 		fromEnv.Auth.OAuth.ApprovalPasscode != "998877" ||
-		fromEnv.Auth.OAuth.StaticClientSecret != "lpcsec_from_proc_env" {
+		fromEnv.Auth.OAuth.StaticClientSecret != "nekosec_from_proc_env" {
 		t.Fatalf("expected process env values to override .env, got %+v", fromEnv.Auth)
 	}
 }
@@ -285,25 +285,25 @@ func TestLoadOrCreateMigratesDotEnvBeforeLegacyYAML(t *testing.T) {
 auth:
   tokens:
     - id: default-web-agent
-      token_env: LOCAL_PC_MCP_TOKEN
-      token: lpcmcp_yaml_fallback_value
+      token_env: NEKOPILOT_TOKEN
+      token: nekomcp_yaml_fallback_value
       allowed_modules: [filesystem]
   oauth:
     enabled: true
-    approval_passcode_env: LOCAL_PC_MCP_OAUTH_PASSCODE
+    approval_passcode_env: NEKOPILOT_OAUTH_PASSCODE
     approval_passcode: "123456"
-    static_client_id: local-pc-mcp-client
-    static_client_secret_env: LOCAL_PC_MCP_OAUTH_CLIENT_SECRET
-    static_client_secret: lpcsec_yaml_fallback_value
+    static_client_id: nekopilot-client
+    static_client_secret_env: NEKOPILOT_OAUTH_CLIENT_SECRET
+    static_client_secret: nekosec_yaml_fallback_value
     store_path: ./logs/oauth_store.json
 `
 	if err := os.WriteFile(cfgPath, []byte(legacyYAML), 0o600); err != nil {
 		t.Fatalf("write legacy YAML: %v", err)
 	}
 	if err := os.WriteFile(envPath, []byte(
-		"LOCAL_PC_MCP_TOKEN=lpcmcp_dotenv_value\n"+
-			"LOCAL_PC_MCP_OAUTH_PASSCODE=777888\n"+
-			"LOCAL_PC_MCP_OAUTH_CLIENT_SECRET=lpcsec_dotenv_value\n"+
+		"NEKOPILOT_TOKEN=nekomcp_dotenv_value\n"+
+			"NEKOPILOT_OAUTH_PASSCODE=777888\n"+
+			"NEKOPILOT_OAUTH_CLIENT_SECRET=nekosec_dotenv_value\n"+
 			"CUSTOM_SETTING=preserve\n",
 	), 0o600); err != nil {
 		t.Fatalf("write .env: %v", err)
@@ -313,9 +313,9 @@ auth:
 	if err != nil {
 		t.Fatalf("LoadOrCreate failed: %v", err)
 	}
-	if cfg.Auth.Tokens[0].Token != "lpcmcp_dotenv_value" ||
+	if cfg.Auth.Tokens[0].Token != "nekomcp_dotenv_value" ||
 		cfg.Auth.OAuth.ApprovalPasscode != "777888" ||
-		cfg.Auth.OAuth.StaticClientSecret != "lpcsec_dotenv_value" {
+		cfg.Auth.OAuth.StaticClientSecret != "nekosec_dotenv_value" {
 		t.Fatalf(".env values should override legacy YAML secrets")
 	}
 
@@ -323,7 +323,7 @@ auth:
 	if err != nil {
 		t.Fatalf("read migrated YAML: %v", err)
 	}
-	for _, secret := range []string{"lpcmcp_yaml_fallback_value", "123456", "lpcsec_yaml_fallback_value", "lpcmcp_dotenv_value", "777888", "lpcsec_dotenv_value"} {
+	for _, secret := range []string{"nekomcp_yaml_fallback_value", "123456", "nekosec_yaml_fallback_value", "nekomcp_dotenv_value", "777888", "nekosec_dotenv_value"} {
 		if strings.Contains(string(yamlBytes), secret) {
 			t.Fatalf("plaintext secret remains in config.yaml")
 		}
@@ -346,9 +346,9 @@ func TestLoadOrCreateUsesExistingEnvWhenCreatingConfig(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.yaml")
 	envPath := filepath.Join(dir, ".env")
 	content := "# existing settings\n" +
-		DefaultTokenEnvVar + "=lpcmcp_existing_dotenv_token\n" +
+		DefaultTokenEnvVar + "=nekomcp_existing_dotenv_token\n" +
 		DefaultOAuthPasscodeEnvVar + "=111222\n" +
-		DefaultOAuthClientSecretEnvVar + "=lpcsec_existing_dotenv_secret\n" +
+		DefaultOAuthClientSecretEnvVar + "=nekosec_existing_dotenv_secret\n" +
 		"CUSTOM_FLAG=keep\n"
 	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("seed .env: %v", err)
@@ -358,9 +358,9 @@ func TestLoadOrCreateUsesExistingEnvWhenCreatingConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrCreate failed: %v", err)
 	}
-	if cfg.Auth.Tokens[0].Token != "lpcmcp_existing_dotenv_token" ||
+	if cfg.Auth.Tokens[0].Token != "nekomcp_existing_dotenv_token" ||
 		cfg.Auth.OAuth.ApprovalPasscode != "111222" ||
-		cfg.Auth.OAuth.StaticClientSecret != "lpcsec_existing_dotenv_secret" {
+		cfg.Auth.OAuth.StaticClientSecret != "nekosec_existing_dotenv_secret" {
 		t.Fatalf("existing .env values were not used for first-run config")
 	}
 	yamlBytes, err := os.ReadFile(cfgPath)
@@ -395,7 +395,7 @@ auth:
       allowed_modules: [filesystem]
   oauth:
     enabled: true
-    static_client_id: local-pc-mcp-client
+    static_client_id: nekopilot-client
     store_path: ./logs/oauth_store.json
 `
 	if err := os.WriteFile(cfgPath, []byte(legacyYAML), 0o600); err != nil {
@@ -450,5 +450,70 @@ func TestSaveWritesEnvBeforeAtomicConfigReplacement(t *testing.T) {
 		!strings.Contains(envText, DefaultOAuthPasscodeEnvVar+"="+cfg.Auth.OAuth.ApprovalPasscode) ||
 		!strings.Contains(envText, DefaultOAuthClientSecretEnvVar+"="+cfg.Auth.OAuth.StaticClientSecret) {
 		t.Fatalf(".env is missing secrets after the subsequent YAML replacement failure")
+	}
+}
+
+func TestLoadOrCreateMigratesLegacyEnvKeysAndClientID(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	envPath := filepath.Join(dir, ".env")
+
+	legacyPrefix := "LOCAL_PC_" + "MCP_"
+	t.Setenv(legacyPrefix+"TOKEN", "")
+	t.Setenv(legacyPrefix+"OAUTH_PASSCODE", "")
+	t.Setenv(legacyPrefix+"OAUTH_CLIENT_SECRET", "")
+	t.Setenv(DefaultTokenEnvVar, "")
+	t.Setenv(DefaultOAuthPasscodeEnvVar, "")
+	t.Setenv(DefaultOAuthClientSecretEnvVar, "")
+	legacyClient := "local-pc-" + "mcp-client"
+
+	envBody := legacyPrefix + "TOKEN=tok_legacy_123\n" +
+		legacyPrefix + "OAUTH_PASSCODE=654321\n" +
+		legacyPrefix + "OAUTH_CLIENT_SECRET=sec_legacy_456\n"
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgYAML := "auth:\n" +
+		"  tokens:\n" +
+		"    - id: primary\n" +
+		"      token_env: " + legacyPrefix + "TOKEN\n" +
+		"      allowed_modules: [filesystem, terminal, gui, system, browser]\n" +
+		"  oauth:\n" +
+		"    enabled: true\n" +
+		"    approval_passcode_env: " + legacyPrefix + "OAUTH_PASSCODE\n" +
+		"    static_client_id: " + legacyClient + "\n" +
+		"    static_client_secret_env: " + legacyPrefix + "OAUTH_CLIENT_SECRET\n" +
+		"    store_path: ./logs/oauth_store.json\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadOrCreate(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreate failed: %v", err)
+	}
+	if cfg.Auth.Tokens[0].TokenEnv != DefaultTokenEnvVar || cfg.Auth.Tokens[0].Token != "tok_legacy_123" {
+		t.Fatalf("unexpected migrated token: %+v", cfg.Auth.Tokens[0])
+	}
+	if cfg.Auth.OAuth.StaticClientID != DefaultOAuthStaticClientID {
+		t.Fatalf("expected StaticClientID=%q, got %q", DefaultOAuthStaticClientID, cfg.Auth.OAuth.StaticClientID)
+	}
+	if cfg.Auth.OAuth.ApprovalPasscodeEnv != DefaultOAuthPasscodeEnvVar || cfg.Auth.OAuth.ApprovalPasscode != "654321" {
+		t.Fatalf("unexpected migrated passcode: env=%q val=%q", cfg.Auth.OAuth.ApprovalPasscodeEnv, cfg.Auth.OAuth.ApprovalPasscode)
+	}
+	if cfg.Auth.OAuth.StaticClientSecretEnv != DefaultOAuthClientSecretEnvVar || cfg.Auth.OAuth.StaticClientSecret != "sec_legacy_456" {
+		t.Fatalf("unexpected migrated client secret: env=%q val=%q", cfg.Auth.OAuth.StaticClientSecretEnv, cfg.Auth.OAuth.StaticClientSecret)
+	}
+
+	envAfter, err := ReadDotEnv(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envAfter[DefaultTokenEnvVar] != "tok_legacy_123" || envAfter[DefaultOAuthPasscodeEnvVar] != "654321" || envAfter[DefaultOAuthClientSecretEnvVar] != "sec_legacy_456" {
+		t.Fatalf("expected NEKOPILOT_* keys in .env, got %+v", envAfter)
+	}
+	if _, exists := envAfter[legacyPrefix+"TOKEN"]; exists {
+		t.Fatalf("legacy TOKEN key was not cleaned up from .env: %+v", envAfter)
 	}
 }

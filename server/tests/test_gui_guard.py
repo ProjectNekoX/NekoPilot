@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from local_pc_mcp.config import AppConfig, GuiModuleConfig, ModulesConfig, WindowRuleConfig
-from local_pc_mcp.security.gui_guard import GuiGuard, WindowInfo
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from nekopilot.config import AppConfig, GuiModuleConfig, ModulesConfig, WindowRuleConfig
+from nekopilot.security.gui_guard import GuiGuard, WindowInfo
+from nekopilot.security.path_guard import SandboxViolationError
 
 
 def _make_gui_guard() -> GuiGuard:
@@ -69,8 +69,8 @@ def test_hotkey_blocking() -> None:
 def test_virtual_screen_coords_require_turbo_and_validate_bounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from local_pc_mcp.config import ServerConfig
-    from local_pc_mcp.security import gui_guard as gg_mod
+    from nekopilot.config import ServerConfig
+    from nekopilot.security import gui_guard as gg_mod
 
     monkeypatch.setattr(gg_mod, "get_virtual_screen_bounds", lambda: (-1920, 0, 3840, 1080))
 

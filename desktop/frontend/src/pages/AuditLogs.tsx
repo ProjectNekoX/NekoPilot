@@ -2294,7 +2294,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                       {allFiles.length >= 6 && (
                         <div className="relative">
                           <Search
-                            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+                            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
                             style={{ color: 'var(--muted)' }}
                           />
                           <input
@@ -2305,7 +2305,7 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
                               setVisibleCommitFileLimit(40)
                             }}
                             placeholder={`筛选当前提交的 ${allFiles.length} 个改动文件（按路径搜索，点击单文件按需懒加载 Diff）...`}
-                            className="neko-input w-full py-1.5 pl-8 pr-3 text-xs"
+                            className="neko-input neko-input-with-icon w-full text-xs"
                           />
                         </div>
                       )}

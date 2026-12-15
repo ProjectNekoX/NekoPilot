@@ -14,10 +14,10 @@ import psutil
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
-from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState, is_process_elevated
-from local_pc_mcp.security.audit import redact_secrets_in_text
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from nekopilot.modules.base import guarded_tool
+from nekopilot.runtime import RESTART_EXIT_CODE, RuntimeState, is_process_elevated
+from nekopilot.security.audit import redact_secrets_in_text
+from nekopilot.security.path_guard import SandboxViolationError
 
 _NEKOPILOT_PYTHON_LAUNCHER_NAMES = frozenset(
     {"python.exe", "pythonw.exe", "py.exe", "python", "python3", "uv.exe", "uv"}
@@ -174,7 +174,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
         )
         @guarded_tool(runtime, "system", "sys_get_capabilities")
         def sys_get_capabilities() -> dict[str, Any]:
-            from local_pc_mcp.server import build_capabilities_payload
+            from nekopilot.server import build_capabilities_payload
 
             return build_capabilities_payload(runtime)
 
@@ -325,7 +325,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             before_hwnds: set[int] = set()
             if wait_sec > 0.0 and os.name == "nt":
                 try:
-                    from local_pc_mcp.security.gui_guard import GuiGuard
+                    from nekopilot.security.gui_guard import GuiGuard
 
                     before_hwnds = {w.hwnd for w in GuiGuard(runtime.config).discover_all_windows()}
                 except Exception:
@@ -335,7 +335,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 if wait_sec <= 0.0 or os.name != "nt":
                     return payload
                 try:
-                    from local_pc_mcp.security.gui_guard import GuiGuard
+                    from nekopilot.security.gui_guard import GuiGuard
 
                     gg = GuiGuard(runtime.config)
                     deadline = _time.monotonic() + wait_sec
@@ -480,7 +480,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 if proc_exe not in allowed_exe_paths:
                     raise SandboxViolationError(
                         "PROCESS_NOT_OWNED_OR_ALLOWED",
-                        f"PID {pid} was not launched by LocalPC-MCP and is not in system.allowed_apps.",
+                        f"PID {pid} was not launched by NekoPilot and is not in system.allowed_apps.",
                     )
 
             proc.terminate()

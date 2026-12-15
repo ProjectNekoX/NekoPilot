@@ -12,10 +12,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.auth import verify_admin_secret
-from local_pc_mcp.security.device_trust import PendingApproval
-from local_pc_mcp.security.gui_guard import GuiGuard
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.auth import verify_admin_secret
+from nekopilot.security.device_trust import PendingApproval
+from nekopilot.security.gui_guard import GuiGuard
 
 
 def create_admin_app(runtime: RuntimeState) -> Starlette:
@@ -79,7 +79,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         except Exception:
             return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
         theme = str(body.get("theme", "light")).strip().lower()
-        from local_pc_mcp.modules.gui_indicator import set_gui_indicator_theme
+        from nekopilot.modules.gui_indicator import set_gui_indicator_theme
 
         applied = set_gui_indicator_theme(theme, cache_dir=runtime.cache_dir)
         return JSONResponse({"theme": applied})

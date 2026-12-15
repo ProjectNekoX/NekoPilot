@@ -13,12 +13,12 @@ from typing import Any, Callable
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.audit import redact_secrets_in_text
-from local_pc_mcp.security.auth import get_current_principal
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.audit import redact_secrets_in_text
+from nekopilot.security.auth import get_current_principal
+from nekopilot.security.path_guard import SandboxViolationError
 
-logger = logging.getLogger("local_pc_mcp.tool")
+logger = logging.getLogger("nekopilot.tool")
 
 _MAX_ERROR_TEXT_LEN = 800
 

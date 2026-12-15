@@ -9,11 +9,11 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 
-from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.audit import redact_secrets_in_text
-from local_pc_mcp.security.cmd_guard import CmdGuard, CommandResult
-from local_pc_mcp.security.path_guard import PathGuard
+from nekopilot.modules.base import guarded_tool
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.audit import redact_secrets_in_text
+from nekopilot.security.cmd_guard import CmdGuard, CommandResult
+from nekopilot.security.path_guard import PathGuard
 
 
 def _build_command_error_summary(result: CommandResult) -> str:

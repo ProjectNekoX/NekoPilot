@@ -8,15 +8,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import (
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     ModulesConfig,
     ServerConfig,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.audit import AuditLogger
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.audit import AuditLogger
 
 
 def test_audit_logger_daily_rotation_and_legacy_compat(
@@ -109,7 +109,7 @@ def test_audit_logger_daily_rotation_and_legacy_compat(
 async def test_admin_api_audit_dates_and_date_filter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "audit-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "audit-admin-sec")
     fake_day = {"val": "2026-12-12"}
     monkeypatch.setattr(AuditLogger, "today_str", staticmethod(lambda: fake_day["val"]))
 

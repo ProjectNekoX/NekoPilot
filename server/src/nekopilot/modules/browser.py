@@ -27,20 +27,20 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
-from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.modules.gui_indicator import notify_gui_control_activity
-from local_pc_mcp.modules.image_utils import (
+from nekopilot.modules.base import guarded_tool
+from nekopilot.modules.gui_indicator import notify_gui_control_activity
+from nekopilot.modules.image_utils import (
     analyze_image_via_vision_bridge,
     copy_pil_image_to_clipboard,
     encode_pil_image,
     run_winrt_ocr,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.audit import redact_secrets_in_text
-from local_pc_mcp.security.browser_guard import BrowserGuard
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.audit import redact_secrets_in_text
+from nekopilot.security.browser_guard import BrowserGuard
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
-logger = logging.getLogger("local_pc_mcp.browser")
+logger = logging.getLogger("nekopilot.browser")
 
 _LOOPBACK_HOST = "127.0.0.1"
 _HTTP_SCHEME = "http"

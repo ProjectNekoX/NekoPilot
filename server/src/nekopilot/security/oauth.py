@@ -19,9 +19,9 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
-from local_pc_mcp.config import AppConfig
-from local_pc_mcp.security.auth import TokenPrincipal
-from local_pc_mcp.security.device_trust import (
+from nekopilot.config import AppConfig
+from nekopilot.security.auth import TokenPrincipal
+from nekopilot.security.device_trust import (
     DeviceTrustManager,
     extract_client_ip,
     extract_machine_id_from_headers,
@@ -325,10 +325,10 @@ class OAuthManager:
         if auth_method not in ("none", "client_secret_post", "client_secret_basic"):
             auth_method = "none"
 
-        client_id = f"lpc_cli_{secrets.token_urlsafe(12)}"
+        client_id = f"neko_cli_{secrets.token_urlsafe(12)}"
         client_secret = ""
         if auth_method != "none":
-            client_secret = f"lpc_csec_{secrets.token_urlsafe(24)}"
+            client_secret = f"neko_csec_{secrets.token_urlsafe(24)}"
 
         client = OAuthClient(
             client_id=client_id,
@@ -357,7 +357,7 @@ class OAuthManager:
         allowed_modules: list[str],
         device_key: str = "",
     ) -> OAuthAuthCode:
-        code = f"lpccode_{secrets.token_urlsafe(24)}"
+        code = f"nekocode_{secrets.token_urlsafe(24)}"
         record = OAuthAuthCode(
             code=code,
             client_id=client_id,
@@ -473,8 +473,8 @@ class OAuthManager:
         now = time.time()
         rec = OAuthTokenRecord(
             token_id=f"tok_{secrets.token_hex(6)}",
-            access_token=f"lpcoauth_{secrets.token_urlsafe(32)}",
-            refresh_token=f"lpcref_{secrets.token_urlsafe(32)}",
+            access_token=f"nekooauth_{secrets.token_urlsafe(32)}",
+            refresh_token=f"nekoref_{secrets.token_urlsafe(32)}",
             client_id=client.client_id,
             client_name=client.client_name,
             allowed_modules=list(allowed_modules),

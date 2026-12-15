@@ -10,8 +10,8 @@ from typing import Any
 
 import psutil
 
-from local_pc_mcp.config import AppConfig, WindowRuleConfig
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from nekopilot.config import AppConfig, WindowRuleConfig
+from nekopilot.security.path_guard import SandboxViolationError
 
 _DPI_INITIALIZED = False
 

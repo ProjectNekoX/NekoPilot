@@ -11,7 +11,7 @@ import httpx
 import pytest
 from PIL import Image as PILImage
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     AuthConfig,
     DeviceTrustConfig,
@@ -21,10 +21,10 @@ from local_pc_mcp.config import (
     ServerConfig,
     TokenEntry,
 )
-from local_pc_mcp.modules import gui as gui_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.gui_guard import WindowInfo
-from local_pc_mcp.server import (
+from nekopilot.modules import gui as gui_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.gui_guard import WindowInfo
+from nekopilot.server import (
     _StatelessSessionLogFilter,
     build_data_plane_app,
     build_mcp_server,
@@ -37,7 +37,7 @@ TEST_BASE = f"http://{TEST_HOST}:{TEST_PORT}"
 
 
 def _build_app(tmp_path: Path) -> tuple[RuntimeState, Any, Any, str]:
-    token_secret = "lpcmcp_stateless_test_token_12345"
+    token_secret = "nekomcp_stateless_test_token_12345"
     cfg = AppConfig(
         server=ServerConfig(
             host=TEST_HOST,
@@ -149,7 +149,7 @@ async def test_401_audit_records_sanitized_auth_reason(tmp_path: Path) -> None:
 
         r_unknown = await client.post(
             "/mcp",
-            headers={"Authorization": "Bearer lpcoauth_nonexistent_value"},
+            headers={"Authorization": "Bearer nekooauth_nonexistent_value"},
             json={},
         )
         assert r_unknown.status_code == 401
@@ -237,8 +237,8 @@ def test_logging_filters_stateless_teardown_and_splits_streams(
         logging.getLogger("mcp.server.streamable_http").info("Terminating session: None")
         logging.getLogger("uvicorn.error").info("Application startup complete.")
         logging.getLogger("uvicorn.error").error("Address already in use")
-        logging.getLogger("local_pc_mcp.http").info("POST /mcp -> 200 (client=test, 5.0ms)")
-        logging.getLogger("local_pc_mcp.http").warning("POST /mcp -> 401 UNAUTHORIZED")
+        logging.getLogger("nekopilot.http").info("POST /mcp -> 200 (client=test, 5.0ms)")
+        logging.getLogger("nekopilot.http").warning("POST /mcp -> 401 UNAUTHORIZED")
 
         captured = capsys.readouterr()
         assert "Terminating session: None" not in captured.out

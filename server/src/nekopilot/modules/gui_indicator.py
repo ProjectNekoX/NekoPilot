@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger("local_pc_mcp.gui_indicator")
+logger = logging.getLogger("nekopilot.gui_indicator")
 
 _WS_EX_TOPMOST = 0x00000008
 _WS_EX_TRANSPARENT = 0x00000020
@@ -1688,7 +1688,7 @@ class _TopBannerOverlay:
             import win32gui  # type: ignore
 
             try:
-                from local_pc_mcp.security.gui_guard import ensure_dpi_aware
+                from nekopilot.security.gui_guard import ensure_dpi_aware
 
                 ensure_dpi_aware()
             except Exception:

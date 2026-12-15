@@ -17,21 +17,21 @@ from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp
 
-from local_pc_mcp import __version__
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import AppConfig
-from local_pc_mcp.modules.browser import register_browser_module
-from local_pc_mcp.modules.filesystem import register_filesystem_module
-from local_pc_mcp.modules.gui import register_gui_module
-from local_pc_mcp.modules.image_utils import resolve_vision_bridge_config
-from local_pc_mcp.modules.system import register_system_module
-from local_pc_mcp.modules.terminal import register_terminal_module
-from local_pc_mcp.runtime import RESTART_EXIT_CODE, RuntimeState
-from local_pc_mcp.security.gui_guard import get_desktop_lock_status
-from local_pc_mcp.security.middleware import McpSecurityMiddleware
-from local_pc_mcp.security.oauth import build_oauth_routes
+from nekopilot import __version__
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import AppConfig
+from nekopilot.modules.browser import register_browser_module
+from nekopilot.modules.filesystem import register_filesystem_module
+from nekopilot.modules.gui import register_gui_module
+from nekopilot.modules.image_utils import resolve_vision_bridge_config
+from nekopilot.modules.system import register_system_module
+from nekopilot.modules.terminal import register_terminal_module
+from nekopilot.runtime import RESTART_EXIT_CODE, RuntimeState
+from nekopilot.security.gui_guard import get_desktop_lock_status
+from nekopilot.security.middleware import McpSecurityMiddleware
+from nekopilot.security.oauth import build_oauth_routes
 
-logger = logging.getLogger("local_pc_mcp.server")
+logger = logging.getLogger("nekopilot.server")
 
 
 class _StatelessSessionLogFilter(logging.Filter):
@@ -420,7 +420,7 @@ def build_startup_banner(config: AppConfig) -> str:
         _row("   _   _      _         ____  _ _       _           /\\_/\\"),
         _row(f"  | \\ | | ___| | _____ |  _ \\(_) | ___ | |_        ( ^.^ )  {ver_tag}"),
         _row("  |  \\| |/ _ \\ |/ / _ \\| |_) | | |/ _ \\| __|        > ^ <"),
-        _row("  | |\\  |  __/   < (_) |  __/| | | (_) | |_     Local PC MCP Engine"),
+        _row("  | |\\  |  __/   < (_) |  __/| | | (_) | |_     NekoPilot MCP Engine"),
         _row("  |_| \\_|\\___|_|\\_\\___/|_|   |_|_|\\___/ \\__|    Sakura Control Core"),
         "├" + "─" * inner_w + "┤",
         _row(f"  Mode    : {mode_str:<26} | Auth : {auth_str}"),
@@ -491,7 +491,7 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
                 RESTART_EXIT_CODE,
             )
             try:
-                from local_pc_mcp.modules.gui_indicator import hide_gui_control_indicator
+                from nekopilot.modules.gui_indicator import hide_gui_control_indicator
 
                 hide_gui_control_indicator()
             except Exception:

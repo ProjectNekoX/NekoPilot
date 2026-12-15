@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     ModulesConfig,
     ServerConfig,
 )
-from local_pc_mcp.modules import filesystem as fs_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules import filesystem as fs_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_mcp_server
 
 
 def _make_fs_server(tmp_path: Path, *, turbo: bool, soft_delete: bool = True):

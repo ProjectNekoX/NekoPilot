@@ -1,4 +1,4 @@
-"""Pydantic v2 configuration models and safety validators for LocalPC-MCP."""
+"""Pydantic v2 configuration models and safety validators for NekoPilot."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ class OAuthConfig(BaseModel):
     approval_passcode_env: str = ""
     approval_passcode: str = ""
     # Optional static client for platforms that require pre-configured Client ID / Secret
-    static_client_id: str = "local-pc-mcp-client"
+    static_client_id: str = "nekopilot-client"
     static_client_secret_env: str = ""
     static_client_secret: str = ""
     static_redirect_uris: list[str] = Field(default_factory=list)
@@ -363,7 +363,7 @@ def load_config(config_path: str | Path) -> AppConfig:
 
 
 def generate_token(nbytes: int = 32) -> str:
-    return f"lpcmcp_{secrets.token_urlsafe(nbytes)}"
+    return f"nekomcp_{secrets.token_urlsafe(nbytes)}"
 
 
 def generate_passcode() -> str:
@@ -398,7 +398,7 @@ def init_workspace_config(
 
     token = generate_token()
     passcode = generate_passcode()
-    oauth_secret = f"lpcsec_{secrets.token_urlsafe(24)}"
+    oauth_secret = f"nekosec_{secrets.token_urlsafe(24)}"
 
     if config_file.exists() and not overwrite:
         raise FileExistsError(f"Config already exists: {config_file}")
@@ -408,7 +408,7 @@ def init_workspace_config(
             tokens=[
                 TokenEntry(
                     id="default-web-agent",
-                    token_env="LOCAL_PC_MCP_TOKEN",
+                    token_env="NEKOPILOT_TOKEN",
                     token="",
                     allowed_modules=["filesystem", "terminal", "gui", "system", "browser"],
                 )
@@ -416,10 +416,10 @@ def init_workspace_config(
             oauth=OAuthConfig(
                 enabled=True,
                 allow_dynamic_registration=True,
-                approval_passcode_env="LOCAL_PC_MCP_OAUTH_PASSCODE",
+                approval_passcode_env="NEKOPILOT_OAUTH_PASSCODE",
                 approval_passcode="",
-                static_client_id="local-pc-mcp-client",
-                static_client_secret_env="LOCAL_PC_MCP_OAUTH_CLIENT_SECRET",
+                static_client_id="nekopilot-client",
+                static_client_secret_env="NEKOPILOT_OAUTH_CLIENT_SECRET",
                 static_client_secret="",
             ),
         ),
@@ -466,9 +466,9 @@ def init_workspace_config(
     )
     config_file.write_text(dumped, encoding="utf-8")
     env_file.write_text(
-        f"LOCAL_PC_MCP_TOKEN={token}\n"
-        f"LOCAL_PC_MCP_OAUTH_PASSCODE={passcode}\n"
-        f"LOCAL_PC_MCP_OAUTH_CLIENT_SECRET={oauth_secret}\n",
+        f"NEKOPILOT_TOKEN={token}\n"
+        f"NEKOPILOT_OAUTH_PASSCODE={passcode}\n"
+        f"NEKOPILOT_OAUTH_CLIENT_SECRET={oauth_secret}\n",
         encoding="utf-8",
     )
     _restrict_file_permissions(config_file)

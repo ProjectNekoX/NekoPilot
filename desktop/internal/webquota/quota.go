@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"local-pc-mcp-desktop/internal/configstore"
+	"nekopilot-desktop/internal/configstore"
 )
 
 const (

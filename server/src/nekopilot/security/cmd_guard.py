@@ -16,11 +16,11 @@ from typing import Any, Callable
 
 import psutil
 
-from local_pc_mcp.config import AppConfig, CommandRuleConfig
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.config import AppConfig, CommandRuleConfig
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
-logger = logging.getLogger("local_pc_mcp.cmd_guard")
+logger = logging.getLogger("nekopilot.cmd_guard")
 
 _SHELL_META_RE = re.compile(r"[;&|`$<>]")
 _ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
@@ -469,7 +469,7 @@ class CmdGuard:
         # Dynamic protection: block taskkill / Stop-Process targeting NekoPilot's own PID tree
         if re.search(r"(?i)\b(?:taskkill|tskill|stop-process|spps|kill)\b", deobf):
             try:
-                from local_pc_mcp.modules.system import _collect_protected_nekopilot_pids
+                from nekopilot.modules.system import _collect_protected_nekopilot_pids
 
                 protected_pids = _collect_protected_nekopilot_pids()
             except Exception:

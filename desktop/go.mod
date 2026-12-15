@@ -1,4 +1,4 @@
-module local-pc-mcp-desktop
+module nekopilot-desktop
 
 go 1.23
 

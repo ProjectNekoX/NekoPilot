@@ -12,12 +12,12 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from local_pc_mcp.config import init_workspace_config, load_config
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_mcp_server, configure_server_logging, run_dual_servers
+from nekopilot.config import init_workspace_config, load_config
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_mcp_server, configure_server_logging, run_dual_servers
 
 app = typer.Typer(
-    name="local-pc-mcp",
+    name="nekopilot",
     help="Strict-sandboxed Local PC Control MCP Server for Web Agents.",
     no_args_is_help=True,
 )
@@ -59,7 +59,7 @@ def init_cmd(
             f"Workspace: [cyan]{ws_dir}[/cyan]\n"
             f"Token:     [yellow]{token}[/yellow]\n\n"
             f"Start server with:\n"
-            f"  [bold]local-pc-mcp serve --config \"{cfg_file}\"[/bold]",
+            f"  [bold]nekopilot serve --config \"{cfg_file}\"[/bold]",
             title="NekoPilot Init",
         )
     )

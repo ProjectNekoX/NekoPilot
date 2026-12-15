@@ -22,7 +22,7 @@
 
 - **双端口物理隔离架构**：
   - **数据面 (`127.0.0.1:8765`)**：提供标准 **MCP 无状态 Streamable HTTP (`/mcp`)** 与兼容 **SSE (`/sse`)**，内置 **OAuth 2.1**（PKCE S256 + RFC 8414 / 9728 / 7591 自动发现与动态注册）、高熵 Bearer Token、**新设备 2FA 本地信任审批**、Host 防重绑定（支持 cpolar / Cloudflare 等公网隧道域名）以及 CORS + PNA 预检。
-  - **管理面 (`127.0.0.1:8766`)**：仅监听本地回环并校验每次启动随机生成的 `LOCAL_PC_MCP_ADMIN_SECRET`，用于桌面端实时同步健康指标、审计流与急停开关，永不经公网隧道暴露。
+  - **管理面 (`127.0.0.1:8766`)**：仅监听本地回环并校验每次启动随机生成的 `NEKOPILOT_ADMIN_SECRET`，用于桌面端实时同步健康指标、审计流与急停开关，永不经公网隧道暴露。
 - **严格沙箱 + 可选 Turbo 无限制模式**：
   - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`、`system` 四大能力，支持单工具禁用与调用并发/速率限制。
   - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell` 与全屏截屏/OCR，同时依旧保留急停锁定、统一软删除与敏感信息脱敏防线。
@@ -50,7 +50,7 @@
                                            │ HTTPS (Tunnel / Localhost)
                                            ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                   Python MCP Core Engine (local_pc_mcp)                    │
+│                   Python MCP Core Engine (nekopilot)                    │
 │  ┌───────────────────────────────────┐  ┌───────────────────────────────┐  │
 │  │  Data Plane  127.0.0.1:8765       │  │  Admin Plane  127.0.0.1:8766  │  │
 │  │  • /mcp (Stateless Streamable)    │  │  • Loopback + Ephemeral Secret│  │
@@ -143,16 +143,16 @@ NekoPilot 将所有敏感凭据与配置文件分离，优先级为：**进程�
 auth:
   tokens:
     - id: "default-web-agent"
-      token_env: "LOCAL_PC_MCP_TOKEN"
+      token_env: "NEKOPILOT_TOKEN"
       allowed_modules: ["filesystem", "terminal", "gui", "system"]
   oauth:
     enabled: true
-    approval_passcode_env: "LOCAL_PC_MCP_OAUTH_PASSCODE"
-    static_client_id: "local-pc-mcp-client"
-    static_client_secret_env: "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET"
+    approval_passcode_env: "NEKOPILOT_OAUTH_PASSCODE"
+    static_client_id: "nekopilot-client"
+    static_client_secret_env: "NEKOPILOT_OAUTH_CLIENT_SECRET"
 ```
 
-- 通过 `local-pc-mcp init` 或桌面端保存配置时，密钥自动写入 `.env`（权限 `0600`），`config.yaml` 不再保留明文。
+- 通过 `nekopilot init` 或桌面端保存配置时，密钥自动写入 `.env`（权限 `0600`），`config.yaml` 不再保留明文。
 - 桌面端首次加载含明文密钥的旧版 `config.yaml` 时，会自动迁移密钥到 `.env` 并原子重写去敏后的 `config.yaml`。
 
 ---
@@ -190,16 +190,16 @@ cd desktop
 
 ```powershell
 # 初始化工作区、config.yaml 与 .env 随机密钥
-.\server\.venv\Scripts\local-pc-mcp.exe init --dir .
+.\server\.venv\Scripts\nekopilot.exe init --dir .
 
 # 校验配置与沙箱边界
-.\server\.venv\Scripts\local-pc-mcp.exe check-config --config .\config.yaml
+.\server\.venv\Scripts\nekopilot.exe check-config --config .\config.yaml
 
 # 启动双端口 HTTP + SSE + Admin 服务
-.\server\.venv\Scripts\local-pc-mcp.exe serve --config .\config.yaml
+.\server\.venv\Scripts\nekopilot.exe serve --config .\config.yaml
 
 # 或以 stdio 模式直连本地 MCP 客户端
-.\server\.venv\Scripts\local-pc-mcp.exe serve --config .\config.yaml --transport stdio
+.\server\.venv\Scripts\nekopilot.exe serve --config .\config.yaml --transport stdio
 ```
 
 ---
@@ -228,7 +228,7 @@ cd desktop
   2. 客户端会自动发现 `/.well-known/oauth-protected-resource` 并跳转至本机授权确认页。
   3. 输入桌面端「**总览**」页展示的 **6 位动态确认码**（默认每 60 秒自动刷新且用后即焚、带 15 秒宽限期与连续输错 5 次防爆破冷却，亦支持免重启一键热刷新），并在桌面端弹出的新设备 2FA 弹窗中点击「允许并加入信任名单」。
 - **方式 B · 静态 Bearer Token**：
-  1. 在「**总览**」页复制主 Bearer Token，以请求头 `Authorization: Bearer <LOCAL_PC_MCP_TOKEN>` 传入。
+  1. 在「**总览**」页复制主 Bearer Token，以请求头 `Authorization: Bearer <NEKOPILOT_TOKEN>` 传入。
   2. 首次来自新设备的请求会触发桌面端 2FA 审批弹窗，批准后自动加入本机信任名单，后续免重复确认。
 
 ### 第 4 步：日常监控、急停与故障排查
@@ -260,7 +260,7 @@ NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
 │   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.3)
-│   ├── src/local_pc_mcp/
+│   ├── src/nekopilot/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
 │   │   ├── runtime.py           # 运行态、急停锁、受管进程防复用追踪

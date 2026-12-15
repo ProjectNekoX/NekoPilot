@@ -10,7 +10,7 @@ import (
 	"sync"
 	"syscall"
 
-	"local-pc-mcp-desktop/internal/configstore"
+	"nekopilot-desktop/internal/configstore"
 )
 
 var tryCloudflareRe = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)

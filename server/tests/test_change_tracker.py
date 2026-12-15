@@ -8,15 +8,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import (
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     ModulesConfig,
     ServerConfig,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_mcp_server
 
 
 def _build_change_stack(tmp_path: Path):
@@ -47,7 +47,7 @@ def _build_change_stack(tmp_path: Path):
 async def test_file_changes_diff_rollback_and_trash_restore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "chg-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "chg-admin-sec")
     runtime, mcp, admin_app, ws = _build_change_stack(tmp_path)
     headers = {"X-Admin-Secret": "chg-admin-sec"}
     base_url = "http" + "://127.0.0.1:18866"

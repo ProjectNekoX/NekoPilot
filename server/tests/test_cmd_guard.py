@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     CommandRuleConfig,
     FilesystemModuleConfig,
@@ -16,9 +16,9 @@ from local_pc_mcp.config import (
     ServerConfig,
     TerminalModuleConfig,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.cmd_guard import CmdGuard
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.cmd_guard import CmdGuard
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
 
 def _make_cmd_guard(tmp_path: Path) -> tuple[CmdGuard, RuntimeState, Path]:
@@ -124,7 +124,7 @@ def test_job_object_failure_logs_warning_and_falls_back_to_process_tree_cleanup(
 ) -> None:
     import logging
     from types import SimpleNamespace
-    from local_pc_mcp.security import cmd_guard as cg_mod
+    from nekopilot.security import cmd_guard as cg_mod
 
     # 1. Job Object failure logs a warning instead of silently returning None
     fake_win32job = SimpleNamespace(
@@ -134,7 +134,7 @@ def test_job_object_failure_logs_warning_and_falls_back_to_process_tree_cleanup(
     monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace())
 
-    with caplog.at_level(logging.WARNING, logger="local_pc_mcp.cmd_guard"):
+    with caplog.at_level(logging.WARNING, logger="nekopilot.cmd_guard"):
         hjob = cg_mod._attach_windows_job_object(SimpleNamespace(pid=99999), allow_breakaway=True)
     assert hjob is None
     assert any("Failed to attach Windows Job Object" in rec.message for rec in caplog.records)
@@ -181,7 +181,7 @@ def test_job_object_failure_logs_warning_and_falls_back_to_process_tree_cleanup(
 def test_high_risk_dangerous_command_interception_and_deobfuscation(tmp_path: Path) -> None:
     import base64
     import os
-    from local_pc_mcp.config import ServerConfig
+    from nekopilot.config import ServerConfig
 
     ws = tmp_path / "ws"
     ws.mkdir()

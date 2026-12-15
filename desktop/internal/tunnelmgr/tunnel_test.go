@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"local-pc-mcp-desktop/internal/configstore"
+	"nekopilot-desktop/internal/configstore"
 )
 
 func TestStartRejectsInvalidProviderAndMissingBinary(t *testing.T) {

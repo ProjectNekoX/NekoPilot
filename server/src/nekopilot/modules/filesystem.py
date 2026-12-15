@@ -17,17 +17,17 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
-from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.modules.image_utils import (
+from nekopilot.modules.base import guarded_tool
+from nekopilot.modules.image_utils import (
     SUPPORTED_IMAGE_EXTS,
     copy_pil_image_to_clipboard,
     encode_pil_image,
     run_winrt_ocr,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.auth import get_current_principal
-from local_pc_mcp.security.gui_guard import require_desktop_unlocked
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.auth import get_current_principal
+from nekopilot.security.gui_guard import require_desktop_unlocked
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
 
 def _current_client_id() -> str:

@@ -42,7 +42,7 @@ export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null
     const loggerFull = m[4].trim().toLowerCase()
     const msg = m[5].trim()
 
-    if (loggerFull === 'local_pc_mcp.tool') {
+    if (loggerFull === 'nekopilot.tool') {
       const tm = TOOL_MSG_RE.exec(msg)
       if (tm) {
         const decision = tm[1]
@@ -56,7 +56,7 @@ export function classifyEngineLogAnomaly(rawLine: string): LogAnomalyInfo | null
       }
     }
 
-    if (loggerFull === 'local_pc_mcp.http') {
+    if (loggerFull === 'nekopilot.http') {
       const hm = HTTP_MSG_RE.exec(msg)
       if (hm) {
         const method = hm[1]

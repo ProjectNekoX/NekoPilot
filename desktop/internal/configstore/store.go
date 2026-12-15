@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	DefaultTokenEnvVar             = "LOCAL_PC_MCP_TOKEN"
-	DefaultOAuthPasscodeEnvVar     = "LOCAL_PC_MCP_OAUTH_PASSCODE"
-	DefaultOAuthClientSecretEnvVar = "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET"
+	DefaultTokenEnvVar             = "NEKOPILOT_TOKEN"
+	DefaultOAuthPasscodeEnvVar     = "NEKOPILOT_OAUTH_PASSCODE"
+	DefaultOAuthClientSecretEnvVar = "NEKOPILOT_OAUTH_CLIENT_SECRET"
+	DefaultOAuthStaticClientID     = "nekopilot-client"
 )
 
 type ServerConfig struct {
@@ -189,7 +190,7 @@ type AppConfig struct {
 func GenerateToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
-	return "lpcmcp_" + base64.RawURLEncoding.EncodeToString(b)
+	return "nekomcp_" + base64.RawURLEncoding.EncodeToString(b)
 }
 
 func GenerateAdminSecret() string {
@@ -217,7 +218,7 @@ func boolPtr(v bool) *bool {
 func GenerateOAuthSecret() string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
-	return "lpcsec_" + base64.RawURLEncoding.EncodeToString(b)
+	return "nekosec_" + base64.RawURLEncoding.EncodeToString(b)
 }
 
 func DefaultConfig(baseDir string) AppConfig {
@@ -257,7 +258,7 @@ func DefaultConfig(baseDir string) AppConfig {
 				AllowDynamicRegistration: true,
 				ApprovalPasscodeEnv:      DefaultOAuthPasscodeEnvVar,
 				ApprovalPasscode:         GeneratePasscode(),
-				StaticClientID:           "local-pc-mcp-client",
+				StaticClientID:           DefaultOAuthStaticClientID,
 				StaticClientSecretEnv:    DefaultOAuthClientSecretEnvVar,
 				StaticClientSecret:       GenerateOAuthSecret(),
 				StaticRedirectURIs:       []string{},
@@ -359,7 +360,7 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		cfg := DefaultConfig(filepath.Dir(configPath))
 		// Respect pre-existing process/.env secrets even when the YAML file is being created.
-		if _, hydrateErr := hydrateSecrets(&cfg, configPath); hydrateErr != nil {
+		if _, _, hydrateErr := hydrateSecrets(&cfg, configPath); hydrateErr != nil {
 			return AppConfig{}, fmt.Errorf("load secrets: %w", hydrateErr)
 		}
 		if saveErr := Save(configPath, cfg); saveErr != nil {
@@ -392,7 +393,7 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 			AllowDynamicRegistration: true,
 			ApprovalPasscodeEnv:      DefaultOAuthPasscodeEnvVar,
 			ApprovalPasscode:         GeneratePasscode(),
-			StaticClientID:           "local-pc-mcp-client",
+			StaticClientID:           DefaultOAuthStaticClientID,
 			StaticClientSecretEnv:    DefaultOAuthClientSecretEnvVar,
 			StaticClientSecret:       GenerateOAuthSecret(),
 			StaticRedirectURIs:       []string{},
@@ -481,7 +482,11 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 			StorePath:          "./logs/trusted_devices.json",
 		}
 	}
-	secretsChanged, hydrateErr := hydrateSecrets(&cfg, configPath)
+	if strings.TrimSpace(cfg.Auth.OAuth.StaticClientID) == "local-pc-"+"mcp-client" {
+		cfg.Auth.OAuth.StaticClientID = DefaultOAuthStaticClientID
+		needsSave = true
+	}
+	secretsChanged, legacyKeysToDrop, hydrateErr := hydrateSecrets(&cfg, configPath)
 	if hydrateErr != nil {
 		return AppConfig{}, fmt.Errorf("load secrets: %w", hydrateErr)
 	}
@@ -491,6 +496,9 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	if needsSave {
 		if saveErr := Save(configPath, cfg); saveErr != nil {
 			return AppConfig{}, fmt.Errorf("persist config migration: %w", saveErr)
+		}
+		if len(legacyKeysToDrop) > 0 {
+			_ = DeleteDotEnvKeys(filepath.Join(filepath.Dir(configPath), ".env"), legacyKeysToDrop)
 		}
 	}
 	return cfg, nil
@@ -561,46 +569,92 @@ func Save(configPath string, cfg AppConfig) error {
 	return nil
 }
 
-func hydrateSecrets(cfg *AppConfig, configPath string) (bool, error) {
+func migrateLegacyEnvKey(envKey string) (string, bool) {
+	k := strings.TrimSpace(envKey)
+	legacyPrefix := "LOCAL_PC_" + "MCP_"
+	if strings.HasPrefix(k, legacyPrefix) {
+		return "NEKOPILOT_" + strings.TrimPrefix(k, legacyPrefix), true
+	}
+	return k, false
+}
+
+func hydrateSecrets(cfg *AppConfig, configPath string) (bool, []string, error) {
 	dotEnv, err := readDotEnv(filepath.Join(filepath.Dir(configPath), ".env"))
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	configChanged := false
+	var legacyKeysToDrop []string
 
 	for i := range cfg.Auth.Tokens {
 		rawPlain := strings.TrimSpace(cfg.Auth.Tokens[i].Token)
 		if rawPlain != "" {
 			configChanged = true
 		}
-		if strings.TrimSpace(cfg.Auth.Tokens[i].TokenEnv) == "" {
+		oldKey := strings.TrimSpace(cfg.Auth.Tokens[i].TokenEnv)
+		if oldKey == "" {
 			cfg.Auth.Tokens[i].TokenEnv = deriveTokenEnvName(cfg.Auth.Tokens[i].ID, i)
 			configChanged = true
+			cfg.Auth.Tokens[i].Token = resolveEnvSecret(cfg.Auth.Tokens[i].TokenEnv, dotEnv, rawPlain)
+		} else if newKey, migrated := migrateLegacyEnvKey(oldKey); migrated {
+			val := resolveEnvSecret(newKey, dotEnv, "")
+			if val == "" {
+				val = resolveEnvSecret(oldKey, dotEnv, rawPlain)
+			}
+			cfg.Auth.Tokens[i].TokenEnv = newKey
+			cfg.Auth.Tokens[i].Token = val
+			legacyKeysToDrop = append(legacyKeysToDrop, oldKey)
+			configChanged = true
+		} else {
+			cfg.Auth.Tokens[i].Token = resolveEnvSecret(oldKey, dotEnv, rawPlain)
 		}
-		cfg.Auth.Tokens[i].Token = resolveEnvSecret(cfg.Auth.Tokens[i].TokenEnv, dotEnv, rawPlain)
 	}
 
 	rawPass := strings.TrimSpace(cfg.Auth.OAuth.ApprovalPasscode)
 	if rawPass != "" {
 		configChanged = true
 	}
-	if strings.TrimSpace(cfg.Auth.OAuth.ApprovalPasscodeEnv) == "" {
+	oldPassKey := strings.TrimSpace(cfg.Auth.OAuth.ApprovalPasscodeEnv)
+	if oldPassKey == "" {
 		cfg.Auth.OAuth.ApprovalPasscodeEnv = DefaultOAuthPasscodeEnvVar
 		configChanged = true
+		cfg.Auth.OAuth.ApprovalPasscode = resolveEnvSecret(cfg.Auth.OAuth.ApprovalPasscodeEnv, dotEnv, rawPass)
+	} else if newPassKey, migrated := migrateLegacyEnvKey(oldPassKey); migrated {
+		val := resolveEnvSecret(newPassKey, dotEnv, "")
+		if val == "" {
+			val = resolveEnvSecret(oldPassKey, dotEnv, rawPass)
+		}
+		cfg.Auth.OAuth.ApprovalPasscodeEnv = newPassKey
+		cfg.Auth.OAuth.ApprovalPasscode = val
+		legacyKeysToDrop = append(legacyKeysToDrop, oldPassKey)
+		configChanged = true
+	} else {
+		cfg.Auth.OAuth.ApprovalPasscode = resolveEnvSecret(oldPassKey, dotEnv, rawPass)
 	}
-	cfg.Auth.OAuth.ApprovalPasscode = resolveEnvSecret(cfg.Auth.OAuth.ApprovalPasscodeEnv, dotEnv, rawPass)
 
 	rawSecret := strings.TrimSpace(cfg.Auth.OAuth.StaticClientSecret)
 	if rawSecret != "" {
 		configChanged = true
 	}
-	if strings.TrimSpace(cfg.Auth.OAuth.StaticClientSecretEnv) == "" {
+	oldSecretKey := strings.TrimSpace(cfg.Auth.OAuth.StaticClientSecretEnv)
+	if oldSecretKey == "" {
 		cfg.Auth.OAuth.StaticClientSecretEnv = DefaultOAuthClientSecretEnvVar
 		configChanged = true
+		cfg.Auth.OAuth.StaticClientSecret = resolveEnvSecret(cfg.Auth.OAuth.StaticClientSecretEnv, dotEnv, rawSecret)
+	} else if newSecretKey, migrated := migrateLegacyEnvKey(oldSecretKey); migrated {
+		val := resolveEnvSecret(newSecretKey, dotEnv, "")
+		if val == "" {
+			val = resolveEnvSecret(oldSecretKey, dotEnv, rawSecret)
+		}
+		cfg.Auth.OAuth.StaticClientSecretEnv = newSecretKey
+		cfg.Auth.OAuth.StaticClientSecret = val
+		legacyKeysToDrop = append(legacyKeysToDrop, oldSecretKey)
+		configChanged = true
+	} else {
+		cfg.Auth.OAuth.StaticClientSecret = resolveEnvSecret(oldSecretKey, dotEnv, rawSecret)
 	}
-	cfg.Auth.OAuth.StaticClientSecret = resolveEnvSecret(cfg.Auth.OAuth.StaticClientSecretEnv, dotEnv, rawSecret)
 
-	return configChanged, nil
+	return configChanged, legacyKeysToDrop, nil
 }
 
 func resolveEnvSecret(envKey string, dotEnv map[string]string, fallback string) string {

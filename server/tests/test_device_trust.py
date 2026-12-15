@@ -11,8 +11,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import (
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import (
     AppConfig,
     AuthConfig,
     DeviceTrustConfig,
@@ -23,8 +23,8 @@ from local_pc_mcp.config import (
     SystemModuleConfig,
     TokenEntry,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_data_plane_app, build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_data_plane_app, build_mcp_server
 
 
 def _pkce_pair(
@@ -51,7 +51,7 @@ def _build_stack(tmp_path: Path):
             tokens=[
                 TokenEntry(
                     id="static-agent",
-                    token="lpcmcp_device_trust_tok_999",
+                    token="nekomcp_device_trust_tok_999",
                     allowed_modules=["filesystem", "system"],
                 )
             ],
@@ -84,7 +84,7 @@ def _build_stack(tmp_path: Path):
 async def test_oauth_new_device_requires_local_approval_then_auto_trusts_and_revokes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "dt-admin-sec")
     runtime, data_app, admin_app, store_file = _build_stack(tmp_path)
     verifier, challenge = _pkce_pair()
     ua_headers = {
@@ -239,7 +239,7 @@ async def test_oauth_new_device_requires_local_approval_then_auto_trusts_and_rev
 async def test_oauth_new_device_denied_locally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "dt-admin-sec")
     _, data_app, admin_app, _ = _build_stack(tmp_path)
     _, challenge = _pkce_pair()
 
@@ -304,10 +304,10 @@ async def test_oauth_new_device_denied_locally(
 async def test_bearer_token_new_device_blocked_until_locally_approved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "dt-admin-sec")
     _, data_app, admin_app, _ = _build_stack(tmp_path)
     headers = {
-        "Authorization": "Bearer lpcmcp_device_trust_tok_999",
+        "Authorization": "Bearer nekomcp_device_trust_tok_999",
         "User-Agent": "curl/8.5.0",
         "X-Forwarded-For": "198.51.100.77",
     }
@@ -364,7 +364,7 @@ async def test_bearer_token_new_device_blocked_until_locally_approved(
 async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "dt-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "dt-admin-sec")
     runtime, data_app, admin_app, _ = _build_stack(tmp_path)
     verifier, challenge = _pkce_pair()
     local_scheme = "http" + "://"
@@ -504,7 +504,7 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
         r_bearer = await client.get(
             "/protected-check",
             headers={
-                "Authorization": "Bearer lpcmcp_device_trust_tok_999",
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
                 "X-Device-Id": canonical_device_id,
                 "X-Forwarded-For": "192.0.2.88",
             },

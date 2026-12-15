@@ -11,17 +11,17 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolRequestParams
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     ModulesConfig,
     ServerConfig,
     TerminalModuleConfig,
 )
-from local_pc_mcp.modules.terminal import _format_result_payload
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.cmd_guard import CommandResult
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules.terminal import _format_result_payload
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.cmd_guard import CommandResult
+from nekopilot.server import build_mcp_server
 
 
 def _make_server(tmp_path: Path, *, turbo: bool = False):
@@ -102,12 +102,12 @@ async def test_mcp_handle_call_tool_surfaces_detailed_errors_to_model(tmp_path: 
         None,  # type: ignore[arg-type]
         CallToolRequestParams(
             name="fs_read_file",
-            arguments={"path": "workspace/lpcmcp_SuperSecretToken123456.txt"},
+            arguments={"path": "workspace/nekomcp_SuperSecretToken123456.txt"},
         ),
     )
     assert res_secret.is_error is True
     secret_text = res_secret.content[0].text
-    assert "lpcmcp_SuperSecretToken123456" not in secret_text
+    assert "nekomcp_SuperSecretToken123456" not in secret_text
     assert "***REDACTED***" in secret_text
 
     # 6. Verify direct call_tool raises ToolError (never UnexpectedToolError) for known failures
@@ -151,7 +151,7 @@ def test_terminal_result_payload_includes_ok_and_redacted_error_summary() -> Non
         shell="powershell",
         exit_code=128,
         stdout="",
-        stderr="fatal: auth failed for token=lpcmcp_SecretLeak9999999\n",
+        stderr="fatal: auth failed for token=nekomcp_SecretLeak9999999\n",
         truncated=False,
         timed_out=False,
         duration_ms=25.0,
@@ -160,7 +160,7 @@ def test_terminal_result_payload_includes_ok_and_redacted_error_summary() -> Non
     assert fail_payload["ok"] is False
     assert "exit" in fail_payload["error"].lower()
     assert "128" in fail_payload["error"]
-    assert "lpcmcp_SecretLeak9999999" not in fail_payload["error"]
+    assert "nekomcp_SecretLeak9999999" not in fail_payload["error"]
     assert "***REDACTED***" in fail_payload["error"]
 
     timeout_res = CommandResult(

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from local_pc_mcp.config import AppConfig, FilesystemModuleConfig, ModulesConfig
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.config import AppConfig, FilesystemModuleConfig, ModulesConfig
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
 
 def _make_guard(workspace: Path) -> PathGuard:

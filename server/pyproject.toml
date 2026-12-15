@@ -3,10 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "local-pc-mcp"
+name = "nekopilot"
 version = "0.9.4"
 description = "Strict-sandboxed Local PC Control MCP Server for Web Agents"
-readme = "../README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.6.0",
@@ -33,7 +32,7 @@ dev = [
 ]
 
 [project.scripts]
-local-pc-mcp = "local_pc_mcp.cli:app"
+nekopilot = "nekopilot.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]

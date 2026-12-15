@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from local_pc_mcp.config import AppConfig
+from nekopilot.config import AppConfig
 
 
 class SandboxViolationError(PermissionError):

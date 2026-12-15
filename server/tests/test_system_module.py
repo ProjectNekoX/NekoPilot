@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppAliasConfig,
     AppConfig,
     FilesystemModuleConfig,
@@ -18,9 +18,9 @@ from local_pc_mcp.config import (
     ServerConfig,
     SystemModuleConfig,
 )
-from local_pc_mcp.modules import system as sys_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules import system as sys_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_mcp_server
 
 
 def _make_system_server(

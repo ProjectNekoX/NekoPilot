@@ -7,7 +7,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from local_pc_mcp.config import AuthConfig
+from nekopilot.config import AuthConfig
 
 
 @dataclass(frozen=True)
@@ -17,7 +17,7 @@ class TokenPrincipal:
 
 
 _current_principal: ContextVar[TokenPrincipal | None] = ContextVar(
-    "local_pc_mcp_principal", default=None
+    "nekopilot_principal", default=None
 )
 
 
@@ -56,11 +56,11 @@ def verify_bearer_token(auth_header: str | None, auth_cfg: AuthConfig) -> TokenP
 
 def verify_admin_secret(header_value: str | None) -> bool:
     """Validate ephemeral per-launch admin secret injected by Wails (or local env)."""
-    expected = os.environ.get("LOCAL_PC_MCP_ADMIN_SECRET", "").strip()
+    expected = os.environ.get("NEKOPILOT_ADMIN_SECRET", "").strip()
     if not expected:
         # Standalone CLI mode without Wails: allow loopback-only admin if no secret set
-        # ONLY when explicitly enabled via LOCAL_PC_MCP_ADMIN_NO_AUTH=1
-        return os.environ.get("LOCAL_PC_MCP_ADMIN_NO_AUTH", "") == "1"
+        # ONLY when explicitly enabled via NEKOPILOT_ADMIN_NO_AUTH=1
+        return os.environ.get("NEKOPILOT_ADMIN_NO_AUTH", "") == "1"
     if not header_value:
         return False
     return hmac.compare_digest(header_value.strip(), expected)

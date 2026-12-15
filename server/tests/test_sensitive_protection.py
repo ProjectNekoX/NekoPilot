@@ -6,35 +6,35 @@ from pathlib import Path
 
 import pytest
 
-from local_pc_mcp.config import init_workspace_config, load_config
-from local_pc_mcp.security.audit import AuditLogger, redact_secrets_in_text, sanitize_args
-from local_pc_mcp.security.oauth import OAuthManager
+from nekopilot.config import init_workspace_config, load_config
+from nekopilot.security.audit import AuditLogger, redact_secrets_in_text, sanitize_args
+from nekopilot.security.oauth import OAuthManager
 
 
 def test_recursive_audit_sanitization_and_inline_secret_redaction(tmp_path: Path) -> None:
     raw_args = {
         "command": (
-            "curl -H 'Authorization: Bearer lpcoauth_SuperSecretToken123456' "
+            "curl -H 'Authorization: Bearer nekooauth_SuperSecretToken123456' "
             "--password my_secret_pwd api.local/v1?api_key=sk-1234567890abcdef1234567890"
         ),
         "nested": {
-            "client_secret": "lpcsec_raw_nested_secret_99999",
+            "client_secret": "nekosec_raw_nested_secret_99999",
             "items": [
                 "normal_value",
-                "token=lpcmcp_inline_token_abcdef123456",
+                "token=nekomcp_inline_token_abcdef123456",
             ],
         },
     }
     cleaned = sanitize_args(raw_args, max_str_len=500)
     cmd = cleaned["command"]
-    assert "lpcoauth_SuperSecretToken123456" not in cmd
+    assert "nekooauth_SuperSecretToken123456" not in cmd
     assert "my_secret_pwd" not in cmd
     assert "sk-1234567890abcdef1234567890" not in cmd
     assert "***REDACTED***" in cmd
 
     assert cleaned["nested"]["client_secret"] == "***REDACTED***"
     assert cleaned["nested"]["items"][0] == "normal_value"
-    assert "lpcmcp_inline_token_abcdef123456" not in cleaned["nested"]["items"][1]
+    assert "nekomcp_inline_token_abcdef123456" not in cleaned["nested"]["items"][1]
 
     # AuditLogger.record_sync must also redact secrets embedded in message
     audit = AuditLogger(tmp_path / "audit.jsonl")
@@ -46,9 +46,9 @@ def test_recursive_audit_sanitization_and_inline_secret_redaction(tmp_path: Path
         decision="ALLOW",
         status="ERROR",
         duration_ms=1.2,
-        message="Failed with Bearer lpcoauth_LeakedInMessage99999",
+        message="Failed with Bearer nekooauth_LeakedInMessage99999",
     )
-    assert "lpcoauth_LeakedInMessage99999" not in ev["message"]
+    assert "nekooauth_LeakedInMessage99999" not in ev["message"]
     assert "***REDACTED***" in ev["message"]
 
     # Ensure harmless auth reason text is preserved
@@ -59,9 +59,9 @@ def test_init_workspace_config_keeps_secrets_in_dotenv_not_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for env_key in (
-        "LOCAL_PC_MCP_TOKEN",
-        "LOCAL_PC_MCP_OAUTH_PASSCODE",
-        "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET",
+        "NEKOPILOT_TOKEN",
+        "NEKOPILOT_OAUTH_PASSCODE",
+        "NEKOPILOT_OAUTH_CLIENT_SECRET",
     ):
         monkeypatch.delenv(env_key, raising=False)
 
@@ -71,19 +71,19 @@ def test_init_workspace_config_keeps_secrets_in_dotenv_not_yaml(
 
     # Plaintext secrets must live in .env, not in config.yaml
     assert token not in yaml_text
-    assert "lpcsec_" not in yaml_text
-    assert f"LOCAL_PC_MCP_TOKEN={token}" in env_text
-    assert "LOCAL_PC_MCP_OAUTH_PASSCODE=" in env_text
-    assert "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET=lpcsec_" in env_text
+    assert "nekosec_" not in yaml_text
+    assert f"NEKOPILOT_TOKEN={token}" in env_text
+    assert "NEKOPILOT_OAUTH_PASSCODE=" in env_text
+    assert "NEKOPILOT_OAUTH_CLIENT_SECRET=nekosec_" in env_text
 
     # load_config loads .env and resolves all secrets seamlessly
     loaded = load_config(cfg_path)
     assert loaded.auth.tokens[0].resolve_secret() == token
     assert len(loaded.auth.oauth.resolve_approval_passcode()) == 6
-    assert loaded.auth.oauth.resolve_static_client_secret().startswith("lpcsec_")
+    assert loaded.auth.oauth.resolve_static_client_secret().startswith("nekosec_")
 
     oauth_mgr = OAuthManager(loaded)
     assert oauth_mgr.approval_passcode == loaded.auth.oauth.resolve_approval_passcode()
-    static_cli = oauth_mgr.get_client("local-pc-mcp-client")
+    static_cli = oauth_mgr.get_client("nekopilot-client")
     assert static_cli is not None
     assert static_cli.client_secret == loaded.auth.oauth.resolve_static_client_secret()

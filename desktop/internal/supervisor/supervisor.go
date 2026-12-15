@@ -120,7 +120,7 @@ func (s *Supervisor) Start() error {
 	}
 	s.pythonExe = pyExe
 
-	cmd := exec.Command(pyExe, "-m", "local_pc_mcp.cli", "serve", "--config", s.configPath)
+	cmd := exec.Command(pyExe, "-m", "nekopilot.cli", "serve", "--config", s.configPath)
 	cmd.Dir = s.repoRoot
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
@@ -134,7 +134,7 @@ func (s *Supervisor) Start() error {
 	_ = os.MkdirAll(pycacheDir, 0o755)
 
 	env := append(os.Environ(),
-		"LOCAL_PC_MCP_ADMIN_SECRET="+s.adminSecret,
+		"NEKOPILOT_ADMIN_SECRET="+s.adminSecret,
 		"PYTHONUTF8=1",
 		"PYTHONUNBUFFERED=1",
 		"TEMP="+tmpDir,

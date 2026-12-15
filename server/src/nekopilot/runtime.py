@@ -17,13 +17,13 @@ from typing import Any, Callable
 
 import psutil
 
-from local_pc_mcp.config import AppConfig
-from local_pc_mcp.security.audit import AuditLogger
-from local_pc_mcp.security.change_tracker import ChangeTracker
-from local_pc_mcp.security.device_trust import DeviceTrustManager
-from local_pc_mcp.security.oauth import OAuthManager
+from nekopilot.config import AppConfig
+from nekopilot.security.audit import AuditLogger
+from nekopilot.security.change_tracker import ChangeTracker
+from nekopilot.security.device_trust import DeviceTrustManager
+from nekopilot.security.oauth import OAuthManager
 
-logger = logging.getLogger("local_pc_mcp.runtime")
+logger = logging.getLogger("nekopilot.runtime")
 
 # Dedicated exit code recognized by Desktop Supervisor to seamlessly relaunch the engine
 RESTART_EXIT_CODE = 75
@@ -228,7 +228,7 @@ class RuntimeState:
 
         # Terminate Windows Job Objects first
         try:
-            from local_pc_mcp.modules.gui_indicator import hide_gui_control_indicator
+            from nekopilot.modules.gui_indicator import hide_gui_control_indicator
 
             hide_gui_control_indicator()
         except Exception:

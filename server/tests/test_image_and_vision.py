@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from PIL import Image as PILImage
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     FilesystemModuleConfig,
     GuiModuleConfig,
@@ -18,12 +18,12 @@ from local_pc_mcp.config import (
     ServerConfig,
     WindowRuleConfig,
 )
-from local_pc_mcp.modules import filesystem as fs_mod
-from local_pc_mcp.modules import gui as gui_mod
-from local_pc_mcp.modules import image_utils as img_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.gui_guard import WindowInfo
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules import filesystem as fs_mod
+from nekopilot.modules import gui as gui_mod
+from nekopilot.modules import image_utils as img_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.gui_guard import WindowInfo
+from nekopilot.server import build_mcp_server
 
 
 def _make_image_server(

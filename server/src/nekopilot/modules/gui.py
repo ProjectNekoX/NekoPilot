@@ -18,26 +18,26 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
-from local_pc_mcp.modules.base import guarded_tool
-from local_pc_mcp.modules.gui_indicator import notify_gui_control_activity
-from local_pc_mcp.modules.image_utils import (
+from nekopilot.modules.base import guarded_tool
+from nekopilot.modules.gui_indicator import notify_gui_control_activity
+from nekopilot.modules.image_utils import (
     SUPPORTED_IMAGE_EXTS,
     analyze_image_via_vision_bridge,
     copy_pil_image_to_clipboard,
     encode_pil_image,
     run_winrt_ocr,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.gui_guard import (
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.gui_guard import (
     GuiGuard,
     WindowInfo,
     ensure_dpi_aware,
     get_desktop_lock_status,
     require_desktop_unlocked,
 )
-from local_pc_mcp.security.path_guard import PathGuard, SandboxViolationError
+from nekopilot.security.path_guard import PathGuard, SandboxViolationError
 
-logger = logging.getLogger("local_pc_mcp.gui")
+logger = logging.getLogger("nekopilot.gui")
 
 
 def _focus_hwnd(hwnd: int) -> None:
@@ -1657,7 +1657,7 @@ def _manage_hwnd(
 
     hwnd = int(win.hwnd)
     if action == "close":
-        from local_pc_mcp.modules.system import _collect_protected_nekopilot_pids
+        from nekopilot.modules.system import _collect_protected_nekopilot_pids
 
         protected = _collect_protected_nekopilot_pids()
         if win.pid <= 4 or win.pid in protected or win.process_name.lower().startswith("nekopilot"):

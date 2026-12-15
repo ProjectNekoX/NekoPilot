@@ -8,8 +8,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import (
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import (
     AppConfig,
     AuthConfig,
     FilesystemModuleConfig,
@@ -20,15 +20,15 @@ from local_pc_mcp.config import (
     TerminalModuleConfig,
     TokenEntry,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_data_plane_app, build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_data_plane_app, build_mcp_server
 
 
 def _build_test_stack(tmp_path: Path):
     ws = tmp_path / "sandbox"
     ws.mkdir()
-    token_secret = "lpcmcp_test_secret_token_12345"
-    readonly_token = "lpcmcp_fs_only_token_67890"
+    token_secret = "nekomcp_test_secret_token_12345"
+    readonly_token = "nekomcp_fs_only_token_67890"
 
     cfg = AppConfig(
         server=ServerConfig(
@@ -89,7 +89,7 @@ async def test_dynamic_module_registration(tmp_path: Path) -> None:
 async def test_security_middleware_host_cors_pna_auth_and_panic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "super-admin-secret")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "super-admin-secret")
     runtime, _, data_app, admin_app, _, token_secret, _ = _build_test_stack(tmp_path)
 
     async with httpx.AsyncClient(

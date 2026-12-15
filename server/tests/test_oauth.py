@@ -10,8 +10,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from local_pc_mcp.admin_api import create_admin_app
-from local_pc_mcp.config import (
+from nekopilot.admin_api import create_admin_app
+from nekopilot.config import (
     AppConfig,
     AuthConfig,
     DeviceTrustConfig,
@@ -22,8 +22,8 @@ from local_pc_mcp.config import (
     SystemModuleConfig,
     TokenEntry,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.server import build_data_plane_app, build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_data_plane_app, build_mcp_server
 
 
 def _pkce_pair(verifier: str = "test_pkce_verifier_value_that_is_long_enough_1234567890") -> tuple[str, str]:
@@ -44,7 +44,7 @@ def _build_oauth_stack(tmp_path: Path):
             audit_log_path=str(tmp_path / "audit.jsonl"),
         ),
         auth=AuthConfig(
-            tokens=[TokenEntry(id="static", token="lpcmcp_static_tok", allowed_modules=["filesystem", "system"])],
+            tokens=[TokenEntry(id="static", token="nekomcp_static_tok", allowed_modules=["filesystem", "system"])],
             oauth=OAuthConfig(
                 enabled=True,
                 allow_dynamic_registration=True,
@@ -115,7 +115,7 @@ async def test_oauth_discovery_and_www_authenticate_behind_tunnel(tmp_path: Path
 async def test_oauth_full_pkce_flow_refresh_and_admin_revoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "admin-sec")
     runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
     verifier, challenge = _pkce_pair()
 
@@ -338,7 +338,7 @@ async def test_cpolar_host_rewrite_public_base_url_and_chatgpt_paths(tmp_path: P
 async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "admin-sec")
     runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
     oauth = runtime.oauth
     local_scheme = "http" + "://"
@@ -446,7 +446,7 @@ async def test_oauth_passcode_auto_refresh_grace_burn_and_lockout(
 async def test_middleware_passively_captures_external_public_url_in_health(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LOCAL_PC_MCP_ADMIN_SECRET", "obs-admin-sec")
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "obs-admin-sec")
     runtime, data_app, admin_app = _build_oauth_stack(tmp_path)
     local_scheme = "http" + "://"
 

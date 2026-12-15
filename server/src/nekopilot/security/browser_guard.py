@@ -5,8 +5,8 @@ from __future__ import annotations
 import ipaddress
 from urllib.parse import urlparse
 
-from local_pc_mcp.config import AppConfig
-from local_pc_mcp.security.path_guard import SandboxViolationError
+from nekopilot.config import AppConfig
+from nekopilot.security.path_guard import SandboxViolationError
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _CLOUD_METADATA_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "metadata"})

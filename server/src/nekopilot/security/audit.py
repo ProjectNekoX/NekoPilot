@@ -38,7 +38,7 @@ _SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # NekoPilot and common third-party API token prefixes
     (
         re.compile(
-            r"\b(?:lpcmcp|lpcoauth|lpcref|lpccode|lpcsec)_[A-Za-z0-9_-]{8,}\b"
+            r"\b(?:nekomcp|nekooauth|nekoref|nekocode|nekosec|neko_csec|lpcmcp|lpcoauth|lpcref|lpccode|lpcsec|lpc_csec)_[A-Za-z0-9_-]{8,}\b"
             r"|\bsk-[A-Za-z0-9_-]{16,}\b"
             r"|\bgh[pousr]_[A-Za-z0-9]{20,}\b"
             r"|\bAIza[0-9A-Za-z_-]{20,}\b"

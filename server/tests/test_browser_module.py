@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from PIL import Image as PILImage
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     BrowserModuleConfig,
     FilesystemModuleConfig,
@@ -19,11 +19,11 @@ from local_pc_mcp.config import (
     ModulesConfig,
     ServerConfig,
 )
-from local_pc_mcp.modules import browser as browser_mod
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.browser_guard import BrowserGuard
-from local_pc_mcp.security.path_guard import SandboxViolationError
-from local_pc_mcp.server import build_mcp_server
+from nekopilot.modules import browser as browser_mod
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.browser_guard import BrowserGuard
+from nekopilot.security.path_guard import SandboxViolationError
+from nekopilot.server import build_mcp_server
 
 _SCHEME_HTTP = "http"
 _SCHEME_HTTPS = "https"
@@ -194,7 +194,7 @@ class _FakeCdpConn:
             if "window.location.href" in expr and "document.title" in expr:
                 return {"result": {"value": {"url": self.url, "title": self.title}}}
             if "secret_demo" in expr:
-                return {"result": {"value": {"token": "lpcmcp_abcdefghijklmnopqrstuvwxyz123456"}}}
+                return {"result": {"value": {"token": "nekomcp_abcdefghijklmnopqrstuvwxyz123456"}}}
             return {"result": {"value": {"ok": True}}}
         return {}
 
@@ -363,5 +363,5 @@ async def test_browser_eval_js_redacts_secrets_when_enabled(
 
     res = await mcp.call_tool("browser_eval_js", {"expression": "secret_demo"})
     data = json.loads(res.content[0].text)
-    assert "lpcmcp_abcdefghijklmnopqrstuvwxyz123456" not in data["result"]
+    assert "nekomcp_abcdefghijklmnopqrstuvwxyz123456" not in data["result"]
     assert "REDACTED" in data["result"]

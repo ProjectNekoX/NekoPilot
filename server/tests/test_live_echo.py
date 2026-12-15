@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from local_pc_mcp.config import (
+from nekopilot.config import (
     AppConfig,
     AuthConfig,
     FilesystemModuleConfig,
@@ -16,10 +16,10 @@ from local_pc_mcp.config import (
     ServerConfig,
     TerminalModuleConfig,
 )
-from local_pc_mcp.runtime import RuntimeState
-from local_pc_mcp.security.cmd_guard import CmdGuard
-from local_pc_mcp.security.path_guard import PathGuard
-from local_pc_mcp.server import build_data_plane_app, build_mcp_server
+from nekopilot.runtime import RuntimeState
+from nekopilot.security.cmd_guard import CmdGuard
+from nekopilot.security.path_guard import PathGuard
+from nekopilot.server import build_data_plane_app, build_mcp_server
 
 
 @pytest.mark.asyncio

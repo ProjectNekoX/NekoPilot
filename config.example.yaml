@@ -1,5 +1,5 @@
-# LocalPC-MCP 严格沙箱默认配置模板
-# 首次运行可通过 `local-pc-mcp init` 或 Wails 桌面客户端自动生成本地配置与高熵 Token。
+# NekoPilot 严格沙箱默认配置模板
+# 首次运行可通过 `nekopilot init` 或 Wails 桌面客户端自动生成本地配置与高熵 Token。
 
 server:
   host: "127.0.0.1"
@@ -28,7 +28,7 @@ auth:
   tokens:
     - id: "default-web-agent"
       # 推荐使用 token_env 从环境变量读取；也可在本地私有 config.yaml 中填写 token
-      token_env: "LOCAL_PC_MCP_TOKEN"
+      token_env: "NEKOPILOT_TOKEN"
       token: ""
       allowed_modules:
         - "filesystem"
@@ -40,10 +40,10 @@ auth:
     enabled: true
     allow_dynamic_registration: true
     # 推荐使用 *_env 从 .env / 环境变量读取敏感凭据，避免明文写入 config.yaml
-    approval_passcode_env: "LOCAL_PC_MCP_OAUTH_PASSCODE"
+    approval_passcode_env: "NEKOPILOT_OAUTH_PASSCODE"
     approval_passcode: ""
-    static_client_id: "local-pc-mcp-client"
-    static_client_secret_env: "LOCAL_PC_MCP_OAUTH_CLIENT_SECRET"
+    static_client_id: "nekopilot-client"
+    static_client_secret_env: "NEKOPILOT_OAUTH_CLIENT_SECRET"
     static_client_secret: ""
     static_redirect_uris: []
     access_token_ttl_sec: 3600
