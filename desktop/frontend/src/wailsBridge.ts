@@ -34,6 +34,8 @@ import type {
   VisionModelsResult,
   VisionTestResult,
   WebQuotaCredentialsUpdate,
+  UpdatePreferences,
+  UpdateState,
 } from './types'
 
 interface WailsAppBinding {
@@ -126,6 +128,14 @@ interface WailsAppBinding {
   ClearVisionBridgeSettings(): Promise<VisionBridgeSettings>
   TestVisionBridge(upd: VisionBridgeUpdate): Promise<VisionTestResult>
   ListVisionBridgeModels(upd: VisionBridgeUpdate): Promise<VisionModelsResult>
+  GetUpdateState(): Promise<UpdateState>
+  GetUpdatePreferences(): Promise<UpdatePreferences>
+  SaveUpdatePreferences(prefs: UpdatePreferences): Promise<UpdatePreferences>
+  CheckForUpdates(manual: boolean): Promise<UpdateState>
+  DownloadUpdate(): Promise<UpdateState>
+  CancelUpdateDownload(): Promise<UpdateState>
+  IgnoreUpdateVersion(version: string): Promise<UpdateState>
+  InstallUpdateAndRestart(): Promise<void>
 }
 
 interface WailsRuntime {
@@ -247,6 +257,14 @@ export const backend = {
   clearVisionBridgeSettings: () => getApp().ClearVisionBridgeSettings(),
   testVisionBridge: (upd: VisionBridgeUpdate) => getApp().TestVisionBridge(upd),
   listVisionBridgeModels: (upd: VisionBridgeUpdate) => getApp().ListVisionBridgeModels(upd),
+  getUpdateState: () => getApp().GetUpdateState(),
+  getUpdatePreferences: () => getApp().GetUpdatePreferences(),
+  saveUpdatePreferences: (prefs: UpdatePreferences) => getApp().SaveUpdatePreferences(prefs),
+  checkForUpdates: (manual = true) => getApp().CheckForUpdates(manual),
+  downloadUpdate: () => getApp().DownloadUpdate(),
+  cancelUpdateDownload: () => getApp().CancelUpdateDownload(),
+  ignoreUpdateVersion: (version: string) => getApp().IgnoreUpdateVersion(version),
+  installUpdateAndRestart: () => getApp().InstallUpdateAndRestart(),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

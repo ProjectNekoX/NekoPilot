@@ -40,6 +40,7 @@ func (a *App) startTray() {
 			systray.SetTooltip("NekoPilot · 本地 MCP 控制台")
 
 			openItem := systray.AddMenuItem("打开 NekoPilot 主窗口", "显示主窗口")
+			checkUpdateItem := systray.AddMenuItem("检查更新", "检查 NekoPilot 最新版本")
 			systray.AddSeparator()
 			panicItem := systray.AddMenuItem("一键急停锁定", "立即阻断全部 MCP 请求")
 			t.panicItem = panicItem
@@ -53,6 +54,12 @@ func (a *App) startTray() {
 				select {
 				case <-openItem.ClickedCh:
 					a.showMainWindow()
+				case <-checkUpdateItem.ClickedCh:
+					a.showMainWindow()
+					if a.ctx != nil {
+						wailsRuntime.EventsEmit(a.ctx, "updater:open", true)
+					}
+					go func() { _ = a.CheckForUpdates(true) }()
 				case <-panicItem.ClickedCh:
 					if t.locked.Load() {
 						_ = a.ResumeFromPanic()

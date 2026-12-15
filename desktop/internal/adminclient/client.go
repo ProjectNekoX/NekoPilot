@@ -296,7 +296,8 @@ func New(adminHost string, adminPort int, secret string) *Client {
 		baseURL: fmt.Sprintf("http://%s:%d", adminHost, adminPort),
 		secret:  secret,
 		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
+			// Per-call deadlines are enforced by ctx in app.go (2s..25s); keep client timeout above max ctx timeout.
+			Timeout: 35 * time.Second,
 		},
 	}
 }

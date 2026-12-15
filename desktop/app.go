@@ -19,6 +19,7 @@ import (
 	"nekopilot-desktop/internal/gitinfo"
 	"nekopilot-desktop/internal/supervisor"
 	"nekopilot-desktop/internal/tunnelmgr"
+	"nekopilot-desktop/internal/updater"
 	"nekopilot-desktop/internal/webquota"
 	"nekopilot-desktop/internal/winnative"
 )
@@ -35,6 +36,7 @@ type App struct {
 	admin       *adminclient.Client
 	tunnel      *tunnelmgr.Manager
 	quota       *webquota.Manager
+	updater     *updater.Manager
 	hotkey      *winnative.HotkeyListener
 	tray        trayController
 }
@@ -191,6 +193,10 @@ func (a *App) startup(ctx context.Context) {
 	// Background loop: subscribe to SSE audit stream & periodic health sync
 	go a.auditStreamLoop(bgCtx)
 	go a.healthPollLoop(bgCtx)
+
+	// Initialize app updater and start delayed/periodic background check loop
+	updMgr := a.ensureUpdater()
+	updMgr.StartBackgroundLoop(bgCtx)
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -1384,4 +1390,114 @@ func (a *App) ListVisionBridgeModels(upd configstore.VisionBridgeUpdate) (adminc
 		APIKey:   strings.TrimSpace(upd.APIKey),
 		Model:    strings.TrimSpace(upd.Model),
 	})
+}
+
+func (a *App) readUpdatePrefsLocked() updater.Preferences {
+	autoCheck := true
+	if a.cfg.Desktop.AutoCheckUpdates != nil {
+		autoCheck = *a.cfg.Desktop.AutoCheckUpdates
+	}
+	return updater.Preferences{
+		AutoCheckUpdates:    autoCheck,
+		AutoDownloadUpdates: a.cfg.Desktop.AutoDownloadUpdates,
+		IncludePrerelease:   a.cfg.Desktop.IncludePrerelease,
+		IgnoredVersion:      strings.TrimSpace(a.cfg.Desktop.IgnoredVersion),
+	}
+}
+
+func (a *App) ensureUpdater() *updater.Manager {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.updater == nil {
+		prefs := a.readUpdatePrefsLocked()
+		cacheDir := a.CacheDir()
+		a.updater = updater.NewManager(a.repoRoot, cacheDir, prefs, func(st updater.State) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "updater:status", st)
+			}
+		})
+	}
+	return a.updater
+}
+
+func (a *App) GetUpdateState() updater.State {
+	return a.ensureUpdater().GetState()
+}
+
+func (a *App) GetUpdatePreferences() updater.Preferences {
+	return a.ensureUpdater().GetPreferences()
+}
+
+func (a *App) SaveUpdatePreferences(prefs updater.Preferences) (updater.Preferences, error) {
+	prefs.IgnoredVersion = updater.NormalizeVersion(prefs.IgnoredVersion)
+	autoCheck := prefs.AutoCheckUpdates
+
+	a.mu.Lock()
+	a.cfg.Desktop.AutoCheckUpdates = &autoCheck
+	a.cfg.Desktop.AutoDownloadUpdates = prefs.AutoDownloadUpdates
+	a.cfg.Desktop.IncludePrerelease = prefs.IncludePrerelease
+	a.cfg.Desktop.IgnoredVersion = prefs.IgnoredVersion
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+
+	if err := configstore.Save(a.configPath, cfgCopy); err != nil {
+		return a.ensureUpdater().GetPreferences(), err
+	}
+	a.ensureUpdater().SetPreferences(prefs)
+	return prefs, nil
+}
+
+func (a *App) CheckForUpdates(manual bool) updater.State {
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+	defer cancel()
+	return a.ensureUpdater().Check(ctx, manual)
+}
+
+func (a *App) DownloadUpdate() (updater.State, error) {
+	ctx := context.Background()
+	if a.ctx != nil {
+		ctx = a.ctx
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	return a.ensureUpdater().Download(dlCtx)
+}
+
+func (a *App) CancelUpdateDownload() updater.State {
+	return a.ensureUpdater().CancelDownload()
+}
+
+func (a *App) IgnoreUpdateVersion(version string) (updater.State, error) {
+	prefs := a.ensureUpdater().GetPreferences()
+	prefs.IgnoredVersion = updater.NormalizeVersion(version)
+	if _, err := a.SaveUpdatePreferences(prefs); err != nil {
+		return a.ensureUpdater().GetState(), err
+	}
+	return a.ensureUpdater().GetState(), nil
+}
+
+func (a *App) InstallUpdateAndRestart() error {
+	mgr := a.ensureUpdater()
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("无法定位当前可执行文件路径: %w", err)
+	}
+	if err := mgr.PrepareApplyAndLaunch(os.Getpid(), exePath); err != nil {
+		return err
+	}
+	// Gracefully stop tunnel & engine and quit so the detached updater script can swap files and relaunch
+	go func() {
+		time.Sleep(180 * time.Millisecond)
+		if a.tunnel != nil {
+			_ = a.tunnel.Stop()
+		}
+		if a.sup != nil {
+			_ = a.sup.Stop()
+		}
+		a.tray.quitting.Store(true)
+		if a.ctx != nil {
+			wailsRuntime.Quit(a.ctx)
+		}
+	}()
+	return nil
 }

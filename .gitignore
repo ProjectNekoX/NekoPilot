@@ -25,6 +25,7 @@ logs/
 sandbox_workspace/
 
 # Wails / Node / Go
+dist/
 desktop/build/bin/
 desktop/*.exe
 desktop/frontend/node_modules/

@@ -8,6 +8,7 @@ import {
   BookOpen,
   CheckCircle2,
   Compass,
+  Download,
   Globe,
   History,
   House,
@@ -33,6 +34,7 @@ import type {
   EngineState,
   HealthSnapshot,
   TunnelStatus,
+  UpdateState,
 } from './types'
 import { backend } from './wailsBridge'
 import {
@@ -130,6 +132,7 @@ export default function App() {
     trusted: [],
   })
   const [approvalBusy, setApprovalBusy] = useState(false)
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [syncTick, setSyncTick] = useState(0)
   const [anchorTick, setAnchorTick] = useState(0)
@@ -138,6 +141,7 @@ export default function App() {
     useState<Record<AlertTabKey, UnreadAlertBucket>>(EMPTY_ALERTS)
   const tabRef = useRef<TabKey>(tab)
   const toastTimerRef = useRef<number | null>(null)
+  const notifiedUpdateKeyRef = useRef<string>('')
   const lastAlertToastRef = useRef<Record<AlertTabKey, { at: number; severity: AlertSeverity }>>({
     audit: { at: 0, severity: 'warn' },
     logs: { at: 0, severity: 'warn' },
@@ -261,6 +265,39 @@ export default function App() {
     showToast({ type, text }, type === 'err' ? 4500 : 3500)
   }
 
+  const openUpdatePanel = () => {
+    setShowChangelog(false)
+    setShowGuide(false)
+    pendingAnchorRef.current = 'tour-settings-updates'
+    setTab('settings')
+    setAnchorTick((n) => n + 1)
+  }
+
+  const handleQuickCheckUpdate = async () => {
+    if (!backend.isAvailable()) return
+    try {
+      const st = await backend.checkForUpdates(true)
+      setUpdateState(st)
+      if (st.status === 'error') {
+        notify('err', st.error || '检查更新失败')
+      } else if (st.has_update) {
+        showToast(
+          {
+            type: 'ok',
+            text: `发现新版本 v${st.latest_version}`,
+            actionLabel: '查看更新',
+            onAction: openUpdatePanel,
+          },
+          6000,
+        )
+      } else {
+        notify('ok', `当前 v${st.current_version} 已是最新版本`)
+      }
+    } catch (e) {
+      notify('err', `检查更新失败：${String(e)}`)
+    }
+  }
+
   const jumpToTab = (target: TabKey) => {
     setTab(target)
     if (target === 'audit' || target === 'logs' || target === 'tunnel') {
@@ -369,6 +406,10 @@ export default function App() {
       prevTunnelLastLineRef.current = tSt.logs.length > 0 ? tSt.logs[tSt.logs.length - 1] : ''
       prevTunnelLastErrRef.current = tSt.last_error || ''
       setDesktopIsAdmin(Boolean(dSet?.is_admin))
+      backend
+        .getUpdateState()
+        .then(setUpdateState)
+        .catch(() => {})
 
       await syncRuntimeData()
     } catch (e) {
@@ -485,6 +526,35 @@ export default function App() {
       }
       loadDeviceTrust()
     })
+    const offUpdaterStatus = backend.onEvent('updater:status', (raw) => {
+      const next = raw as UpdateState
+      setUpdateState(next)
+      if (
+        next?.has_update &&
+        !next.is_ignored &&
+        (next.status === 'available' || next.status === 'ready')
+      ) {
+        const key = `${next.latest_version}:${next.status}`
+        if (notifiedUpdateKeyRef.current !== key) {
+          notifiedUpdateKeyRef.current = key
+          showToast(
+            {
+              type: 'ok',
+              text:
+                next.status === 'ready'
+                  ? `新版本 v${next.latest_version} 已下载校验就绪，可一键安装重启`
+                  : `发现 NekoPilot 新版本 v${next.latest_version}`,
+              actionLabel: '前往更新',
+              onAction: openUpdatePanel,
+            },
+            6500,
+          )
+        }
+      }
+    })
+    const offUpdaterOpen = backend.onEvent('updater:open', () => {
+      openUpdatePanel()
+    })
 
     const handleWindowWake = () => {
       if (document.visibilityState === 'hidden') return
@@ -504,6 +574,8 @@ export default function App() {
       offTunnel()
       offPanic()
       offDeviceApproval()
+      offUpdaterStatus()
+      offUpdaterOpen()
       window.removeEventListener('focus', handleWindowWake)
       document.removeEventListener('visibilitychange', handleWindowWake)
     }
@@ -725,10 +797,23 @@ export default function App() {
             onClick={() => setShowChangelog(true)}
             className="neko-sidebar-ver inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1 transition hover:opacity-100 cursor-pointer"
             style={{ background: 'transparent', border: 'none' }}
-            data-tooltip="查看版本更新日志"
+            data-tooltip={
+              updateState?.has_update && !updateState.is_ignored
+                ? `发现新版本 v${updateState.latest_version}，点击查看更新日志或升级`
+                : '查看版本更新日志'
+            }
           >
             <History className="h-3 w-3 opacity-80" />
-            <span>NekoPilot 0.9.4</span>
+            <span>NekoPilot {updateState?.current_version || '0.9.4'}</span>
+            {updateState?.has_update && !updateState.is_ignored && (
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{
+                  background: updateState.status === 'ready' ? 'var(--good)' : 'var(--accent)',
+                  boxShadow: '0 0 0 2px var(--surface-strong)',
+                }}
+              />
+            )}
           </button>
         </div>
       </header>
@@ -779,6 +864,31 @@ export default function App() {
                 <ShieldAlert className="h-3 w-3" />
                 急停锁定生效中 (Ctrl+Alt+Shift+K)
               </span>
+            )}
+            {updateState?.has_update && !updateState.is_ignored && (
+              <button
+                type="button"
+                onClick={openUpdatePanel}
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition hover:opacity-90"
+                style={{
+                  background:
+                    updateState.status === 'ready' ? 'var(--good-soft)' : 'var(--accent-soft)',
+                  color: updateState.status === 'ready' ? 'var(--good)' : 'var(--accent)',
+                  border:
+                    updateState.status === 'ready'
+                      ? '1px solid rgba(14,165,122,0.34)'
+                      : '1px solid var(--line-strong)',
+                  cursor: 'pointer',
+                  // @ts-expect-error Wails custom CSS property
+                  '--wails-draggable': 'no-drag',
+                }}
+                data-tooltip="点击前往「设置 → 软件更新与自动升级」查看详情或立即安装"
+              >
+                <Download className="h-3 w-3" />
+                {updateState.status === 'ready'
+                  ? `v${updateState.latest_version} 已就绪 · 安装重启`
+                  : `发现新版本 v${updateState.latest_version}`}
+              </button>
             )}
           </div>
 
@@ -944,6 +1054,8 @@ export default function App() {
           {tab === 'settings' && (
             <Settings
               theme={theme}
+              updateState={updateState}
+              onUpdateStateChange={setUpdateState}
               onChangeTheme={setTheme}
               onRefresh={refreshAll}
               onNotify={notify}
@@ -1168,7 +1280,13 @@ export default function App() {
       {showChangelog &&
         deviceTrust.pending.length === 0 &&
         createPortal(
-          <ChangelogModal open={showChangelog} onClose={() => setShowChangelog(false)} />,
+          <ChangelogModal
+            open={showChangelog}
+            updateState={updateState}
+            onCheckUpdate={() => void handleQuickCheckUpdate()}
+            onOpenUpdatePanel={openUpdatePanel}
+            onClose={() => setShowChangelog(false)}
+          />,
           document.body,
         )}
 

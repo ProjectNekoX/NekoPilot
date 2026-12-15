@@ -313,7 +313,7 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（90 passed, 2 skipped）
+# 运行 Python 后端单元测试（91 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
 # 运行 Go 桌面端单元测试与静态检查

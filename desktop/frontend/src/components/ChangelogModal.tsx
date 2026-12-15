@@ -1,14 +1,23 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Calendar, History, Sparkles, X } from 'lucide-react'
-import type { AppChangelog } from '../types'
+import { Loader2, Calendar, Download, History, RefreshCw, Sparkles, X } from 'lucide-react'
+import type { AppChangelog, UpdateState } from '../types'
 import { backend } from '../wailsBridge'
 
 interface Props {
   open: boolean
+  updateState?: UpdateState | null
+  onCheckUpdate?: () => void
+  onOpenUpdatePanel?: () => void
   onClose: () => void
 }
 
-export default function ChangelogModal({ open, onClose }: Props) {
+export default function ChangelogModal({
+  open,
+  updateState,
+  onCheckUpdate,
+  onOpenUpdatePanel,
+  onClose,
+}: Props) {
   const [data, setData] = useState<AppChangelog | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -90,15 +99,43 @@ export default function ChangelogModal({ open, onClose }: Props) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="neko-btn neko-btn-soft shrink-0 p-1.5"
-            aria-label="关闭"
-            data-tooltip="关闭 (Esc)"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {updateState?.has_update && onOpenUpdatePanel ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose()
+                  onOpenUpdatePanel()
+                }}
+                className="neko-btn neko-btn-primary py-1.5 px-2.5 text-[11.5px]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {updateState.status === 'ready'
+                  ? `安装 v${updateState.latest_version}`
+                  : `升级 v${updateState.latest_version}`}
+              </button>
+            ) : onCheckUpdate ? (
+              <button
+                type="button"
+                disabled={updateState?.status === 'checking'}
+                onClick={onCheckUpdate}
+                className="neko-btn neko-btn-soft py-1.5 px-2.5 text-[11.5px]"
+                style={{ color: 'var(--accent)' }}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${updateState?.status === 'checking' ? 'animate-spin' : ''}`} />
+                {updateState?.status === 'checking' ? '检查中...' : '检查更新'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              className="neko-btn neko-btn-soft shrink-0 p-1.5"
+              aria-label="关闭"
+              data-tooltip="关闭 (Esc)"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

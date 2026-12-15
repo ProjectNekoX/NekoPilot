@@ -675,3 +675,61 @@ export interface VisionModelsResult {
   total_count: number
   error: string
 }
+
+export interface UpdatePreferences {
+  auto_check_updates: boolean
+  auto_download_updates: boolean
+  include_prerelease: boolean
+  ignored_version: string
+}
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'building'
+  | 'ready'
+  | 'applying'
+  | 'error'
+
+export type UpdateInstallMode =
+  | 'none'
+  | 'release_zip'
+  | 'release_exe'
+  | 'git_source'
+  | 'manual_page'
+
+export interface UpdateState {
+  current_version: string
+  latest_version: string
+  has_update: boolean
+  is_prerelease: boolean
+  is_ignored: boolean
+  status: UpdateStatus | string
+  install_mode: UpdateInstallMode | string
+  release_name: string
+  release_notes: string
+  release_url: string
+  published_at: string
+  asset_name: string
+  asset_url: string
+  asset_size: number
+  sha256_expected: string
+  sha256_verified: boolean
+  downloaded_bytes: number
+  total_bytes: number
+  progress_pct: number
+  speed_bps: number
+  downloaded_path: string
+  staged_dir: string
+  last_checked_at: string
+  status_message: string
+  error: string
+  is_git_repo: boolean
+  git_branch: string
+  git_dirty: boolean
+  repo_slug: string
+}

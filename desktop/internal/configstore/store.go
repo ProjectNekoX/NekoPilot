@@ -174,9 +174,13 @@ type TunnelConfig struct {
 }
 
 type DesktopConfig struct {
-	CloseAction    string `yaml:"close_action" json:"close_action"`
-	StartMinimized bool   `yaml:"start_minimized" json:"start_minimized"`
-	RunAsAdmin     bool   `yaml:"run_as_admin,omitempty" json:"run_as_admin,omitempty"`
+	CloseAction         string `yaml:"close_action" json:"close_action"`
+	StartMinimized      bool   `yaml:"start_minimized" json:"start_minimized"`
+	RunAsAdmin          bool   `yaml:"run_as_admin,omitempty" json:"run_as_admin,omitempty"`
+	AutoCheckUpdates    *bool  `yaml:"auto_check_updates,omitempty" json:"auto_check_updates"`
+	AutoDownloadUpdates bool   `yaml:"auto_download_updates,omitempty" json:"auto_download_updates"`
+	IncludePrerelease   bool   `yaml:"include_prerelease,omitempty" json:"include_prerelease"`
+	IgnoredVersion      string `yaml:"ignored_version,omitempty" json:"ignored_version,omitempty"`
 }
 
 type AppConfig struct {
@@ -350,8 +354,11 @@ func DefaultConfig(baseDir string) AppConfig {
 			},
 		},
 		Desktop: DesktopConfig{
-			CloseAction:    "tray",
-			StartMinimized: false,
+			CloseAction:         "tray",
+			StartMinimized:      false,
+			AutoCheckUpdates:    boolPtr(true),
+			AutoDownloadUpdates: false,
+			IncludePrerelease:   false,
 		},
 	}
 }
@@ -408,6 +415,9 @@ func LoadOrCreate(configPath string) (AppConfig, error) {
 	}
 	if cfg.Desktop.CloseAction != "tray" && cfg.Desktop.CloseAction != "exit" {
 		cfg.Desktop.CloseAction = "tray"
+	}
+	if cfg.Desktop.AutoCheckUpdates == nil {
+		cfg.Desktop.AutoCheckUpdates = boolPtr(true)
 	}
 	if cfg.Auth.OAuth.StaticRedirectURIs == nil {
 		cfg.Auth.OAuth.StaticRedirectURIs = []string{}

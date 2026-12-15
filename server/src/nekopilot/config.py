@@ -263,6 +263,11 @@ class TunnelConfig(BaseModel):
 class DesktopConfig(BaseModel):
     close_action: Literal["tray", "exit"] = "tray"
     start_minimized: bool = False
+    run_as_admin: bool = False
+    auto_check_updates: bool = True
+    auto_download_updates: bool = False
+    include_prerelease: bool = False
+    ignored_version: str = ""
 
 
 class AppConfig(BaseModel):

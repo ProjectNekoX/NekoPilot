@@ -197,6 +197,22 @@ const TOUR_STEPS: TourStep[] = [
     spotlightPadding: 4,
   },
   {
+    id: 'settings-updates',
+    tab: 'settings',
+    tabLabel: '设置',
+    targetSelector: '#tour-settings-updates',
+    title: '软件自动更新与版本检查',
+    description: '支持启动自动巡检与定时检查 GitHub Releases，可选后台静默下载、SHA256 校验并一键热替重启。',
+    highlights: [
+      '支持官方 Release 压缩包/单文件升级（防 Zip Slip + SHA256 校验），也支持 Git 源码仓库拉取构建',
+      '升级全程硬编码保护 config.yaml、.env、logs 与 .cache，右键系统托盘亦可随时检查更新',
+    ],
+    actionHint: '点击「立即检查更新」查看远端最新版本；有新版本时顶部状态栏与底部版本号也会自动亮起提醒。',
+    icon: Sparkles,
+    preferredPlacement: 'top',
+    spotlightPadding: 4,
+  },
+  {
     id: 'panic-footer',
     tab: 'settings',
     tabLabel: '设置与安全',

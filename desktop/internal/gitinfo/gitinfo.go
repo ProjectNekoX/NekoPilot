@@ -549,6 +549,7 @@ func CuratedReleases() []ReleaseEntry {
 			Title:   "原生浏览器自动化、深色 OCR 自适应、批量 GUI 操控与大提交懒加载",
 			Highlights: []string{
 				"新增原生 CDP 浏览器自动化模块（browser_tabs / browser_navigate / browser_snapshot / browser_click / browser_type / browser_screenshot 等），支持 @eN 语义快照与严格管理面隔离",
+				"新增软件自动更新与更新检查体系：支持启动/定时巡检 GitHub Releases（及 Tags 降级）、可选静默后台下载、SHA256 完整性校验、Zip Slip 防护与一键热替重启（全程保护 config.yaml 与 .env）",
 				"设置页新增「视觉桥接模型 (Vision Bridge)」可视化配置、5 套快捷预设、自动拉取支持模型、在线连通性测试与 .env 免重启热生效",
 				"GUI 引擎升级：gui_ocr_window 内置深色界面 2× 放大反色增强，新增全链路 Windows 锁屏 [DESKTOP_LOCKED] 前置拦截、gui_action_batch 单次微动作批处理与像素变化响应检测",
 				"重构本地 Git 提交记录查看为双层懒加载架构：先秒级拉取提交文件清单，点击单个文件再按需加载 Diff 与图片对比，DiffViewer 同步支持分片滚动渲染，彻底消除多文件大提交卡顿",

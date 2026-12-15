@@ -1,0 +1,113 @@
+name: Build, Test & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      package_release:
+        description: "Build release zip + SHA256SUMS.txt artifact"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows CI & Build (amd64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "server/pyproject.toml"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "desktop/frontend/package-lock.json"
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: "desktop/go.sum"
+
+      - name: Install Python server & test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "server[dev]"
+
+      - name: Run Python pytest suite
+        shell: pwsh
+        run: |
+          python -m pytest server/tests -v
+
+      - name: Install & test Frontend (React + TypeScript)
+        shell: pwsh
+        working-directory: desktop/frontend
+        run: |
+          npm ci
+          npm test
+          npx tsc --noEmit
+
+      - name: Run Go vet & unit tests
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build Windows desktop client & release package
+        shell: pwsh
+        run: |
+          $isTag = "${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true"
+          $wantPkg = $isTag -or ("${{ github.event.inputs.package_release }}" -eq "true")
+          if ($isTag) {
+            $ver = "${{ github.ref_name }}"
+            .\desktop\build.ps1 -SkipFrontendInstall -Package -Version $ver
+          } elseif ($wantPkg) {
+            .\desktop\build.ps1 -SkipFrontendInstall -Package
+          } else {
+            .\desktop\build.ps1 -SkipFrontendInstall
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nekopilot-windows-amd64
+          path: |
+            desktop/build/bin/NekoPilot.exe
+            dist/NekoPilot-*-windows-amd64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/NekoPilot-*-windows-amd64.zip
+            dist/NekoPilot.exe
+            dist/SHA256SUMS.txt

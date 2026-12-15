@@ -13,10 +13,11 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react'
-import type { CacheStats, DesktopSettings } from '../types'
+import type { CacheStats, DesktopSettings, UpdateState } from '../types'
 import { backend } from '../wailsBridge'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 import VisionBridgeCard from '../components/VisionBridgeCard'
+import AppUpdateCard from '../components/AppUpdateCard'
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -32,6 +33,8 @@ function formatBytes(bytes: number): string {
 
 interface Props {
   theme: 'light' | 'dark'
+  updateState: UpdateState | null
+  onUpdateStateChange: (st: UpdateState) => void
   onChangeTheme: (t: 'light' | 'dark') => void
   onRefresh: () => void
   onNotify: (type: 'ok' | 'err', text: string) => void
@@ -60,7 +63,14 @@ function PillSwitch({
   )
 }
 
-export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: Props) {
+export default function Settings({
+  theme,
+  updateState,
+  onUpdateStateChange,
+  onChangeTheme,
+  onRefresh,
+  onNotify,
+}: Props) {
   const [settings, setSettings] = useState<DesktopSettings>({
     close_action: 'tray',
     start_minimized: false,
@@ -200,7 +210,7 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
         <div className="min-w-0">
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">应用设置</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>
-            管理开机自启、托盘行为、视觉桥接模型 (Vision Bridge)、界面主题及统一根目录缓存
+            管理开机自启、托盘行为、自动更新、视觉桥接模型 (Vision Bridge)、界面主题及统一根目录缓存
           </p>
         </div>
         <button disabled={saving} onClick={handleSave} className="neko-btn neko-btn-primary shrink-0">
@@ -476,6 +486,14 @@ export default function Settings({ theme, onChangeTheme, onRefresh, onNotify }: 
           ))}
         </div>
       </section>
+
+      {/* 5. Software Updates & Auto-Upgrade */}
+      <AppUpdateCard
+        updateState={updateState}
+        onStateChange={onUpdateStateChange}
+        onNotify={onNotify}
+        onRequestConfirm={setConfirmState}
+      />
 
       <ConfirmModal
         state={confirmState}

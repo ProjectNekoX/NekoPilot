@@ -83,12 +83,6 @@ const VISION_PRESETS: VisionPreset[] = [
   },
 ]
 
-const FALLBACK_MODEL_SUGGESTIONS: Record<string, string[]> = {
-  gemini: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro'],
-  openai: ['gpt-4o-mini', 'gpt-4o', 'qwen2.5vl:7b', 'Qwen/Qwen2.5-VL-72B-Instruct'],
-  auto: ['gemini-3.5-flash-lite', 'gpt-4o-mini', 'qwen2.5vl:7b'],
-}
-
 export default function VisionBridgeCard({ onNotify, onRequestConfirm }: Props) {
   const [status, setStatus] = useState<VisionBridgeSettings | null>(null)
   const [provider, setProvider] = useState<'auto' | 'gemini' | 'openai'>('auto')
@@ -303,24 +297,29 @@ export default function VisionBridgeCard({ onNotify, onRequestConfirm }: Props) 
 
   const modelSelectOptions = useMemo(() => {
     const trimmedModel = model.trim()
-    const baseList =
-      displayedRemoteModels.length > 0
-        ? displayedRemoteModels.map((m) => ({
-            value: m.id,
-            label: m.label && m.label !== m.id ? `${m.id} (${m.label})` : m.id,
-            badge: m.vision_likely && hasMixedModels ? '视觉' : undefined,
-          }))
-        : (FALLBACK_MODEL_SUGGESTIONS[provider] ?? FALLBACK_MODEL_SUGGESTIONS.auto).map((id) => ({
-            value: id,
-            label: id,
-            badge: undefined as string | undefined,
-          }))
-
-    if (trimmedModel && !baseList.some((o) => o.value === trimmedModel)) {
-      return [{ value: trimmedModel, label: trimmedModel, badge: '当前' }, ...baseList]
+    if (displayedRemoteModels.length > 0) {
+      const remoteList = displayedRemoteModels.map((m) => ({
+        value: m.id,
+        label: m.label && m.label !== m.id ? `${m.id} (${m.label})` : m.id,
+        badge: m.vision_likely && hasMixedModels ? '视觉' : undefined,
+      }))
+      if (trimmedModel && !remoteList.some((o) => o.value === trimmedModel)) {
+        return [{ value: trimmedModel, label: trimmedModel, badge: '当前' }, ...remoteList]
+      }
+      return remoteList
     }
-    return baseList
-  }, [displayedRemoteModels, hasMixedModels, model, provider])
+
+    // Never fabricate cross-provider fallback models when remote fetch fails or has not run
+    const currentEffective =
+      provider === (status?.provider || 'auto') && baseUrl.trim() === (status?.base_url || '')
+        ? (status?.effective_model || '').trim()
+        : ''
+    const currentOnly = trimmedModel || currentEffective
+    if (currentOnly) {
+      return [{ value: currentOnly, label: currentOnly, badge: '当前' }]
+    }
+    return []
+  }, [baseUrl, displayedRemoteModels, hasMixedModels, model, provider, status?.base_url, status?.effective_model, status?.provider])
 
   const isBusy = saving || testing || fetchingModels
 
@@ -496,15 +495,21 @@ export default function VisionBridgeCard({ onNotify, onRequestConfirm }: Props) 
             </div>
 
             <NekoSelect<string>
-              value={model.trim() || status?.effective_model || modelSelectOptions[0]?.value || ''}
+              value={model.trim() || modelSelectOptions[0]?.value || ''}
               onChange={(val) => {
                 setModel(val)
                 setTestResult(null)
               }}
-              disabled={fetchingModels}
+              disabled={fetchingModels || modelSelectOptions.length === 0}
               className="w-full"
               ariaLabel="选择视觉桥接模型"
-              placeholder={fetchingModels ? '正在获取支持模型...' : '请选择视觉模型...'}
+              placeholder={
+                fetchingModels
+                  ? '正在获取支持模型...'
+                  : modelsError
+                    ? '拉取失败，请点击右上角「获取支持模型」重试'
+                    : '请先点击右上角「获取支持模型」'
+              }
               options={modelSelectOptions}
             />
             {modelsError ? (
