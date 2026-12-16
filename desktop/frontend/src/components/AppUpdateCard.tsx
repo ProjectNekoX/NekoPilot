@@ -184,7 +184,7 @@ export default function AppUpdateCard({
       description:
         '安装程序会先安全停止本地 MCP 引擎与公网隧道，备份旧版 NekoPilot.exe 并替换更新文件（绝不触碰 config.yaml、.env、logs 与 .cache），随后自动重启新版。',
       detail: updateState.sha256_verified
-        ? `目标版本：v${updateState.latest_version} · SHA256 完整性校验已通过`
+        ? `目标版本：v${updateState.latest_version} · SHA256 完整性校验已通过${updateState.signature_verified ? ' · Ed25519 签名已验证' : ''}`
         : `目标版本：v${updateState.latest_version} · 更新模式：${updateState.install_mode}`,
       confirmLabel: '立即安装并重启',
       tone: 'warn',
@@ -428,7 +428,8 @@ export default function AppUpdateCard({
                     className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
                     style={{ background: 'var(--good-soft)', color: 'var(--good)' }}
                   >
-                    <ShieldCheck className="h-3 w-3" /> SHA256 已校验
+                    <ShieldCheck className="h-3 w-3" />{' '}
+                    {updateState.signature_verified ? 'Ed25519 + SHA256 已验签' : 'SHA256 已校验'}
                   </span>
                 )}
               </div>

@@ -22,8 +22,10 @@ from starlette.routing import Route
 from nekopilot.config import AppConfig
 from nekopilot.security.auth import TokenPrincipal
 from nekopilot.security.device_trust import (
+    DEVICE_PROOF_COOKIE_NAME,
     DeviceTrustManager,
     extract_client_ip,
+    extract_device_proof_from_headers,
     extract_machine_id_from_headers,
     normalize_machine_id,
     resolve_oauth_device_identity,
@@ -845,28 +847,66 @@ def build_oauth_routes(
         peer_host = request.client.host if request.client else ""
         remote_ip = extract_client_ip(req_headers, peer_host)
         user_agent = request.headers.get("user-agent", "")
+        presented_proof = (
+            request.cookies.get(DEVICE_PROOF_COOKIE_NAME, "").strip()
+            or extract_device_proof_from_headers(req_headers)
+        )
         device_key, machine_id, machine_id_source = resolve_oauth_device_identity(
             client_name=client.client_name,
             redirect_uri=redirect_uri,
             user_agent=user_agent,
             machine_id=presented_mid,
         )
-        if device_trust is not None:
-            device_key = device_trust.resolve_trusted_key(device_key, machine_id)
+        is_trusted_device = True
+        spoof_blocked = False
+        if device_trust is not None and device_trust.enabled:
+            (
+                device_key,
+                machine_id,
+                machine_id_source,
+                is_trusted_device,
+                spoof_blocked,
+            ) = device_trust.authenticate_incoming_device(
+                device_key=device_key,
+                machine_id=machine_id,
+                machine_id_source=machine_id_source,
+                presented_proof=presented_proof,
+                remote_ip=remote_ip,
+                user_agent=user_agent,
+            )
 
-        def _attach_machine_cookie(resp: Any) -> Any:
-            if machine_id and machine_id_source in ("device_id", "machine_code"):
+        is_https = (
+            request.url.scheme.lower() == "https"
+            or req_headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+        )
+
+        def _attach_device_cookies(resp: Any, *, proof_token: str = "") -> Any:
+            if machine_id and machine_id_source in ("device_id", "machine_code", "signed_proof"):
                 resp.set_cookie(
                     key="nekopilot_machine_id",
                     value=machine_id,
                     max_age=31536000,
                     path="/oauth",
                     samesite="lax",
+                    secure=is_https,
                     httponly=False,
+                )
+            if proof_token:
+                proof_ttl = (
+                    device_trust.device_proof_ttl_sec if device_trust is not None else 2_592_000
+                )
+                resp.set_cookie(
+                    key=DEVICE_PROOF_COOKIE_NAME,
+                    value=proof_token,
+                    max_age=proof_ttl,
+                    path="/",
+                    samesite="lax",
+                    secure=is_https,
+                    httponly=True,
                 )
             return resp
 
-        if device_trust is not None and device_trust.enabled and not device_trust.is_trusted(device_key):
+        if device_trust is not None and device_trust.enabled and not is_trusted_device:
             pending, _ = device_trust.create_or_get_pending(
                 device_key=device_key,
                 auth_type="oauth",
@@ -887,7 +927,14 @@ def build_oauth_routes(
                     "device_key": device_key,
                 },
             )
+            pending_proof = device_trust.issue_proof_for_pending(pending.approval_id)
             if audit is not None:
+                audit_status = "DEVICE_PROOF_INVALID" if spoof_blocked else "DEVICE_PENDING_APPROVAL"
+                audit_msg = (
+                    f"Blocked unverified OAuth device claim '{machine_id}' from {remote_ip} (missing/invalid device proof); routed to isolated local 2FA approval."
+                    if spoof_blocked
+                    else f"New OAuth device '{pending.label}' ({machine_id}) passed web consent; awaiting local desktop 2FA confirmation."
+                )
                 audit.record_sync(
                     client_id=f"oauth:{client.client_name}",
                     module="security",
@@ -897,13 +944,14 @@ def build_oauth_routes(
                         "device_key": device_key,
                         "machine_id": machine_id,
                         "remote_ip": remote_ip,
+                        "spoof_blocked": spoof_blocked,
                     },
                     decision="DENY",
-                    status="DEVICE_PENDING_APPROVAL",
+                    status=audit_status,
                     duration_ms=0.0,
-                    message=f"New OAuth device '{pending.label}' ({machine_id}) passed web consent; awaiting local desktop 2FA confirmation.",
+                    message=audit_msg,
                 )
-            return _attach_machine_cookie(
+            return _attach_device_cookies(
                 HTMLResponse(
                     _render_pending_approval_html(
                         approval_id=pending.approval_id,
@@ -916,9 +964,11 @@ def build_oauth_routes(
                     ),
                     status_code=200,
                     headers={"Cache-Control": "no-store"},
-                )
+                ),
+                proof_token=pending_proof,
             )
 
+        trusted_proof = ""
         if device_trust is not None and device_trust.enabled:
             from urllib.parse import urlparse as _urlparse
 
@@ -928,6 +978,7 @@ def build_oauth_routes(
                 client_name=client.client_name,
                 redirect_host=_urlparse(redirect_uri).netloc.lower(),
             )
+            trusted_proof = device_trust.issue_proof_for_trusted(device_key)
 
         auth_code = oauth.create_auth_code(
             client_id=client_id,
@@ -941,7 +992,10 @@ def build_oauth_routes(
         if state:
             q["state"] = state
         sep = "&" if "?" in redirect_uri else "?"
-        return _attach_machine_cookie(RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302))
+        return _attach_device_cookies(
+            RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302),
+            proof_token=trusted_proof,
+        )
 
     async def pending_approval_status(request: Request) -> JSONResponse:
         approval_id = str(request.path_params.get("approval_id", "")).strip()
@@ -950,7 +1004,7 @@ def build_oauth_routes(
         pending = device_trust.get_pending(approval_id)
         if pending is None:
             return JSONResponse({"status": "not_found"}, status_code=404)
-        return JSONResponse(
+        resp = JSONResponse(
             {
                 "status": pending.status,
                 "redirect_url": pending.redirect_url if pending.status in ("approved", "denied") else "",
@@ -958,6 +1012,23 @@ def build_oauth_routes(
             },
             headers={"Cache-Control": "no-store"},
         )
+        if pending.status == "approved":
+            proof_token = device_trust.issue_proof_for_trusted(pending.device_key)
+            if proof_token:
+                is_https = (
+                    request.url.scheme.lower() == "https"
+                    or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+                )
+                resp.set_cookie(
+                    key=DEVICE_PROOF_COOKIE_NAME,
+                    value=proof_token,
+                    max_age=device_trust.device_proof_ttl_sec,
+                    path="/",
+                    samesite="lax",
+                    secure=is_https,
+                    httponly=True,
+                )
+        return resp
 
     async def token_endpoint(request: Request) -> JSONResponse:
         if not oauth.enabled:

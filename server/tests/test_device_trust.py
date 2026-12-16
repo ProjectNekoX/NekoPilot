@@ -501,6 +501,7 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
         assert st2["trusted"][0]["remote_ip"] == "198.51.100.99"
 
         # 3. Bearer Token with same X-Device-Id header on yet another IP is also immediately trusted
+        #    (authenticated via HttpOnly nekopilot_device_proof cookie acquired during OAuth approval)
         r_bearer = await client.get(
             "/protected-check",
             headers={
@@ -510,3 +511,164 @@ async def test_machine_code_unifies_oauth_clients_and_survives_ip_change(
             },
         )
         assert r_bearer.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_device_proof_blocks_spoofed_plaintext_id_and_enforces_signed_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEKOPILOT_ADMIN_SECRET", "dt-admin-sec")
+    _, data_app, admin_app, _ = _build_stack(tmp_path)
+    device_id = "dev_a1b2c3d4e5f6"
+    local_scheme = "http" + "://"
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=data_app),
+            base_url=f"{local_scheme}127.0.0.1:18965",
+        ) as legit_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=data_app),
+            base_url=f"{local_scheme}127.0.0.1:18965",
+        ) as attacker_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admin_app),
+            base_url=f"{local_scheme}127.0.0.1:18966",
+        ) as admin,
+    ):
+        # 1. Legitimate device connects -> receives 403 + pending server-signed device_proof
+        r1 = await legit_client.post(
+            "/mcp",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Id": device_id,
+                "X-Forwarded-For": "203.0.113.10",
+                "User-Agent": "LegitClient/1.0",
+            },
+            json={},
+        )
+        assert r1.status_code == 403
+        body1 = r1.json()
+        assert body1["error"] == "DEVICE_PENDING_APPROVAL"
+        approval_id = body1["approval_id"]
+        device_key = body1["device_key"]
+        signed_proof = body1["device_proof"]
+        assert signed_proof.startswith(f"v2.{device_key}.{device_id}.")
+        assert len(signed_proof.split(".")) == 5
+        assert r1.headers.get("X-Device-Proof") == signed_proof
+
+        # Approve legitimate device on desktop
+        r_app = await admin.post(
+            "/admin/devices/approve",
+            headers={"X-Admin-Secret": "dt-admin-sec"},
+            json={"approval_id": approval_id},
+        )
+        assert r_app.status_code == 200
+        assert "credential_nonce" not in json.dumps(r_app.json())
+
+        # 2. Legitimate device with valid X-Device-Proof succeeds even from a brand-new IP & without cookies
+        attacker_client.cookies.clear()
+        r_ok = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Proof": signed_proof,
+                "X-Forwarded-For": "198.51.100.200",
+                "User-Agent": "LegitClient/1.0",
+            },
+        )
+        assert r_ok.status_code == 404
+
+        # 2b. Near-expiry proof triggers automatic sliding renewal via X-Device-Proof + HttpOnly Set-Cookie
+        import nekopilot.security.device_trust as dt_mod
+
+        real_time = dt_mod.time.time
+        base_now = real_time()
+        # Advance clock past 60% of default 30-day TTL (still valid, but triggers sliding refresh)
+        monkeypatch.setattr(dt_mod.time, "time", lambda: base_now + 1_600_000)
+        attacker_client.cookies.clear()
+        r_renew = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Proof": signed_proof,
+                "X-Forwarded-For": "198.51.100.200",
+                "User-Agent": "LegitClient/1.0",
+            },
+        )
+        assert r_renew.status_code == 404
+        renewed_proof = r_renew.headers.get("X-Device-Proof", "")
+        assert renewed_proof.startswith(f"v2.{device_key}.{device_id}.")
+        assert renewed_proof != signed_proof
+        assert "nekopilot_device_proof=" in r_renew.headers.get("set-cookie", "")
+
+        # 2c. Expired proof (past 30-day TTL) MUST be rejected!
+        monkeypatch.setattr(dt_mod.time, "time", lambda: base_now + 2_700_000)
+        attacker_client.cookies.clear()
+        r_expired = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Proof": signed_proof,
+                "X-Forwarded-For": "198.51.100.200",
+                "User-Agent": "LegitClient/1.0",
+            },
+        )
+        assert r_expired.status_code == 403
+        assert r_expired.json()["proof_required"] is True
+
+        # Restore clock for remaining assertions
+        monkeypatch.setattr(dt_mod.time, "time", real_time)
+
+        # 3. Attacker who only knows plaintext X-Device-Id (without signed proof) MUST be blocked!
+        attacker_client.cookies.clear()
+        r_spoof = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Id": device_id,
+                "X-Forwarded-For": "192.0.2.99",
+                "User-Agent": "EvilClient/1.0",
+            },
+        )
+        assert r_spoof.status_code == 403
+        spoof_body = r_spoof.json()
+        assert spoof_body["error"] == "DEVICE_PENDING_APPROVAL"
+        assert spoof_body["proof_required"] is True
+        assert spoof_body["device_key"].startswith("dev_unv_")
+        assert spoof_body["device_key"] != device_key
+
+        # 4. Attacker presenting a tampered X-Device-Proof MUST also be blocked!
+        attacker_client.cookies.clear()
+        tampered = signed_proof[:-4] + ("0000" if not signed_proof.endswith("0000") else "ffff")
+        r_tamper = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Id": device_id,
+                "X-Device-Proof": tampered,
+                "X-Forwarded-For": "192.0.2.99",
+                "User-Agent": "EvilClient/1.0",
+            },
+        )
+        assert r_tamper.status_code == 403
+        assert r_tamper.json()["proof_required"] is True
+
+        # 5. Revoking the trusted device immediately invalidates the previously valid X-Device-Proof
+        r_rm = await admin.post(
+            "/admin/devices/remove",
+            headers={"X-Admin-Secret": "dt-admin-sec"},
+            json={"device_key": device_key},
+        )
+        assert r_rm.status_code == 200
+        attacker_client.cookies.clear()
+        r_after_revoke = await attacker_client.get(
+            "/protected-check",
+            headers={
+                "Authorization": "Bearer nekomcp_device_trust_tok_999",
+                "X-Device-Proof": signed_proof,
+                "X-Forwarded-For": "203.0.113.10",
+                "User-Agent": "LegitClient/1.0",
+            },
+        )
+        assert r_after_revoke.status_code == 403

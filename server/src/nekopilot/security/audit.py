@@ -23,6 +23,7 @@ _SECRET_KEY_KEYWORDS = (
     "passcode",
     "private_key",
     "credential",
+    "device_proof",
 )
 
 _SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -34,6 +35,15 @@ _SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})"),
         r"\1***REDACTED***",
+    ),
+    # Signed device proofs (header/cookie or raw v1/v2 proof strings)
+    (
+        re.compile(r"(?i)((?:x-device-proof|nekopilot_device_proof)\s*[:=]\s*['\"]?)([^\s'\",;&]+)"),
+        r"\1***REDACTED***",
+    ),
+    (
+        re.compile(r"\bv[12]\.dev_[A-Za-z0-9_:-]{6,64}\.[A-Za-z0-9._:-]{6,64}(?:\.\d{9,12})?\.[0-9a-fA-F]{64}\b"),
+        "***REDACTED***",
     ),
     # NekoPilot and common third-party API token prefixes
     (

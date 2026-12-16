@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -434,5 +436,106 @@ func TestSafeExtractZipEnforcesResourceLimitsAndBlocksSymlinks(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "Zip Bomb") {
 		t.Fatalf("expected Zip Bomb compression ratio error, got %v", err)
+	}
+}
+
+func TestDownloadEd25519SignatureVerification(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+
+	zipPayload := makeZipBytes(t, map[string]string{
+		"NekoPilot-0.9.5/NekoPilot.exe": "signed-binary-bytes",
+	})
+	sum := sha256.Sum256(zipPayload)
+	sumsBody := []byte(hex.EncodeToString(sum[:]) + "  NekoPilot-0.9.5-windows-amd64.zip\n")
+	validSigHex := hex.EncodeToString(ed25519.Sign(priv, sumsBody))
+	badSigHex := strings.Repeat("b", 128)
+
+	mode := "valid"
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ProjectNekoX/NekoPilot/releases/latest":
+			assets := []githubAsset{
+				{
+					Name:               "NekoPilot-0.9.5-windows-amd64.zip",
+					BrowserDownloadURL: srvURL + "/download/NekoPilot-0.9.5-windows-amd64.zip",
+					Size:               int64(len(zipPayload)),
+				},
+				{
+					Name:               "SHA256SUMS.txt",
+					BrowserDownloadURL: srvURL + "/download/SHA256SUMS.txt",
+					Size:               int64(len(sumsBody)),
+				},
+			}
+			if mode != "missing_sig" {
+				assets = append(assets, githubAsset{
+					Name:               "SHA256SUMS.txt.sig",
+					BrowserDownloadURL: srvURL + "/download/SHA256SUMS.txt.sig",
+					Size:               129,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.9.5",
+				Assets:  assets,
+			})
+		case "/download/NekoPilot-0.9.5-windows-amd64.zip":
+			_, _ = w.Write(zipPayload)
+		case "/download/SHA256SUMS.txt":
+			_, _ = w.Write(sumsBody)
+		case "/download/SHA256SUMS.txt.sig":
+			if mode == "tampered_sig" {
+				_, _ = w.Write([]byte(badSigHex + "\n"))
+			} else {
+				_, _ = w.Write([]byte(validSigHex + "\n"))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	// 1. Valid Ed25519 signature succeeds and sets SignatureVerified = true
+	repoDir := t.TempDir()
+	mgr := NewManager(repoDir, filepath.Join(repoDir, ".cache"), Preferences{}, nil)
+	mgr.apiBaseURL = srv.URL
+	mgr.releasePublicKeyHex = pubHex
+
+	st := mgr.Check(context.Background(), true)
+	if !st.HasUpdate || st.SignatureAssetURL == "" {
+		t.Fatalf("expected signature asset discovered, got %+v", st)
+	}
+	st2, err := mgr.Download(context.Background())
+	if err != nil {
+		t.Fatalf("expected valid signed download to pass, got err=%v", err)
+	}
+	if st2.Status != StatusReady || !st2.SHA256Verified || !st2.SignatureVerified {
+		t.Fatalf("expected StatusReady + SHA256Verified + SignatureVerified, got %+v", st2)
+	}
+
+	// 2. Tampered signature is rejected and discarded
+	mode = "tampered_sig"
+	mgrTamper := NewManager(t.TempDir(), filepath.Join(t.TempDir(), ".cache"), Preferences{}, nil)
+	mgrTamper.apiBaseURL = srv.URL
+	mgrTamper.releasePublicKeyHex = pubHex
+	mgrTamper.Check(context.Background(), true)
+	stBad, err := mgrTamper.Download(context.Background())
+	if err == nil || stBad.Status != StatusError || !strings.Contains(err.Error(), "Ed25519") {
+		t.Fatalf("expected Ed25519 rejection on tampered sig, got err=%v state=%+v", err, stBad)
+	}
+
+	// 3. Missing .sig asset when public key is embedded MUST be rejected
+	mode = "missing_sig"
+	mgrMissing := NewManager(t.TempDir(), filepath.Join(t.TempDir(), ".cache"), Preferences{}, nil)
+	mgrMissing.apiBaseURL = srv.URL
+	mgrMissing.releasePublicKeyHex = pubHex
+	mgrMissing.Check(context.Background(), true)
+	stMiss, err := mgrMissing.Download(context.Background())
+	if err == nil || stMiss.Status != StatusError || !strings.Contains(err.Error(), "Ed25519") {
+		t.Fatalf("expected Ed25519 missing signature rejection, got err=%v state=%+v", err, stMiss)
 	}
 }

@@ -3,7 +3,9 @@ package updater
 import (
 	"archive/zip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -23,6 +25,12 @@ import (
 	"syscall"
 	"time"
 )
+
+// ReleasePublicKeyHex can be injected at build time via:
+// -ldflags "-X nekopilot-desktop/internal/updater.ReleasePublicKeyHex=<64-hex-ed25519-pub>"
+// When non-empty (or when NEKOPILOT_RELEASE_ED25519_PUB is set), the updater enforces
+// Ed25519 signature verification over SHA256SUMS.txt before trusting any release package.
+var ReleasePublicKeyHex = ""
 
 const (
 	httpsProto           = "https" + "://"
@@ -81,11 +89,13 @@ type State struct {
 	PublishedAt     string  `json:"published_at"`
 	AssetName       string  `json:"asset_name"`
 	AssetURL        string  `json:"asset_url"`
-	AssetSize       int64   `json:"asset_size"`
-	SHA256AssetURL  string  `json:"sha256_asset_url,omitempty"`
-	SHA256Expected  string  `json:"sha256_expected"`
-	SHA256Verified  bool    `json:"sha256_verified"`
-	DownloadedBytes int64   `json:"downloaded_bytes"`
+	AssetSize         int64   `json:"asset_size"`
+	SHA256AssetURL    string  `json:"sha256_asset_url,omitempty"`
+	SignatureAssetURL string  `json:"signature_asset_url,omitempty"`
+	SHA256Expected    string  `json:"sha256_expected"`
+	SHA256Verified    bool    `json:"sha256_verified"`
+	SignatureVerified bool    `json:"signature_verified"`
+	DownloadedBytes   int64   `json:"downloaded_bytes"`
 	TotalBytes      int64   `json:"total_bytes"`
 	ProgressPct     float64 `json:"progress_pct"`
 	SpeedBps        int64   `json:"speed_bps"`
@@ -143,20 +153,21 @@ type atomLink struct {
 }
 
 type Manager struct {
-	mu           sync.Mutex
-	repoRoot     string
-	cacheDir     string
-	repoSlug     string
-	apiBaseURL   string
-	webBaseURL   string
-	httpClient   *http.Client
-	etagCache    map[string]cachedHTTPBody
-	prefs        Preferences
-	state        State
-	onChange     func(State)
-	dlCancel     context.CancelFunc
-	checkRunning bool
-	dlRunning    bool
+	mu                  sync.Mutex
+	repoRoot            string
+	cacheDir            string
+	repoSlug            string
+	apiBaseURL          string
+	webBaseURL          string
+	releasePublicKeyHex string
+	httpClient          *http.Client
+	etagCache           map[string]cachedHTTPBody
+	prefs               Preferences
+	state               State
+	onChange            func(State)
+	dlCancel            context.CancelFunc
+	checkRunning        bool
+	dlRunning           bool
 }
 
 var (
@@ -430,11 +441,13 @@ func (m *Manager) Check(ctx context.Context, manual bool) State {
 	prevReadyPath := ""
 	prevReadyStage := ""
 	prevReadyVerified := false
+	prevReadySigVerified := false
 	if m.state.Status == StatusReady {
 		prevReadyVer = m.state.LatestVersion
 		prevReadyPath = m.state.DownloadedPath
 		prevReadyStage = m.state.StagedDir
 		prevReadyVerified = m.state.SHA256Verified
+		prevReadySigVerified = m.state.SignatureVerified
 	}
 	m.state.CurrentVersion = curVer
 	m.state.Status = StatusChecking
@@ -474,7 +487,7 @@ func (m *Manager) Check(ctx context.Context, manual bool) State {
 	hasUpdate := latestVer != "" && CompareVersions(curVer, latestVer) < 0
 	isIgnored := hasUpdate && ignoredVer != "" && CompareVersions(latestVer, ignoredVer) == 0
 
-	primaryAsset, shaAsset := selectReleaseAsset(rel.Assets)
+	primaryAsset, shaAsset, sigAsset := selectReleaseAsset(rel.Assets)
 	installMode := InstallModeNone
 	if hasUpdate {
 		if primaryAsset != nil {
@@ -522,6 +535,11 @@ func (m *Manager) Check(ctx context.Context, manual bool) State {
 	} else {
 		m.state.SHA256AssetURL = ""
 	}
+	if sigAsset != nil {
+		m.state.SignatureAssetURL = sigAsset.BrowserDownloadURL
+	} else {
+		m.state.SignatureAssetURL = ""
+	}
 
 	if !hasUpdate {
 		m.state.Status = StatusUpToDate
@@ -537,12 +555,14 @@ func (m *Manager) Check(ctx context.Context, manual bool) State {
 		m.state.DownloadedPath = ""
 		m.state.StagedDir = ""
 		m.state.SHA256Verified = false
+		m.state.SignatureVerified = false
 	} else if prevReadyVer != "" && CompareVersions(prevReadyVer, latestVer) == 0 && prevReadyPath != "" {
 		if _, statErr := os.Stat(prevReadyPath); statErr == nil {
 			m.state.Status = StatusReady
 			m.state.DownloadedPath = prevReadyPath
 			m.state.StagedDir = prevReadyStage
 			m.state.SHA256Verified = prevReadyVerified
+			m.state.SignatureVerified = prevReadySigVerified
 			m.state.ProgressPct = 100
 			m.state.StatusMessage = fmt.Sprintf("v%s 更新已就绪，点击即可安装并重启", latestVer)
 		} else {
@@ -558,6 +578,7 @@ func (m *Manager) Check(ctx context.Context, manual bool) State {
 		m.state.DownloadedPath = ""
 		m.state.StagedDir = ""
 		m.state.SHA256Verified = false
+		m.state.SignatureVerified = false
 		if manual {
 			m.state.StatusMessage = fmt.Sprintf("发现新版本 v%s", latestVer)
 		} else {
@@ -982,15 +1003,24 @@ func (m *Manager) getJSON(ctx context.Context, endpoint string, out any) (int, e
 	return resp.StatusCode, nil
 }
 
-func selectReleaseAsset(assets []githubAsset) (*githubAsset, *githubAsset) {
+func selectReleaseAsset(assets []githubAsset) (*githubAsset, *githubAsset, *githubAsset) {
 	var bestZip *githubAsset
 	var bestExe *githubAsset
 	var shaAsset *githubAsset
+	var sigAsset *githubAsset
 
 	for i := range assets {
 		a := &assets[i]
 		low := strings.ToLower(strings.TrimSpace(a.Name))
 		if low == "" || strings.TrimSpace(a.BrowserDownloadURL) == "" {
+			continue
+		}
+		if strings.HasSuffix(low, ".sig") {
+			if strings.Contains(low, "sha256") || strings.Contains(low, "sums") {
+				if sigAsset == nil || strings.Contains(low, "sums") {
+					sigAsset = a
+				}
+			}
 			continue
 		}
 		if strings.Contains(low, "sha256") || strings.HasSuffix(low, ".sha256") || strings.HasSuffix(low, ".sha256sum") {
@@ -1035,7 +1065,16 @@ func selectReleaseAsset(assets []githubAsset) (*githubAsset, *githubAsset) {
 			}
 		}
 	}
-	return primary, shaAsset
+	if shaAsset != nil {
+		wantExactSig := strings.ToLower(shaAsset.Name) + ".sig"
+		for i := range assets {
+			if strings.ToLower(assets[i].Name) == wantExactSig {
+				sigAsset = &assets[i]
+				break
+			}
+		}
+	}
+	return primary, shaAsset, sigAsset
 }
 
 func validateDownloadURL(raw string) error {
@@ -1110,6 +1149,7 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	assetURL := m.state.AssetURL
 	assetName := filepath.Base(strings.TrimSpace(m.state.AssetName))
 	shaURL := m.state.SHA256AssetURL
+	sigURL := m.state.SignatureAssetURL
 	ver := m.state.LatestVersion
 	mode := m.state.InstallMode
 	expectedSize := m.state.AssetSize
@@ -1119,6 +1159,7 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	m.state.ProgressPct = 0
 	m.state.SpeedBps = 0
 	m.state.SHA256Verified = false
+	m.state.SignatureVerified = false
 	m.state.SHA256Expected = ""
 	m.state.StatusMessage = fmt.Sprintf("正在下载 %s...", assetName)
 	m.emitLocked()
@@ -1132,6 +1173,18 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	}
 	if err := validateDownloadURL(shaURL); err != nil {
 		return m.failState(fmt.Errorf("SHA256 校验文件地址不合法: %w", err))
+	}
+	releasePubKey, pubErr := m.resolveReleasePublicKey()
+	if pubErr != nil {
+		return m.failState(fmt.Errorf("内置发布公钥配置异常: %w", pubErr))
+	}
+	if len(releasePubKey) > 0 {
+		if strings.TrimSpace(sigURL) == "" {
+			return m.failState(errors.New("该版本缺少 Ed25519 数字签名文件（SHA256SUMS.txt.sig），已拒绝未经签名的更新"))
+		}
+		if err := validateDownloadURL(sigURL); err != nil {
+			return m.failState(fmt.Errorf("签名文件地址不合法: %w", err))
+		}
 	}
 
 	updatesDir := filepath.Join(m.cacheDir, "updates", "v"+ver)
@@ -1245,12 +1298,31 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	m.emitLocked()
 	m.mu.Unlock()
 
-	exp, parseErr := m.fetchExpectedSHA256(ctx, shaURL, assetName)
+	shaBody, shaFetchErr := m.fetchSmallAssetBytes(ctx, shaURL, 256*1024)
+	if shaFetchErr != nil {
+		_ = os.Remove(targetPath)
+		return m.failState(fmt.Errorf("获取 SHA256 校验文件失败: %w", shaFetchErr))
+	}
+
+	sigVerified := false
+	if len(releasePubKey) > 0 {
+		sigRaw, sigFetchErr := m.fetchSmallAssetBytes(ctx, sigURL, 16*1024)
+		if sigFetchErr != nil {
+			_ = os.Remove(targetPath)
+			return m.failState(fmt.Errorf("获取 Ed25519 签名文件失败: %w", sigFetchErr))
+		}
+		if err := verifyEd25519Signature(releasePubKey, shaBody, string(sigRaw)); err != nil {
+			_ = os.Remove(targetPath)
+			return m.failState(fmt.Errorf("更新包 Ed25519 数字签名验签失败（已自动丢弃）: %w", err))
+		}
+		sigVerified = true
+	}
+
+	expectedHash, parseErr := parseSHA256ForAsset(string(shaBody), assetName)
 	if parseErr != nil {
 		_ = os.Remove(targetPath)
-		return m.failState(fmt.Errorf("获取 SHA256 校验文件失败: %w", parseErr))
+		return m.failState(fmt.Errorf("解析 SHA256 校验文件失败: %w", parseErr))
 	}
-	expectedHash := exp
 	if !strings.EqualFold(actualHash, expectedHash) {
 		_ = os.Remove(targetPath)
 		return m.failState(fmt.Errorf("更新包 SHA256 校验失败（期望 %s，实际 %s），已自动丢弃", expectedHash[:12], actualHash[:12]))
@@ -1278,7 +1350,12 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	m.state.StagedDir = stagedDir
 	m.state.SHA256Expected = expectedHash
 	m.state.SHA256Verified = verified
-	m.state.StatusMessage = fmt.Sprintf("v%s 已下载并通过 SHA256 校验，点击「立即安装并重启」完成升级", ver)
+	m.state.SignatureVerified = sigVerified
+	if sigVerified {
+		m.state.StatusMessage = fmt.Sprintf("v%s 已通过 Ed25519 签名与 SHA256 校验，点击「立即安装并重启」完成升级", ver)
+	} else {
+		m.state.StatusMessage = fmt.Sprintf("v%s 已下载并通过 SHA256 校验，点击「立即安装并重启」完成升级", ver)
+	}
 	m.emitLocked()
 	st := m.state
 	m.mu.Unlock()
@@ -1355,24 +1432,84 @@ func (m *Manager) downloadAndBuildFromGit(ctx context.Context) (State, error) {
 	return st, nil
 }
 
-func (m *Manager) fetchExpectedSHA256(ctx context.Context, shaURL, assetName string) (string, error) {
-	if err := validateDownloadURL(shaURL); err != nil {
-		return "", err
+func (m *Manager) resolveReleasePublicKey() (ed25519.PublicKey, error) {
+	m.mu.Lock()
+	raw := strings.TrimSpace(m.releasePublicKeyHex)
+	m.mu.Unlock()
+	if raw == "" {
+		raw = strings.TrimSpace(ReleasePublicKeyHex)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shaURL, nil)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("NEKOPILOT_RELEASE_ED25519_PUB"))
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	return decodeEd25519PublicKey(raw)
+}
+
+func decodeEd25519PublicKey(raw string) (ed25519.PublicKey, error) {
+	s := strings.TrimSpace(raw)
+	if b, err := hex.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), nil
+	}
+	return nil, errors.New("无效的 Ed25519 公钥格式（需 32 字节 hex 或 base64）")
+}
+
+func verifyEd25519Signature(pub ed25519.PublicKey, payload []byte, sigText string) error {
+	s := strings.TrimSpace(sigText)
+	if s == "" {
+		return errors.New("签名文件为空")
+	}
+	// Accept hex or base64 encoded 64-byte Ed25519 signature (first non-comment token)
+	var token string
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		ln := strings.TrimSpace(line)
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		token = strings.Fields(ln)[0]
+		break
+	}
+	var sig []byte
+	if b, err := hex.DecodeString(token); err == nil && len(b) == ed25519.SignatureSize {
+		sig = b
+	} else if b, err := base64.StdEncoding.DecodeString(token); err == nil && len(b) == ed25519.SignatureSize {
+		sig = b
+	} else {
+		return errors.New("签名格式无效（需 64 字节 Ed25519 hex 或 base64）")
+	}
+	if !ed25519.Verify(pub, payload, sig) {
+		return errors.New("签名与校验文件内容不匹配")
+	}
+	return nil
+}
+
+func (m *Manager) fetchSmallAssetBytes(ctx context.Context, assetURL string, maxBytes int64) ([]byte, error) {
+	if err := validateDownloadURL(assetURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "NekoPilot-Updater/"+m.state.CurrentVersion)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	return io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+}
+
+func (m *Manager) fetchExpectedSHA256(ctx context.Context, shaURL, assetName string) (string, error) {
+	body, err := m.fetchSmallAssetBytes(ctx, shaURL, 256*1024)
 	if err != nil {
 		return "", err
 	}
@@ -1556,6 +1693,13 @@ func (m *Manager) PrepareApplyAndLaunch(currentPID int, exePath string) error {
 	if (st.InstallMode == InstallModeReleaseExe || st.InstallMode == InstallModeReleaseZip) && !st.SHA256Verified {
 		m.mu.Unlock()
 		return errors.New("更新包未通过 SHA256 完整性校验，拒绝安装")
+	}
+	hasPubKey := strings.TrimSpace(m.releasePublicKeyHex) != "" ||
+		strings.TrimSpace(ReleasePublicKeyHex) != "" ||
+		strings.TrimSpace(os.Getenv("NEKOPILOT_RELEASE_ED25519_PUB")) != ""
+	if (st.InstallMode == InstallModeReleaseExe || st.InstallMode == InstallModeReleaseZip) && hasPubKey && !st.SignatureVerified {
+		m.mu.Unlock()
+		return errors.New("更新包未通过 Ed25519 数字签名校验，拒绝安装")
 	}
 	m.state.Status = StatusApplying
 	m.state.StatusMessage = "正在退出旧版本并应用更新，稍后自动重启..."

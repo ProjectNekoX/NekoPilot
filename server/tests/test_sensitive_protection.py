@@ -54,6 +54,23 @@ def test_recursive_audit_sanitization_and_inline_secret_redaction(tmp_path: Path
     # Ensure harmless auth reason text is preserved
     assert "token_expired" in redact_secrets_in_text("Unauthorized (token_expired): missing or invalid")
 
+    # Signed device proofs (v2 format, header, cookie, and dict keys) must be redacted
+    fake_sig = "a" * 64
+    fake_proof = f"v2.dev_mch_1234567890abcdef.dev_a1b2c3d4e5f6.1800000000.{fake_sig}"
+    sanitized_proof_args = sanitize_args(
+        {
+            "device_proof": fake_proof,
+            "raw_header": f"X-Device-Proof: {fake_proof}",
+            "raw_cookie": f"Cookie: nekopilot_device_proof={fake_proof}; other=1",
+            "inline": f"replayed {fake_proof} from client",
+        },
+        max_str_len=500,
+    )
+    assert sanitized_proof_args["device_proof"] == "***REDACTED***"
+    assert fake_sig not in sanitized_proof_args["raw_header"]
+    assert fake_sig not in sanitized_proof_args["raw_cookie"]
+    assert fake_sig not in sanitized_proof_args["inline"]
+
 
 def test_init_workspace_config_keeps_secrets_in_dotenv_not_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -20,7 +20,9 @@ from nekopilot.security.auth import (
     verify_bearer_token,
 )
 from nekopilot.security.device_trust import (
+    DEVICE_PROOF_COOKIE_NAME,
     extract_client_ip,
+    extract_device_proof_from_headers,
     extract_machine_id_from_headers,
     resolve_bearer_device_identity,
 )
@@ -200,20 +202,23 @@ class McpSecurityMiddleware:
             await resp(scope, receive, send)
             return
 
-        # Helper to inject CORS headers on downstream responses and capture HTTP status code
+        # Helper to inject CORS headers (and optional sliding device-proof renewal) and capture HTTP status code
         req_started = time.perf_counter()
         response_status = {"code": 0}
+        extra_response_headers: list[tuple[bytes, bytes]] = []
 
         async def send_with_cors(message: dict[str, Any]) -> None:
             if message["type"] == "http.response.start":
                 response_status["code"] = int(message.get("status", 0))
-                if cors_headers:
+                if cors_headers or extra_response_headers:
                     raw_headers = list(message.get("headers", []))
                     existing_names = {k.lower() for k, _ in raw_headers}
                     for k, v in cors_headers.items():
                         kb = k.lower().encode("latin-1")
                         if kb not in existing_names:
                             raw_headers.append((kb, v.encode("latin-1")))
+                    for kb, vb in extra_response_headers:
+                        raw_headers.append((kb, vb))
                     message["headers"] = raw_headers
             await send(message)
 
@@ -246,14 +251,28 @@ class McpSecurityMiddleware:
                 remote_ip = extract_client_ip(headers, peer_host)
                 ua = headers.get("user-agent", "")
                 presented_mid = extract_machine_id_from_headers(headers)
+                presented_proof = extract_device_proof_from_headers(headers)
                 device_key, machine_id, machine_id_source = resolve_bearer_device_identity(
                     token_id=static_principal.token_id,
                     remote_ip=remote_ip,
                     user_agent=ua,
                     machine_id=presented_mid,
                 )
-                device_key = self.runtime.device_trust.resolve_trusted_key(device_key, machine_id)
-                if not self.runtime.device_trust.is_trusted(device_key):
+                (
+                    device_key,
+                    machine_id,
+                    machine_id_source,
+                    is_trusted_device,
+                    spoof_blocked,
+                ) = self.runtime.device_trust.authenticate_incoming_device(
+                    device_key=device_key,
+                    machine_id=machine_id,
+                    machine_id_source=machine_id_source,
+                    presented_proof=presented_proof,
+                    remote_ip=remote_ip,
+                    user_agent=ua,
+                )
+                if not is_trusted_device:
                     _record_obs("anonymous", False)
                     pending, _ = self.runtime.device_trust.create_or_get_pending(
                         device_key=device_key,
@@ -265,7 +284,14 @@ class McpSecurityMiddleware:
                         machine_id_source=machine_id_source,
                         requested_modules=sorted(static_principal.allowed_modules),
                     )
+                    pending_proof = self.runtime.device_trust.issue_proof_for_pending(pending.approval_id)
                     self.runtime.record_decision(False)
+                    audit_status = "DEVICE_PROOF_INVALID" if spoof_blocked else "DEVICE_PENDING_APPROVAL"
+                    audit_msg = (
+                        f"Blocked unverified Bearer device claim '{machine_id}' from {remote_ip} (missing/invalid X-Device-Proof); routed to isolated local 2FA approval."
+                        if spoof_blocked
+                        else f"New Bearer device '{pending.label}' ({machine_id}) blocked pending local desktop 2FA approval."
+                    )
                     self.runtime.audit.record_sync(
                         client_id=static_principal.token_id,
                         module="security",
@@ -276,28 +302,51 @@ class McpSecurityMiddleware:
                             "machine_id": machine_id,
                             "remote_ip": remote_ip,
                             "path": path,
+                            "spoof_blocked": spoof_blocked,
                         },
                         decision="DENY",
-                        status="DEVICE_PENDING_APPROVAL",
+                        status=audit_status,
                         duration_ms=0.0,
-                        message=(
-                            f"New Bearer device '{pending.label}' ({machine_id}) blocked pending local desktop 2FA approval."
-                        ),
+                        message=audit_msg,
                     )
+                    resp_headers = dict(cors_headers)
+                    if pending_proof:
+                        resp_headers["X-Device-Proof"] = pending_proof
                     resp = JSONResponse(
                         {
                             "error": "DEVICE_PENDING_APPROVAL",
                             "approval_id": pending.approval_id,
                             "device_key": device_key,
                             "machine_id": machine_id,
+                            "device_proof": pending_proof,
+                            "proof_required": spoof_blocked,
                             "detail": (
-                                "New device detected. Please approve this device in the local "
-                                "NekoPilot desktop client, then retry."
+                                "A valid server-signed X-Device-Proof header/cookie is required for this device ID. "
+                                "Approve this new request in the local NekoPilot desktop client and send the returned device_proof."
+                                if spoof_blocked
+                                else (
+                                    "New device detected. Please approve this device in the local "
+                                    "NekoPilot desktop client, then retry with X-Device-Proof."
+                                )
                             ),
                         },
                         status_code=403,
-                        headers=cors_headers,
+                        headers=resp_headers,
                     )
+                    if pending_proof:
+                        is_https = (
+                            str(scope.get("scheme", "")).lower() == "https"
+                            or headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+                        )
+                        resp.set_cookie(
+                            key=DEVICE_PROOF_COOKIE_NAME,
+                            value=pending_proof,
+                            max_age=self.runtime.device_trust.device_proof_ttl_sec,
+                            path="/",
+                            samesite="lax",
+                            secure=is_https,
+                            httponly=True,
+                        )
                     await resp(scope, receive, send)
                     return
                 self.runtime.device_trust.touch_trusted(
@@ -305,6 +354,27 @@ class McpSecurityMiddleware:
                     remote_ip=remote_ip,
                     client_name=static_principal.token_id,
                 )
+                if presented_proof and self.runtime.device_trust.should_refresh_proof(presented_proof):
+                    renewed = self.runtime.device_trust.issue_proof_for_trusted(device_key)
+                    if renewed:
+                        is_https = (
+                            str(scope.get("scheme", "")).lower() == "https"
+                            or headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+                        )
+                        ttl = self.runtime.device_trust.device_proof_ttl_sec
+                        cookie_parts = [
+                            f"{DEVICE_PROOF_COOKIE_NAME}={renewed}",
+                            f"Max-Age={ttl}",
+                            "Path=/",
+                            "HttpOnly",
+                            "SameSite=Lax",
+                        ]
+                        if is_https:
+                            cookie_parts.append("Secure")
+                        extra_response_headers.append((b"x-device-proof", renewed.encode("latin-1")))
+                        extra_response_headers.append(
+                            (b"set-cookie", "; ".join(cookie_parts).encode("latin-1"))
+                        )
             principal: TokenPrincipal | None = static_principal
         else:
             principal, auth_reason = self._authenticate_oauth_with_reason(auth_header)
@@ -448,8 +518,8 @@ class McpSecurityMiddleware:
         out = {
             "Access-Control-Allow-Origin": origin,
             "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Session-Id, Accept",
-            "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Session-Id, Accept, X-Device-Id, X-Device-Proof",
+            "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate, X-Device-Proof",
             "Vary": "Origin",
         }
         if req_headers.get("access-control-request-private-network", "").lower() == "true":

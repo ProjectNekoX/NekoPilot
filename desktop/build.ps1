@@ -20,6 +20,7 @@ param(
     [switch]$RunTests,
     [switch]$Package,
     [switch]$Portable,
+    [switch]$RequireSigning,
     [string]$Version = "",
     [string]$OutDir = "",
     [string]$PythonEmbedVersion = "3.11.9",
@@ -153,7 +154,26 @@ if (Test-Path $outExe) {
 
 Push-Location $scriptDir
 try {
-    go build -tags "desktop,production" -ldflags "-w -s -H windowsgui" -o "build\bin\NekoPilot.exe" .
+    $ldflags = "-w -s -H windowsgui"
+    $signKeyVal = ($env:NEKOPILOT_RELEASE_ED25519_KEY + "").Trim()
+    $pubKeyHex = ($env:NEKOPILOT_RELEASE_ED25519_PUB + "").Trim()
+    $hasPriv = -not [string]::IsNullOrWhiteSpace($signKeyVal)
+    $hasPub = -not [string]::IsNullOrWhiteSpace($pubKeyHex)
+
+    if ($RequireSigning -and (-not $hasPriv -or -not $hasPub)) {
+        throw "Release signing is required (-RequireSigning), but NEKOPILOT_RELEASE_ED25519_KEY and/or NEKOPILOT_RELEASE_ED25519_PUB is missing."
+    }
+    if ($hasPriv -xor $hasPub) {
+        throw "Misconfigured Ed25519 signing keys: NEKOPILOT_RELEASE_ED25519_KEY and NEKOPILOT_RELEASE_ED25519_PUB must BOTH be set as a matched pair (or both omitted)."
+    }
+    if ($hasPriv -and $hasPub) {
+        Write-Host "Validating Ed25519 release signing key pair..." -ForegroundColor Cyan
+        go run ./cmd/nekosign check-pair -pub $pubKeyHex
+        if ($LASTEXITCODE -ne 0) { throw "Ed25519 signing key pair validation failed (exit $LASTEXITCODE)" }
+        $ldflags = "$ldflags -X nekopilot-desktop/internal/updater.ReleasePublicKeyHex=$pubKeyHex"
+        Write-Host "Embedding Ed25519 release public key into updater..." -ForegroundColor Cyan
+    }
+    go build -tags "desktop,production" -ldflags $ldflags -o "build\bin\NekoPilot.exe" .
     if ($LASTEXITCODE -ne 0) { throw "Go build failed (exit $LASTEXITCODE)" }
 } finally {
     Pop-Location
@@ -407,6 +427,25 @@ print("SMOKE_OK", sys.version.split()[0], nekopilot.__file__)
     }
 
     [System.IO.File]::WriteAllText($sumsPath, ($sumEntries -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    $sigPath = ""
+    $signKeyVal = ($env:NEKOPILOT_RELEASE_ED25519_KEY + "").Trim()
+    $pubKeyHex = ($env:NEKOPILOT_RELEASE_ED25519_PUB + "").Trim()
+    if (-not [string]::IsNullOrWhiteSpace($signKeyVal)) {
+        $sigPath = "$sumsPath.sig"
+        Write-Host "  Signing SHA256SUMS.txt with Ed25519 release key..." -ForegroundColor Cyan
+        Push-Location $scriptDir
+        try {
+            go run ./cmd/nekosign sign -in $sumsPath -out $sigPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to sign SHA256SUMS.txt (exit $LASTEXITCODE)" }
+            Write-Host "  Self-verifying SHA256SUMS.txt.sig against embedded public key..." -ForegroundColor Cyan
+            go run ./cmd/nekosign verify -in $sumsPath -sig $sigPath -pub $pubKeyHex
+            if ($LASTEXITCODE -ne 0) { throw "Self-verification of SHA256SUMS.txt.sig failed (exit $LASTEXITCODE)" }
+        } finally {
+            Pop-Location
+        }
+    } elseif ($RequireSigning) {
+        throw "Release signing is required (-RequireSigning), but NEKOPILOT_RELEASE_ED25519_KEY is missing."
+    }
     # Use cmd /c rmdir /s /q so Windows ACL/junction/file-handle quirks on extracted runtime DLLs don't abort packaging
     if (Test-Path $stageRoot) {
         try {
@@ -425,4 +464,7 @@ print("SMOKE_OK", sys.version.split()[0], nekopilot.__file__)
     }
     Write-Host "  - $standaloneExePath ($sizeMB MB)" -ForegroundColor Green
     Write-Host "  - $sumsPath" -ForegroundColor Green
+    if ($sigPath -and (Test-Path $sigPath)) {
+        Write-Host "  - $sigPath" -ForegroundColor Green
+    }
 }

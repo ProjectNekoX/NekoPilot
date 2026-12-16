@@ -79,12 +79,15 @@ jobs:
 
       - name: Build Windows desktop client & release packages
         shell: pwsh
+        env:
+          NEKOPILOT_RELEASE_ED25519_KEY: ${{ secrets.NEKOPILOT_RELEASE_ED25519_KEY }}
+          NEKOPILOT_RELEASE_ED25519_PUB: ${{ vars.NEKOPILOT_RELEASE_ED25519_PUB }}
         run: |
           $isTag = "${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true"
           $wantPkg = $isTag -or ("${{ github.event.inputs.package_release }}" -eq "true")
           if ($isTag) {
             $ver = "${{ github.ref_name }}"
-            .\desktop\build.ps1 -SkipFrontendInstall -Package -Portable -Version $ver
+            .\desktop\build.ps1 -SkipFrontendInstall -Package -Portable -RequireSigning -Version $ver
           } elseif ($wantPkg) {
             .\desktop\build.ps1 -SkipFrontendInstall -Package -Portable
           } else {
@@ -100,6 +103,7 @@ jobs:
             dist/NekoPilot-*-windows-amd64.zip
             dist/NekoPilot-*-windows-amd64-portable.zip
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig
           if-no-files-found: warn
 
       - name: Publish GitHub Release on version tag
@@ -113,3 +117,4 @@ jobs:
             dist/NekoPilot-*-windows-amd64-portable.zip
             dist/NekoPilot.exe
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig

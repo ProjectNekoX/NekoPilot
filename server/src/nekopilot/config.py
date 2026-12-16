@@ -105,6 +105,8 @@ class OAuthConfig(BaseModel):
 
 class DeviceTrustConfig(BaseModel):
     enabled: bool = True
+    require_device_signature: bool = True
+    device_proof_ttl_sec: int = Field(default=2_592_000, ge=300, le=31_536_000)
     approval_timeout_sec: int = Field(default=180, ge=30, le=600)
     store_path: str = "./logs/trusted_devices.json"
 

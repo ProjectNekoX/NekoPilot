@@ -719,6 +719,7 @@ export interface UpdateState {
   asset_size: number
   sha256_expected: string
   sha256_verified: boolean
+  signature_verified?: boolean
   downloaded_bytes: number
   total_bytes: number
   progress_pct: number

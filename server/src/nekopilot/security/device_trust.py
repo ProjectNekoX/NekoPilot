@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
+import os
 import re
 import secrets
 import threading
@@ -19,6 +21,13 @@ from nekopilot.config import AppConfig
 _SAFE_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{5,63}$")
 _LEGACY_MCH_RE = re.compile(r"^MCH-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})$")
 _DEV_HEX_RE = re.compile(r"^dev_([0-9A-Fa-f]{8,24})$")
+_DEVICE_PROOF_V2_RE = re.compile(
+    r"^v2\.([A-Za-z0-9_:-]{6,64})\.([A-Za-z0-9._:-]{6,64})\.(\d{9,12})\.([0-9a-fA-F]{64})$"
+)
+
+DEVICE_PROOF_COOKIE_NAME = "nekopilot_device_proof"
+DEVICE_PROOF_HEADER_NAME = "x-device-proof"
+ENV_DEVICE_SIGNING_KEY = "NEKOPILOT_DEVICE_SIGNING_KEY"
 
 
 def extract_client_ip(headers: dict[str, str], peer_host: str = "") -> str:
@@ -98,6 +107,37 @@ def extract_machine_id_from_headers(headers: dict[str, str]) -> str:
         if cand:
             return cand
     return ""
+
+
+def extract_cookie_value(cookie_header: str, name: str) -> str:
+    """Extract a single named cookie value from an HTTP Cookie header."""
+    if not cookie_header or not name:
+        return ""
+    for part in cookie_header.split(";"):
+        piece = part.strip()
+        if not piece or "=" not in piece:
+            continue
+        k, v = piece.split("=", 1)
+        if k.strip() == name:
+            return v.strip().strip('"')
+    return ""
+
+
+def extract_device_proof_from_headers(headers: dict[str, str]) -> str:
+    """Read a server-signed device proof from X-Device-Proof header or nekopilot_device_proof cookie."""
+    hdr = str(headers.get(DEVICE_PROOF_HEADER_NAME, "") or "").strip()
+    if hdr:
+        return hdr
+    cookie_hdr = str(headers.get("cookie", "") or "")
+    return extract_cookie_value(cookie_hdr, DEVICE_PROOF_COOKIE_NAME)
+
+
+def compute_unverified_claim_key(claimed_key: str, remote_ip: str, user_agent: str) -> str:
+    """Isolate an unverified device_id claim so it can never impersonate a trusted device."""
+    ua_short = summarize_user_agent(user_agent).lower()
+    seed = f"unverified|{claimed_key}|{remote_ip.strip().lower()}|{ua_short}"
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+    return f"dev_unv_{digest}"
 
 
 def compute_machine_device_key(machine_id: str) -> str:
@@ -190,6 +230,13 @@ class TrustedDevice:
     clients: list[str] = field(default_factory=list)
     approved_at: float = field(default_factory=time.time)
     last_seen_at: float = field(default_factory=time.time)
+    credential_nonce: str = ""  # Per-device secret nonce for HMAC device proof (never exposed in admin API)
+    proof_issued: bool = False  # True when device has been issued a cryptographic device proof
+
+    def to_admin_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d.pop("credential_nonce", None)
+        return d
 
 
 @dataclass
@@ -211,6 +258,7 @@ class PendingApproval:
     # OAuth completion payload (never exposed to public status except redirect_url after approval)
     oauth_payload: dict[str, Any] = field(default_factory=dict)
     redirect_url: str = ""
+    credential_nonce: str = field(default_factory=lambda: secrets.token_hex(16))
 
     def to_admin_dict(self) -> dict[str, Any]:
         return {
@@ -238,6 +286,7 @@ class DeviceTrustManager:
         self._cfg = config.auth.device_trust
         self._store_path: Path = config.resolved_device_trust_store_path()
         self._lock = threading.RLock()
+        self._signing_key: str = os.environ.get(ENV_DEVICE_SIGNING_KEY, "").strip()
         self._trusted: dict[str, TrustedDevice] = {}
         self._pending_by_id: dict[str, PendingApproval] = {}
         self._pending_by_device: dict[str, str] = {}
@@ -246,16 +295,31 @@ class DeviceTrustManager:
         ] = set()
         self._sub_lock = threading.Lock()
         self._load_store()
+        if not self._signing_key:
+            self._signing_key = secrets.token_hex(32)
+            self._persist_store()
 
     @property
     def enabled(self) -> bool:
         return self._cfg.enabled
+
+    @property
+    def require_device_signature(self) -> bool:
+        return bool(getattr(self._cfg, "require_device_signature", True))
+
+    @property
+    def device_proof_ttl_sec(self) -> int:
+        return max(300, int(getattr(self._cfg, "device_proof_ttl_sec", 2_592_000)))
 
     def _load_store(self) -> None:
         if not self._store_path.exists():
             return
         try:
             raw = json.loads(self._store_path.read_text(encoding="utf-8"))
+            if not self._signing_key:
+                stored_key = str(raw.get("device_signing_key", "") or "").strip()
+                if len(stored_key) >= 32:
+                    self._signing_key = stored_key
             valid_fields = set(TrustedDevice.__dataclass_fields__.keys())
             migrated = False
             for item in raw.get("trusted_devices", []):
@@ -278,6 +342,9 @@ class DeviceTrustManager:
                     migrated = True
                 if not dev.clients and dev.client_name:
                     dev.clients = [dev.client_name]
+                if not dev.credential_nonce:
+                    dev.credential_nonce = secrets.token_hex(16)
+                    migrated = True
                 self._trusted[dev.device_key] = dev
             if migrated:
                 self._persist_store()
@@ -288,14 +355,216 @@ class DeviceTrustManager:
         try:
             self._store_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
+                "device_signing_key": self._signing_key,
                 "trusted_devices": [asdict(d) for d in self._trusted.values()],
             }
-            self._store_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            tmp_path = self._store_path.with_suffix(self._store_path.suffix + ".tmp")
+            tmp_path.write_bytes(data)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._store_path)
+            try:
+                os.chmod(self._store_path, 0o600)
+            except OSError:
+                pass
         except Exception:
             pass
+
+    def _compute_proof_mac(self, device_key: str, machine_id: str, exp_unix: int, nonce: str) -> str:
+        msg = f"v2|{device_key}|{machine_id.lower()}|{exp_unix}|{nonce}".encode("utf-8")
+        return hmac.new(self._signing_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+    def _format_proof(
+        self,
+        device_key: str,
+        machine_id: str,
+        nonce: str,
+        *,
+        ttl_sec: int | None = None,
+    ) -> str:
+        if not device_key or not machine_id or not nonce or not self._signing_key:
+            return ""
+        ttl = self.device_proof_ttl_sec if ttl_sec is None else max(60, int(ttl_sec))
+        exp_unix = int(time.time()) + ttl
+        mac = self._compute_proof_mac(device_key, machine_id, exp_unix, nonce)
+        return f"v2.{device_key}.{machine_id}.{exp_unix}.{mac}"
+
+    @staticmethod
+    def _parse_proof_v2(proof: str) -> tuple[str, str, int, str] | None:
+        raw = str(proof or "").strip()
+        if not raw:
+            return None
+        m = _DEVICE_PROOF_V2_RE.match(raw)
+        if not m:
+            return None
+        try:
+            exp_unix = int(m.group(3))
+        except ValueError:
+            return None
+        return m.group(1), m.group(2), exp_unix, m.group(4).lower()
+
+    def should_refresh_proof(self, proof: str) -> bool:
+        """Return True if a valid v2 signed device credential has passed half its TTL (sliding renewal)."""
+        parsed = self._parse_proof_v2(proof)
+        if parsed is None:
+            return True
+        _, _, exp_unix, _ = parsed
+        remaining = exp_unix - time.time()
+        return remaining < (self.device_proof_ttl_sec * 0.5)
+
+    def issue_proof_for_pending(self, approval_id: str) -> str:
+        """Issue a time-bounded signed device credential bound to a pending approval."""
+        with self._lock:
+            req = self._pending_by_id.get(approval_id)
+            if req is None:
+                return ""
+            if not req.credential_nonce:
+                req.credential_nonce = secrets.token_hex(16)
+            return self._format_proof(req.device_key, req.machine_id, req.credential_nonce)
+
+    def issue_proof_for_trusted(self, device_key: str, *, ttl_sec: int | None = None) -> str:
+        """Issue (or slide-renew) a time-bounded HMAC-SHA256 signed device credential."""
+        with self._lock:
+            dev = self._trusted.get(device_key)
+            if dev is None:
+                return ""
+            changed = False
+            if not dev.credential_nonce:
+                dev.credential_nonce = secrets.token_hex(16)
+                changed = True
+            if not dev.proof_issued:
+                dev.proof_issued = True
+                changed = True
+            if changed:
+                self._persist_store()
+            return self._format_proof(
+                dev.device_key,
+                dev.machine_id,
+                dev.credential_nonce,
+                ttl_sec=ttl_sec,
+            )
+
+    def verify_device_proof(self, proof: str) -> TrustedDevice | None:
+        """Verify a time-bounded server-signed device credential (MAC + expiry + trusted store)."""
+        parsed = self._parse_proof_v2(proof)
+        if parsed is None:
+            return None
+        dk, mid, exp_unix, presented_mac = parsed
+        now = time.time()
+        if exp_unix <= now:
+            return None
+        with self._lock:
+            dev = self._trusted.get(dk)
+            if dev is None or not dev.credential_nonce:
+                return None
+            if dev.machine_id.lower() != mid.lower():
+                return None
+            expected_mac = self._compute_proof_mac(
+                dev.device_key, dev.machine_id, exp_unix, dev.credential_nonce
+            )
+            if not hmac.compare_digest(expected_mac, presented_mac):
+                return None
+            dev.last_seen_at = now
+            return dev
+
+    def _match_pending_proof_locked(self, proof: str) -> PendingApproval | None:
+        parsed = self._parse_proof_v2(proof)
+        if parsed is None:
+            return None
+        dk, mid, exp_unix, presented_mac = parsed
+        if exp_unix <= time.time():
+            return None
+        self._prune_expired_locked()
+        apr_id = self._pending_by_device.get(dk)
+        if not apr_id:
+            return None
+        req = self._pending_by_id.get(apr_id)
+        if req is None or req.status != "pending" or not req.credential_nonce:
+            return None
+        if req.machine_id.lower() != mid.lower():
+            return None
+        expected_mac = self._compute_proof_mac(
+            req.device_key, req.machine_id, exp_unix, req.credential_nonce
+        )
+        if not hmac.compare_digest(expected_mac, presented_mac):
+            return None
+        return req
+
+    def authenticate_incoming_device(
+        self,
+        *,
+        device_key: str,
+        machine_id: str,
+        machine_id_source: str,
+        presented_proof: str = "",
+        remote_ip: str = "",
+        user_agent: str = "",
+    ) -> tuple[str, str, str, bool, bool]:
+        """Verify incoming device identity with cryptographic proof enforcement.
+
+        Returns `(effective_device_key, effective_machine_id, effective_source, is_trusted, spoof_blocked)`.
+        - If a valid server-signed `presented_proof` is supplied, the device is trusted immediately
+          regardless of IP changes or headers.
+        - If `presented_proof` matches an active pending approval, it maps cleanly back to that
+          pending device so retries before approval deduplicate cleanly.
+        - If a client claims an existing trusted device's plain ID (or OAuth UA identity) without
+          a valid signed proof while `require_device_signature` is enabled and the trusted device
+          already holds an issued proof, impersonation is blocked and routed to an isolated
+          unverified device_key requiring fresh local 2FA approval.
+        """
+        if not self.enabled:
+            return device_key, machine_id, machine_id_source, True, False
+
+        cleaned_proof = str(presented_proof or "").strip()
+        if cleaned_proof:
+            verified_dev = self.verify_device_proof(cleaned_proof)
+            if verified_dev is not None:
+                return (
+                    verified_dev.device_key,
+                    verified_dev.machine_id,
+                    "signed_proof",
+                    True,
+                    False,
+                )
+            with self._lock:
+                pending_req = self._match_pending_proof_locked(cleaned_proof)
+                if pending_req is not None:
+                    return (
+                        pending_req.device_key,
+                        pending_req.machine_id,
+                        pending_req.machine_id_source,
+                        False,
+                        False,
+                    )
+
+        candidate_key = self.resolve_trusted_key(device_key, machine_id)
+        with self._lock:
+            dev = self._trusted.get(candidate_key)
+            if dev is None:
+                # If a bogus proof was supplied for an unknown device, isolate it as unverified
+                if cleaned_proof:
+                    iso_key = compute_unverified_claim_key(candidate_key, remote_ip, user_agent)
+                    return iso_key, machine_id, "unverified_claim", False, True
+                return candidate_key, machine_id, machine_id_source, False, False
+
+            # Candidate matches an existing trusted device, but no valid cryptographic proof was verified.
+            must_verify_proof = self.require_device_signature and (
+                bool(cleaned_proof)
+                or (
+                    dev.proof_issued
+                    and bool(dev.credential_nonce)
+                    and machine_id_source in ("device_id", "machine_code", "derived_ua")
+                )
+            )
+            if must_verify_proof:
+                iso_key = compute_unverified_claim_key(candidate_key, remote_ip, user_agent)
+                return iso_key, machine_id, "unverified_claim", False, True
+
+            dev.last_seen_at = time.time()
+            return dev.device_key, dev.machine_id, machine_id_source, True, False
 
     def _prune_expired_locked(self) -> None:
         now = time.time()
@@ -484,6 +753,8 @@ class DeviceTrustManager:
                 clients=clients,
                 approved_at=existing.approved_at if existing else time.time(),
                 last_seen_at=time.time(),
+                credential_nonce=req.credential_nonce or secrets.token_hex(16),
+                proof_issued=True,
             )
             self._trusted[dev.device_key] = dev
             self._persist_store()
@@ -525,10 +796,11 @@ class DeviceTrustManager:
                 for r in self._pending_by_id.values()
                 if r.status == "pending"
             ]
-            trusted = [asdict(d) for d in self._trusted.values()]
+            trusted = [d.to_admin_dict() for d in self._trusted.values()]
             trusted.sort(key=lambda x: x.get("last_seen_at", 0), reverse=True)
             return {
                 "enabled": self.enabled,
+                "require_device_signature": self.require_device_signature,
                 "approval_timeout_sec": self._cfg.approval_timeout_sec,
                 "pending": pending,
                 "trusted": trusted,
