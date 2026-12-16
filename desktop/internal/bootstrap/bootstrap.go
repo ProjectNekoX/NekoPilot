@@ -200,6 +200,12 @@ func InspectEnv(repoRoot, cacheDir string) EnvStatus {
 		CheckedAt:           time.Now().Format(time.RFC3339),
 	}
 
+	if !hasSource && !hasPortable {
+		st.Summary = "未找到 server/pyproject.toml 引擎源码目录，请确认安装包解压完整"
+		st.CanAutoBootstrap = false
+		return st
+	}
+
 	// Pick active runtime in same priority order as Supervisor.resolvePython()
 	var activePy string
 	switch {

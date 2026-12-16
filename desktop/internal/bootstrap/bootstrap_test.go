@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -40,6 +41,9 @@ func TestInspectEnvDetectsMissingServerSource(t *testing.T) {
 	}
 	if st.Ready {
 		t.Fatalf("expected Ready=false in empty dir, got %+v", st)
+	}
+	if !strings.Contains(st.Summary, "server/pyproject.toml") {
+		t.Fatalf("expected missing server source summary, got %q", st.Summary)
 	}
 }
 
