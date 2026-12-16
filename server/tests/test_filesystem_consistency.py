@@ -113,3 +113,68 @@ async def test_fs_delete_file_hard_delete_when_soft_delete_disabled(tmp_path: Pa
     assert payload["soft_deleted"] is False
     assert not outside_file.exists()
     assert not (tmp_path / ".cache" / "trash").exists()
+
+
+@pytest.mark.asyncio
+async def test_fs_write_file_exclusive_creation_prevents_overwrite_false_race(
+    tmp_path: Path,
+) -> None:
+    _, mcp, ws = _make_fs_server(tmp_path, turbo=False)
+    res = await mcp.call_tool(
+        "fs_write_file",
+        {"path": "workspace/unique.txt", "content": "first", "overwrite": False},
+    )
+    assert "bytes_written" in str(res)
+    assert (ws / "unique.txt").read_text(encoding="utf-8") == "first"
+
+    with pytest.raises(Exception) as exc:
+        await mcp.call_tool(
+            "fs_write_file",
+            {"path": "workspace/unique.txt", "content": "second", "overwrite": False},
+        )
+    assert "already exists" in str(exc.value)
+    assert (ws / "unique.txt").read_text(encoding="utf-8") == "first"
+
+
+@pytest.mark.asyncio
+async def test_fs_read_file_verifies_opened_handle_stays_in_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, mcp, ws = _make_fs_server(tmp_path, turbo=False)
+    target = ws / "note.txt"
+    target.write_text("safe content", encoding="utf-8")
+    outside = tmp_path / "escaped.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    # Simulate TOCTOU symlink/mount swap where the opened OS handle resolves outside sandbox
+    monkeypatch.setattr(fs_mod, "_final_path_from_fd", lambda fd, fallback: outside)
+    with pytest.raises(Exception) as exc:
+        await mcp.call_tool("fs_read_file", {"path": "workspace/note.txt"})
+    assert "PATH_OUTSIDE_SANDBOX" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_fs_edit_file_aborts_on_external_concurrent_modification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, mcp, ws = _make_fs_server(tmp_path, turbo=False)
+    target = ws / "race.txt"
+    target.write_text("alpha\nbeta\n", encoding="utf-8")
+
+    real_read = fs_mod._safe_read_bytes_from_handle
+
+    def _tamper_after_read(path: Path, guard, max_bytes: int, *, display_path: str = ""):
+        raw, st = real_read(path, guard, max_bytes, display_path=display_path)
+        # Simulate another process modifying the file between read and atomic replace
+        path.write_text("external update\nalpha\nbeta\n", encoding="utf-8")
+        return raw, st
+
+    monkeypatch.setattr(fs_mod, "_safe_read_bytes_from_handle", _tamper_after_read)
+    with pytest.raises(Exception) as exc:
+        await mcp.call_tool(
+            "fs_edit_file",
+            {"path": "workspace/race.txt", "old_text": "alpha", "new_text": "ALPHA"},
+        )
+    assert "CONCURRENT_MODIFICATION" in str(exc.value)
+    # External writer's content must NOT be clobbered
+    assert target.read_text(encoding="utf-8") == "external update\nalpha\nbeta\n"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Activity,
@@ -14,6 +14,7 @@ import {
   History,
   House,
   Laptop,
+  Loader2,
   Minus,
   Moon,
   Settings as SettingsIcon,
@@ -46,16 +47,17 @@ import {
   classifyTunnelLogAnomaly,
 } from './utils/logAlerts'
 import Dashboard from './pages/Dashboard'
-import SandboxConfig from './pages/SandboxConfig'
-import AuditLogs from './pages/AuditLogs'
-import EngineLogs from './pages/EngineLogs'
-import Tunnel from './pages/Tunnel'
-import Settings from './pages/Settings'
-import UsageGuideModal from './components/UsageGuideModal'
-import InteractiveTour from './components/InteractiveTour'
-import ChangelogModal from './components/ChangelogModal'
-import EnvBootstrapModal from './components/EnvBootstrapModal'
 import NekoTooltipLayer from './components/NekoTooltipLayer'
+
+const SandboxConfig = lazy(() => import('./pages/SandboxConfig'))
+const AuditLogs = lazy(() => import('./pages/AuditLogs'))
+const EngineLogs = lazy(() => import('./pages/EngineLogs'))
+const Tunnel = lazy(() => import('./pages/Tunnel'))
+const Settings = lazy(() => import('./pages/Settings'))
+const UsageGuideModal = lazy(() => import('./components/UsageGuideModal'))
+const InteractiveTour = lazy(() => import('./components/InteractiveTour'))
+const ChangelogModal = lazy(() => import('./components/ChangelogModal'))
+const EnvBootstrapModal = lazy(() => import('./components/EnvBootstrapModal'))
 
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
@@ -1064,57 +1066,74 @@ export default function App() {
               onPanicToggle={handlePanicToggle}
             />
           )}
-          {tab === 'sandbox' && config && (
-            <SandboxConfig
-              config={config}
-              onSave={async (updated) => {
-                await backend.saveConfigAndRestart(updated)
-                setConfig(updated)
-                notify('ok', '沙箱配置已保存并自动重启 MCP 引擎生效')
-                window.setTimeout(refreshAll, 1200)
-              }}
-              onNotify={notify}
-            />
-          )}
-          {tab === 'audit' && (
-            <AuditLogs
-              events={auditEvents}
-              config={config}
-              onReload={refreshAll}
-              onNotify={notify}
-            />
-          )}
-          {tab === 'logs' && (
-            <EngineLogs
-              engineState={engineState}
-              engineLogs={engineLogs}
-              onRefresh={refreshAll}
-              onClearLogs={() => setEngineLogs([])}
-              onNotify={notify}
-            />
-          )}
-          {tab === 'tunnel' && config && (
-            <Tunnel
-              config={config}
-              health={health}
-              tunnelStatus={tunnelStatus}
-              onSaveConfig={async (updated) => {
-                await backend.saveConfigAndRestart(updated)
-                setConfig(updated)
-                notify('ok', '隧道配置已保存')
-              }}
-              onNotify={notify}
-            />
-          )}
-          {tab === 'settings' && (
-            <Settings
-              theme={theme}
-              updateState={updateState}
-              onUpdateStateChange={setUpdateState}
-              onChangeTheme={setTheme}
-              onRefresh={refreshAll}
-              onNotify={notify}
-            />
+          {tab !== 'dashboard' && (
+            <Suspense
+              fallback={
+                <div className="neko-card relative overflow-hidden p-6">
+                  <div className="neko-loading-bar" />
+                  <div
+                    className="flex items-center gap-2 text-xs font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>正在加载页面...</span>
+                  </div>
+                </div>
+              }
+            >
+              {tab === 'sandbox' && config && (
+                <SandboxConfig
+                  config={config}
+                  onSave={async (updated) => {
+                    await backend.saveConfigAndRestart(updated)
+                    setConfig(updated)
+                    notify('ok', '沙箱配置已保存并自动重启 MCP 引擎生效')
+                    window.setTimeout(refreshAll, 1200)
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {tab === 'audit' && (
+                <AuditLogs
+                  events={auditEvents}
+                  config={config}
+                  onReload={refreshAll}
+                  onNotify={notify}
+                />
+              )}
+              {tab === 'logs' && (
+                <EngineLogs
+                  engineState={engineState}
+                  engineLogs={engineLogs}
+                  onRefresh={refreshAll}
+                  onClearLogs={() => setEngineLogs([])}
+                  onNotify={notify}
+                />
+              )}
+              {tab === 'tunnel' && config && (
+                <Tunnel
+                  config={config}
+                  health={health}
+                  tunnelStatus={tunnelStatus}
+                  onSaveConfig={async (updated) => {
+                    await backend.saveConfigAndRestart(updated)
+                    setConfig(updated)
+                    notify('ok', '隧道配置已保存')
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {tab === 'settings' && (
+                <Settings
+                  theme={theme}
+                  updateState={updateState}
+                  onUpdateStateChange={setUpdateState}
+                  onChangeTheme={setTheme}
+                  onRefresh={refreshAll}
+                  onNotify={notify}
+                />
+              )}
+            </Suspense>
           )}
         </div>
       </div>
@@ -1286,85 +1305,89 @@ export default function App() {
           document.body,
         )}
 
-      {showBootstrapModal &&
-        deviceTrust.pending.length === 0 &&
-        createPortal(
-          <EnvBootstrapModal
-            open={showBootstrapModal}
-            envStatus={runtimeEnv}
-            bootstrapState={bootstrapState}
-            onRefreshEnv={() => refreshRuntimeEnv(false)}
-            onBootstrapStateChange={(st) => {
-              setBootstrapState(st)
-              if (st?.env?.checked_at) {
-                setRuntimeEnv(st.env)
-              }
-            }}
-            onNotify={notify}
-            onClose={() => setShowBootstrapModal(false)}
-          />,
-          document.body,
-        )}
+      <Suspense fallback={null}>
+        {showBootstrapModal &&
+          deviceTrust.pending.length === 0 &&
+          createPortal(
+            <EnvBootstrapModal
+              open={showBootstrapModal}
+              envStatus={runtimeEnv}
+              bootstrapState={bootstrapState}
+              onRefreshEnv={() => refreshRuntimeEnv(false)}
+              onBootstrapStateChange={(st) => {
+                setBootstrapState(st)
+                if (st?.env?.checked_at) {
+                  setRuntimeEnv(st.env)
+                }
+              }}
+              onNotify={notify}
+              onClose={() => setShowBootstrapModal(false)}
+            />,
+            document.body,
+          )}
 
-      {showGuide &&
-        !showBootstrapModal &&
-        deviceTrust.pending.length === 0 &&
-        createPortal(
-          <UsageGuideModal
-            open={showGuide}
-            config={config}
-            engineState={engineState}
-            health={health}
-            tunnelStatus={tunnelStatus}
-            onClose={(markSeen = true) => {
-              if (markSeen) {
+        {showGuide &&
+          !showBootstrapModal &&
+          deviceTrust.pending.length === 0 &&
+          createPortal(
+            <UsageGuideModal
+              open={showGuide}
+              config={config}
+              engineState={engineState}
+              health={health}
+              tunnelStatus={tunnelStatus}
+              onClose={(markSeen = true) => {
+                if (markSeen) {
+                  window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
+                }
+                setShowGuide(false)
+              }}
+              onNavigate={(target, anchorId) => {
+                pendingAnchorRef.current = anchorId ?? null
+                setTab(target)
+                setAnchorTick((n) => n + 1)
+              }}
+              onStartTour={() => {
                 window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
-              }
-              setShowGuide(false)
-            }}
-            onNavigate={(target, anchorId) => {
-              pendingAnchorRef.current = anchorId ?? null
-              setTab(target)
-              setAnchorTick((n) => n + 1)
-            }}
-            onStartTour={() => {
+                setShowGuide(false)
+                setShowTour(true)
+              }}
+            />,
+            document.body,
+          )}
+
+        {showTour && deviceTrust.pending.length === 0 && (
+          <InteractiveTour
+            open={showTour && deviceTrust.pending.length === 0}
+            currentTab={tab}
+            onSelectTab={(target) => jumpToTab(target)}
+            onClose={(completed) => {
+              setShowTour(false)
               window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
-              setShowGuide(false)
-              setShowTour(true)
+              if (completed) {
+                jumpToTab('dashboard')
+                window.requestAnimationFrame(() => {
+                  scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+                })
+                notify('ok', '已完成操作引导，已返回总览页')
+              }
             }}
-          />,
-          document.body,
+          />
         )}
 
-      <InteractiveTour
-        open={showTour && deviceTrust.pending.length === 0}
-        currentTab={tab}
-        onSelectTab={(target) => jumpToTab(target)}
-        onClose={(completed) => {
-          setShowTour(false)
-          window.localStorage.setItem(GUIDE_SEEN_KEY, '1')
-          if (completed) {
-            jumpToTab('dashboard')
-            window.requestAnimationFrame(() => {
-              scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
-            })
-            notify('ok', '已完成操作引导，已返回总览页')
-          }
-        }}
-      />
-
-      {showChangelog &&
-        deviceTrust.pending.length === 0 &&
-        createPortal(
-          <ChangelogModal
-            open={showChangelog}
-            updateState={updateState}
-            onCheckUpdate={() => void handleQuickCheckUpdate()}
-            onOpenUpdatePanel={openUpdatePanel}
-            onClose={() => setShowChangelog(false)}
-          />,
-          document.body,
-        )}
+        {showChangelog &&
+          deviceTrust.pending.length === 0 &&
+          createPortal(
+            <ChangelogModal
+              open={showChangelog}
+              updateState={updateState}
+              onCheckUpdate={() => void handleQuickCheckUpdate()}
+              onOpenUpdatePanel={openUpdatePanel}
+              onClose={() => setShowChangelog(false)}
+            />,
+            document.body,
+          )}
+      </Suspense>
 
       {toast && (
         <div

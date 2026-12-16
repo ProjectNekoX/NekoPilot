@@ -34,6 +34,44 @@ class PathGuard:
     def roots(self) -> dict[str, Path]:
         return dict(self._roots)
 
+    @property
+    def turbo(self) -> bool:
+        return self._turbo
+
+    def validate_resolved_path(self, resolved: Path, *, allow_root: bool = True) -> tuple[str, Path]:
+        """Re-validate an already-canonicalized OS handle path against sandbox roots & deny_globs."""
+        canon = resolved.resolve(strict=False)
+        if self._turbo:
+            for alias, root_path in self._roots.items():
+                if self._is_within(canon, root_path):
+                    return alias, canon
+            return "__turbo__", canon
+
+        if not self._roots:
+            raise SandboxViolationError("NO_SANDBOX_ROOTS", "No allowed_roots configured.")
+
+        owner_alias: str | None = None
+        for alias, root_path in self._roots.items():
+            if self._is_within(canon, root_path):
+                owner_alias = alias
+                break
+
+        if owner_alias is None:
+            raise SandboxViolationError(
+                "PATH_OUTSIDE_SANDBOX",
+                "Opened file handle resolves outside configured allowed_roots.",
+            )
+
+        root_path = self._roots[owner_alias]
+        if not allow_root and canon == root_path:
+            raise SandboxViolationError(
+                "ROOT_OPERATION_FORBIDDEN",
+                "This destructive operation cannot target the sandbox root itself.",
+            )
+
+        self._check_deny_globs(owner_alias, root_path, canon)
+        return owner_alias, canon
+
     def resolve_and_validate(self, raw_path: str, *, allow_root: bool = True) -> tuple[str, Path]:
         """Resolve a logical ('workspace/sub') or absolute path and enforce containment (bypassed in Turbo Mode).
 

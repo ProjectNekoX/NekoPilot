@@ -326,3 +326,113 @@ func TestRateLimitFallsBackToTagsAtomAndETag304(t *testing.T) {
 		t.Fatalf("expected tags.atom fallback v0.9.7 on call 3, got %+v", st3)
 	}
 }
+
+func TestDownloadRejectsMissingSHA256Asset(t *testing.T) {
+	payload := []byte("unsigned-exe-payload")
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ProjectNekoX/NekoPilot/releases/latest":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.9.6",
+				Assets: []githubAsset{
+					{
+						Name:               "NekoPilot.exe",
+						BrowserDownloadURL: srvURL + "/download/NekoPilot.exe",
+						Size:               int64(len(payload)),
+					},
+				},
+			})
+		case "/download/NekoPilot.exe":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	repoDir := t.TempDir()
+	mgr := NewManager(repoDir, filepath.Join(repoDir, ".cache"), Preferences{}, nil)
+	mgr.apiBaseURL = srv.URL
+
+	st := mgr.Check(context.Background(), true)
+	if !st.HasUpdate || st.InstallMode != InstallModeReleaseExe {
+		t.Fatalf("unexpected check state: %+v", st)
+	}
+	st2, err := mgr.Download(context.Background())
+	if err == nil {
+		t.Fatalf("expected missing SHA256 rejection error, got nil (state=%+v)", st2)
+	}
+	if st2.Status != StatusError || !strings.Contains(err.Error(), "SHA256") {
+		t.Fatalf("expected SHA256 error state, got err=%v state=%+v", err, st2)
+	}
+}
+
+func TestSafeExtractZipEnforcesResourceLimitsAndBlocksSymlinks(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Symlink entry must be blocked
+	var symBuf bytes.Buffer
+	zw := zip.NewWriter(&symBuf)
+	hdr := &zip.FileHeader{Name: "link.txt", Method: zip.Deflate}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("C:\\Windows\\System32\\cmd.exe"))
+	_ = zw.Close()
+	symZip := filepath.Join(dir, "sym.zip")
+	_ = os.WriteFile(symZip, symBuf.Bytes(), 0o644)
+	if err := safeExtractZip(symZip, filepath.Join(dir, "out_sym")); err == nil || !strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("expected symlink block error, got %v", err)
+	}
+
+	// 2. Max file count limit
+	manyZip := filepath.Join(dir, "many.zip")
+	_ = os.WriteFile(manyZip, makeZipBytes(t, map[string]string{
+		"a.txt": "1",
+		"b.txt": "2",
+		"c.txt": "3",
+	}), 0o644)
+	err = safeExtractZipWithLimits(manyZip, filepath.Join(dir, "out_many"), zipExtractLimits{
+		maxFiles:           2,
+		maxTotalBytes:      1024,
+		maxSingleFileBytes: 1024,
+	})
+	if err == nil || !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("expected maxFiles error, got %v", err)
+	}
+
+	// 3. Total size limit across multiple files
+	totZip := filepath.Join(dir, "tot.zip")
+	_ = os.WriteFile(totZip, makeZipBytes(t, map[string]string{
+		"f1.bin": strings.Repeat("A", 60),
+		"f2.bin": strings.Repeat("B", 60),
+	}), 0o644)
+	err = safeExtractZipWithLimits(totZip, filepath.Join(dir, "out_tot"), zipExtractLimits{
+		maxFiles:           10,
+		maxTotalBytes:      100,
+		maxSingleFileBytes: 80,
+	})
+	if err == nil || !strings.Contains(err.Error(), "总大小") {
+		t.Fatalf("expected maxTotalBytes error, got %v", err)
+	}
+
+	// 4. Compression ratio (Zip Bomb) guard
+	bombZip := filepath.Join(dir, "bomb.zip")
+	_ = os.WriteFile(bombZip, makeZipBytes(t, map[string]string{
+		"zeros.bin": strings.Repeat("0", 128*1024),
+	}), 0o644)
+	err = safeExtractZipWithLimits(bombZip, filepath.Join(dir, "out_bomb"), zipExtractLimits{
+		maxFiles:            10,
+		maxTotalBytes:       10 << 20,
+		maxSingleFileBytes:  10 << 20,
+		maxCompressionRatio: 20,
+		ratioCheckMinBytes:  16 * 1024,
+	})
+	if err == nil || !strings.Contains(err.Error(), "Zip Bomb") {
+		t.Fatalf("expected Zip Bomb compression ratio error, got %v", err)
+	}
+}

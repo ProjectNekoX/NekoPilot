@@ -1127,6 +1127,12 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	if err := validateDownloadURL(assetURL); err != nil {
 		return m.failState(err)
 	}
+	if strings.TrimSpace(shaURL) == "" {
+		return m.failState(errors.New("该版本缺少 SHA256 校验文件（如 SHA256SUMS.txt），为防止更新包被篡改已拒绝自动下载；请等待校验文件发布或前往发布页手动核验"))
+	}
+	if err := validateDownloadURL(shaURL); err != nil {
+		return m.failState(fmt.Errorf("SHA256 校验文件地址不合法: %w", err))
+	}
 
 	updatesDir := filepath.Join(m.cacheDir, "updates", "v"+ver)
 	if err := os.MkdirAll(updatesDir, 0o755); err != nil {
@@ -1239,21 +1245,17 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	m.emitLocked()
 	m.mu.Unlock()
 
-	verified := false
-	expectedHash := ""
-	if strings.TrimSpace(shaURL) != "" {
-		exp, parseErr := m.fetchExpectedSHA256(ctx, shaURL, assetName)
-		if parseErr != nil {
-			_ = os.Remove(targetPath)
-			return m.failState(fmt.Errorf("获取 SHA256 校验文件失败: %w", parseErr))
-		}
-		expectedHash = exp
-		if !strings.EqualFold(actualHash, expectedHash) {
-			_ = os.Remove(targetPath)
-			return m.failState(fmt.Errorf("更新包 SHA256 校验失败（期望 %s，实际 %s），已自动丢弃", expectedHash[:12], actualHash[:12]))
-		}
-		verified = true
+	exp, parseErr := m.fetchExpectedSHA256(ctx, shaURL, assetName)
+	if parseErr != nil {
+		_ = os.Remove(targetPath)
+		return m.failState(fmt.Errorf("获取 SHA256 校验文件失败: %w", parseErr))
 	}
+	expectedHash := exp
+	if !strings.EqualFold(actualHash, expectedHash) {
+		_ = os.Remove(targetPath)
+		return m.failState(fmt.Errorf("更新包 SHA256 校验失败（期望 %s，实际 %s），已自动丢弃", expectedHash[:12], actualHash[:12]))
+	}
+	verified := true
 
 	stagedDir := ""
 	if mode == InstallModeReleaseZip {
@@ -1276,11 +1278,7 @@ func (m *Manager) downloadReleaseAsset(ctx context.Context) (State, error) {
 	m.state.StagedDir = stagedDir
 	m.state.SHA256Expected = expectedHash
 	m.state.SHA256Verified = verified
-	if verified {
-		m.state.StatusMessage = fmt.Sprintf("v%s 已下载并通过 SHA256 校验，点击「立即安装并重启」完成升级", ver)
-	} else {
-		m.state.StatusMessage = fmt.Sprintf("v%s 更新包已就绪，点击「立即安装并重启」完成升级", ver)
-	}
+	m.state.StatusMessage = fmt.Sprintf("v%s 已下载并通过 SHA256 校验，点击「立即安装并重启」完成升级", ver)
 	m.emitLocked()
 	st := m.state
 	m.mu.Unlock()
@@ -1410,12 +1408,36 @@ func parseSHA256ForAsset(content, assetName string) (string, error) {
 	return "", fmt.Errorf("校验文件中未找到 %s 对应的 SHA256 记录", assetName)
 }
 
+type zipExtractLimits struct {
+	maxFiles            int
+	maxTotalBytes       int64
+	maxSingleFileBytes  int64
+	maxCompressionRatio int64
+	ratioCheckMinBytes  int64
+}
+
+var defaultZipExtractLimits = zipExtractLimits{
+	maxFiles:            2000,
+	maxTotalBytes:       512 << 20, // 512 MiB total extracted size
+	maxSingleFileBytes:  128 << 20, // 128 MiB per file
+	maxCompressionRatio: 100,       // Block >100:1 zip bombs on files >= 1 MiB
+	ratioCheckMinBytes:  1 << 20,   // 1 MiB threshold for compression ratio guard
+}
+
 func safeExtractZip(zipPath, destDir string) error {
+	return safeExtractZipWithLimits(zipPath, destDir, defaultZipExtractLimits)
+}
+
+func safeExtractZipWithLimits(zipPath, destDir string, limits zipExtractLimits) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+
+	if limits.maxFiles > 0 && len(r.File) > limits.maxFiles {
+		return fmt.Errorf("更新压缩包条目数 (%d) 超出安全上限 (%d)", len(r.File), limits.maxFiles)
+	}
 
 	cleanDest := filepath.Clean(destDir)
 	if err := os.MkdirAll(cleanDest, 0o755); err != nil {
@@ -1424,7 +1446,11 @@ func safeExtractZip(zipPath, destDir string) error {
 	destPrefix := cleanDest + string(os.PathSeparator)
 
 	var extractedFiles int
+	var totalBytes int64
 	for _, f := range r.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("更新压缩包包含禁止的符号链接: %s", f.Name)
+		}
 		rel := strings.TrimLeft(filepath.ToSlash(f.Name), "/")
 		if rel == "" || strings.Contains(rel, "..") {
 			return fmt.Errorf("更新压缩包包含非法路径: %s", f.Name)
@@ -1439,6 +1465,16 @@ func safeExtractZip(zipPath, destDir string) error {
 			}
 			continue
 		}
+		if limits.maxFiles > 0 && extractedFiles+1 > limits.maxFiles {
+			return fmt.Errorf("更新压缩包文件数超出安全上限 (%d)", limits.maxFiles)
+		}
+		if limits.maxSingleFileBytes > 0 && f.UncompressedSize64 > uint64(limits.maxSingleFileBytes) {
+			return fmt.Errorf("更新压缩包内文件 %s 体积超出单文件上限", f.Name)
+		}
+		if limits.maxTotalBytes > 0 && f.UncompressedSize64 > uint64(limits.maxTotalBytes-totalBytes) {
+			return fmt.Errorf("更新压缩包解压总大小超出安全上限 (%d MB)", limits.maxTotalBytes>>20)
+		}
+
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
@@ -1451,14 +1487,46 @@ func safeExtractZip(zipPath, destDir string) error {
 			rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, 512<<20))
+
+		// Compute effective per-file copy cap so spoofed ZIP headers cannot bypass limits.
+		capBytes := limits.maxSingleFileBytes
+		if limits.maxTotalBytes > 0 {
+			remain := limits.maxTotalBytes - totalBytes
+			if capBytes <= 0 || remain < capBytes {
+				capBytes = remain
+			}
+		}
+		var written int64
+		var copyErr error
+		if capBytes > 0 {
+			written, copyErr = io.Copy(out, io.LimitReader(rc, capBytes+1))
+		} else {
+			written, copyErr = io.Copy(out, rc)
+		}
 		closeErr := out.Close()
 		rc.Close()
 		if copyErr != nil {
+			_ = os.Remove(target)
 			return copyErr
 		}
 		if closeErr != nil {
+			_ = os.Remove(target)
 			return closeErr
+		}
+		if limits.maxSingleFileBytes > 0 && written > limits.maxSingleFileBytes {
+			_ = os.Remove(target)
+			return fmt.Errorf("更新压缩包内文件 %s 实际解压体积超出单文件上限", f.Name)
+		}
+		totalBytes += written
+		if limits.maxTotalBytes > 0 && totalBytes > limits.maxTotalBytes {
+			_ = os.Remove(target)
+			return fmt.Errorf("更新压缩包实际解压总大小超出安全上限 (%d MB)", limits.maxTotalBytes>>20)
+		}
+		if limits.maxCompressionRatio > 0 && written >= limits.ratioCheckMinBytes {
+			if f.CompressedSize64 == 0 || written/int64(f.CompressedSize64) > limits.maxCompressionRatio {
+				_ = os.Remove(target)
+				return fmt.Errorf("更新压缩包内文件 %s 压缩比异常（疑似 Zip Bomb），已拦截", f.Name)
+			}
 		}
 		extractedFiles++
 	}
@@ -1484,6 +1552,10 @@ func (m *Manager) PrepareApplyAndLaunch(currentPID int, exePath string) error {
 	if st.Status != StatusReady {
 		m.mu.Unlock()
 		return errors.New("更新尚未就绪，请先下载或构建更新")
+	}
+	if (st.InstallMode == InstallModeReleaseExe || st.InstallMode == InstallModeReleaseZip) && !st.SHA256Verified {
+		m.mu.Unlock()
+		return errors.New("更新包未通过 SHA256 完整性校验，拒绝安装")
 	}
 	m.state.Status = StatusApplying
 	m.state.StatusMessage = "正在退出旧版本并应用更新，稍后自动重启..."
