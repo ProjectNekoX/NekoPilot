@@ -37,7 +37,7 @@ const (
 	githubAPIHost        = "api.github.com"
 	githubWebHost        = "github.com"
 	DefaultRepoSlug      = "ProjectNekoX/NekoPilot"
-	FallbackVersion      = "0.9.4"
+	FallbackVersion      = "0.9.5"
 	BackgroundCheckEvery = 6 * time.Hour
 )
 

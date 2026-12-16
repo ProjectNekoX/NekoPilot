@@ -6,7 +6,7 @@
 
 **安全可控的本地电脑操控 MCP 服务器与 Windows 原生桌面控制端**
 
-[![Version](https://img.shields.io/badge/VERSION-v0.9.4-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
+[![Version](https://img.shields.io/badge/VERSION-v0.9.5-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
 [![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-8EC5FC?style=for-the-badge&labelColor=555555)](#环境要求)
 [![Python](https://img.shields.io/badge/PYTHON-3.11%2B-A7F3D0?style=for-the-badge&logo=python&logoColor=white&labelColor=555555)](server/pyproject.toml)
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
@@ -284,7 +284,7 @@ cd desktop
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
 - **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交后按文件清单 + Diff 行分片双层懒加载，支持路径搜索与图片对比）。
-- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.4`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
+- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.5`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
@@ -309,7 +309,7 @@ cd desktop
 NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
-│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.4)
+│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.5)
 │   ├── src/nekopilot/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
@@ -338,7 +338,7 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（91 passed, 2 skipped）
+# 运行 Python 后端单元测试（95 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
 # 运行 Go 桌面端单元测试与静态检查
@@ -355,6 +355,13 @@ npm test
 ---
 
 ## 版本记录
+
+### v0.9.5
+- **一键本地 Python 引擎初始化与便携完整包**：新增 `internal/bootstrap` 运行时检测与前端 `EnvBootstrapModal` 一键初始化向导，支持便携内置运行时、`server/.venv`（`uv`/`pip`）与独立 `uv` 自动拉取 Python 3.11 三种策略（支持国内 PyPI 镜像加速与 `.cache` 统一目录）；`desktop/build.ps1` 与 GitHub Actions 新增 `-Portable` 便携完整包构建与导入冒烟校验，仓库补充 MIT `LICENSE`。
+- **双配色四主题与文档预览焕新**：新增「**海盐天青**」（浅色海盐青 / 深色星海夜）全新配色方案与专属图标立绘资源，与「**樱花暮玫**」（浅色樱花粉 / 深色暮玫夜）组成双配色四主题体系，支持顶栏与设置页一键切换；README 新增脱敏双主题控制端高清预览图。
+- **时间受限签名设备凭据与强制 Ed25519 发布签名**：升级为 v2 时间受限 HMAC-SHA256 签名设备凭据（`device_proof_ttl_sec` 默认 30 天，支持 `X-Device-Proof` 与 `HttpOnly` Cookie 滑动续期及明文 `X-Device-Id` 防伪造隔离）；新增 `desktop/cmd/nekosign` 与自动更新器 `SHA256SUMS.txt` Ed25519 强制验签及 UI 验签徽标，CI 标签发布强制校验签名。
+- **安全加固与前端分包提速**：自动更新器强制校验 SHA256 并加入 ZIP 解压防爆护栏（文件数/总体积/单文件上限、Zip Bomb 压缩比检测与符号链接拦截）；`filesystem` 模块新增句柄真实路径校验（`GetFinalPathNameByHandleW`）、有界读写、路径级锁、`O_EXCL` 排他创建与 `fs_edit_file` 外部修改检测以防御 TOCTOU；前端页面与弹窗全面 `React.lazy` + `Suspense` 懒加载并配置 Vite `manualChunks` 分包（主入口包体积由 504 kB 降至 95 kB）。
+- **网页端额度监控智能加速与持久化缓存**：Gemini 额度监控升级逐跳重定向 Cookie 合并与浏览器指纹头，消除 `/sorry` 重定向循环；新增 `SNlM0e/bl` 缓存直连 `batchexecute` RPC 快路径、异常指数退避与 8 分钟后台 `RotateCookies` 保活，并将上次成功快照持久化至 `.cache/webquota_cache.json`（`0600`）以支持离线/降级动态倒计时展示。
 
 ### v0.9.4
 - **原生 CDP 浏览器自动化模块 (`browser`)**：零重依赖直连本机 Edge/Chrome DevTools Protocol，新增 12 个 `browser_*` 工具（标签页管理、导航、`@eN` 语义快照、静默截图与视觉分析、点击/输入/选择/滚屏/等待、无弹窗上传、`eval_js` 与控制台/网络日志诊断），内置 `BrowserGuard` 域名策略并永久封禁 `127.0.0.1:8766` 本地管理面。

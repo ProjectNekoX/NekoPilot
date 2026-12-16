@@ -544,6 +544,18 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 func CuratedReleases() []ReleaseEntry {
 	return []ReleaseEntry{
 		{
+			Version: "0.9.5",
+			Date:    "2026-12",
+			Title:   "一键引擎初始化、便携完整包、双配色四主题、Ed25519 发布签名与安全性能加固",
+			Highlights: []string{
+				"新增本地 Python 引擎一键初始化向导（internal/bootstrap + EnvBootstrapModal），支持便携内置运行时、uv/pip 创建 .venv 与独立受管 Python 3.11 三策略，内置国内镜像加速与 .cache 统一缓存目录；桌面构建脚本与 CI 新增 -Portable 便携完整包，并补充 MIT 开源协议",
+				"新增「海盐天青」全新配色方案（浅色海盐青 / 深色星海夜）与专属图标立绘资源，与「樱花暮玫」（浅色樱花粉 / 深色暮玫夜）组成双配色四主题体系，支持顶栏与设置页一键切换，README 同步新增脱敏双主题控制端预览图",
+				"升级 v2 时间受限 HMAC-SHA256 签名设备凭据（默认 30 天滑动续期，支持 X-Device-Proof 与 HttpOnly Cookie 及明文 X-Device-Id 防伪造隔离）；新增 desktop/cmd/nekosign 与自动更新器 SHA256SUMS.txt Ed25519 强制验签及前端验签徽标",
+				"安全与性能深度加固：自动更新器强制校验 SHA256 与 ZIP 解压防爆护栏（文件数/体积/压缩比/符号链接限制）；filesystem 模块引入句柄真实路径校验、有界读写、路径锁与外部修改检测防御 TOCTOU；前端路由弹窗全面 React.lazy 懒加载与 Vite manualChunks 分包（主包体积 504 kB → 95 kB）",
+				"网页端额度监控升级 Gemini 逐跳重定向 Cookie 合并、SNlM0e/bl 缓存直连 batchexecute RPC 快路径、8 分钟后台 RotateCookies 保活及 .cache/webquota_cache.json 持久化降级快照",
+			},
+		},
+		{
 			Version: "0.9.4",
 			Date:    "2026-12",
 			Title:   "原生浏览器自动化、深色 OCR 自适应、批量 GUI 操控与大提交懒加载",
@@ -669,7 +681,7 @@ func GetRepoCommits(dir string, limit int) []GitCommitSummary {
 func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	res := AppChangelog{
-		CurrentVersion: "0.9.4",
+		CurrentVersion: "0.9.5",
 		RepoDir:        cleanDir,
 		Releases:       CuratedReleases(),
 		Commits:        []GitCommitSummary{},

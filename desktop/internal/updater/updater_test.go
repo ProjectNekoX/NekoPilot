@@ -447,10 +447,10 @@ func TestDownloadEd25519SignatureVerification(t *testing.T) {
 	pubHex := hex.EncodeToString(pub)
 
 	zipPayload := makeZipBytes(t, map[string]string{
-		"NekoPilot-0.9.5/NekoPilot.exe": "signed-binary-bytes",
+		"NekoPilot-9.9.9/NekoPilot.exe": "signed-binary-bytes",
 	})
 	sum := sha256.Sum256(zipPayload)
-	sumsBody := []byte(hex.EncodeToString(sum[:]) + "  NekoPilot-0.9.5-windows-amd64.zip\n")
+	sumsBody := []byte(hex.EncodeToString(sum[:]) + "  NekoPilot-9.9.9-windows-amd64.zip\n")
 	validSigHex := hex.EncodeToString(ed25519.Sign(priv, sumsBody))
 	badSigHex := strings.Repeat("b", 128)
 
@@ -461,8 +461,8 @@ func TestDownloadEd25519SignatureVerification(t *testing.T) {
 		case "/repos/ProjectNekoX/NekoPilot/releases/latest":
 			assets := []githubAsset{
 				{
-					Name:               "NekoPilot-0.9.5-windows-amd64.zip",
-					BrowserDownloadURL: srvURL + "/download/NekoPilot-0.9.5-windows-amd64.zip",
+					Name:               "NekoPilot-9.9.9-windows-amd64.zip",
+					BrowserDownloadURL: srvURL + "/download/NekoPilot-9.9.9-windows-amd64.zip",
 					Size:               int64(len(zipPayload)),
 				},
 				{
@@ -479,10 +479,10 @@ func TestDownloadEd25519SignatureVerification(t *testing.T) {
 				})
 			}
 			_ = json.NewEncoder(w).Encode(githubRelease{
-				TagName: "v0.9.5",
+				TagName: "v9.9.9",
 				Assets:  assets,
 			})
-		case "/download/NekoPilot-0.9.5-windows-amd64.zip":
+		case "/download/NekoPilot-9.9.9-windows-amd64.zip":
 			_, _ = w.Write(zipPayload)
 		case "/download/SHA256SUMS.txt":
 			_, _ = w.Write(sumsBody)

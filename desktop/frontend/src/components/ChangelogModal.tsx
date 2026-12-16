@@ -90,7 +90,7 @@ export default function ChangelogModal({
                   className="mono rounded-full px-2 py-0.5 text-[10.5px] font-bold"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  v{data?.current_version || '0.9.4'}
+                  v{data?.current_version || '0.9.5'}
                 </span>
               </div>
               <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--muted)' }}>
