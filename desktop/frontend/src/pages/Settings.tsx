@@ -13,7 +13,7 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react'
-import type { CacheStats, DesktopSettings, UpdateState } from '../types'
+import type { CacheStats, DesktopSettings, ThemePalette, UpdateState } from '../types'
 import { backend } from '../wailsBridge'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 import VisionBridgeCard from '../components/VisionBridgeCard'
@@ -33,9 +33,11 @@ function formatBytes(bytes: number): string {
 
 interface Props {
   theme: 'light' | 'dark'
+  palette: ThemePalette
   updateState: UpdateState | null
   onUpdateStateChange: (st: UpdateState) => void
   onChangeTheme: (t: 'light' | 'dark') => void
+  onChangePalette: (p: ThemePalette) => void
   onRefresh: () => void
   onNotify: (type: 'ok' | 'err', text: string) => void
 }
@@ -65,9 +67,11 @@ function PillSwitch({
 
 export default function Settings({
   theme,
+  palette,
   updateState,
   onUpdateStateChange,
   onChangeTheme,
+  onChangePalette,
   onRefresh,
   onNotify,
 }: Props) {
@@ -361,19 +365,50 @@ export default function Settings({
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
-          <div className="neko-subbox flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 text-xs lg:col-span-5">
-            <span className="font-semibold">界面色彩主题</span>
-            <div className="neko-modes">
-              <button aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
-                <Sun className="mr-1 inline h-3 w-3" /> 浅色樱花粉
-              </button>
-              <button aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
-                <Moon className="mr-1 inline h-3 w-3" /> 深色暮玫夜
-              </button>
+          <div className="neko-subbox flex flex-col justify-between gap-2 px-3.5 py-2.5 text-xs lg:col-span-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold">配色方案</span>
+              <div className="neko-modes">
+                <button
+                  type="button"
+                  aria-pressed={palette === 'sakura'}
+                  onClick={() => onChangePalette('sakura')}
+                >
+                  <span
+                    className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
+                    style={{ background: 'linear-gradient(135deg, #e2588d, #c084fc)' }}
+                  />
+                  樱花暮玫
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={palette === 'azure'}
+                  onClick={() => onChangePalette('azure')}
+                >
+                  <span
+                    className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
+                    style={{ background: 'linear-gradient(135deg, #0d8de8, #16b8c4)' }}
+                  />
+                  海盐天青
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold">明暗模式</span>
+              <div className="neko-modes">
+                <button type="button" aria-pressed={theme === 'light'} onClick={() => onChangeTheme('light')}>
+                  <Sun className="mr-1 inline h-3 w-3" />{' '}
+                  {palette === 'azure' ? '浅色海盐青' : '浅色樱花粉'}
+                </button>
+                <button type="button" aria-pressed={theme === 'dark'} onClick={() => onChangeTheme('dark')}>
+                  <Moon className="mr-1 inline h-3 w-3" />{' '}
+                  {palette === 'azure' ? '深色星海夜' : '深色暮玫夜'}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs lg:col-span-7">
+          <div className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs lg:col-span-6">
             <div className="min-w-0 flex-1">
               <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
                 统一缓存根目录 (WebView2 / Temp / PyCache)

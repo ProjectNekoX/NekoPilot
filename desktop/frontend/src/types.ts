@@ -1,3 +1,6 @@
+export type ThemeMode = 'light' | 'dark'
+export type ThemePalette = 'sakura' | 'azure'
+
 export interface ServerConfig {
   host: string
   port: number

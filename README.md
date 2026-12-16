@@ -14,6 +14,21 @@
 
 让云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）与本地客户端，以**严格沙箱、可审计、可一键急停**的方式安全调用本机文件系统、终端命令、窗口 GUI/OCR、系统进程与原生浏览器自动化能力。
 
+<br />
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/console-sakura-light.webp" alt="NekoPilot 樱花暮玫主题控制端" width="100%" /><br />
+      <sub><b>樱花暮玫</b>（浅色樱花粉 / 深色暮玫夜）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/console-azure-light.webp" alt="NekoPilot 海盐天青主题控制端" width="100%" /><br />
+      <sub><b>海盐天青</b>（浅色海盐青 / 深色星海夜）</sub>
+    </td>
+  </tr>
+</table>
+
 </div>
 
 ---
@@ -37,7 +52,7 @@
   - **原子写入与统一软删除**：`fs_write_file` 与 `fs_edit_file` 均采用同目录临时文件 + `fsync` + `os.replace` 原子替换；无论严格模式还是 Turbo 模式，开启 `soft_delete` 后删除均移入 `.mcp_trash` 或 `.cache/trash`（附原路径 `.meta.json` 元数据）。
   - **深度脱敏与进程隐私保护**：审计日志递归脱敏嵌套参数及文本内嵌凭据；`sys_list_processes` 即使在 Turbo 模式下也不自动暴露进程命令行，显式开启 `expose_process_cmdline` 后仍会对敏感参数自动打码。
 - **Wails v2 原生桌面控制端**：
-  - 无边框毛玻璃双主题 UI（浅色樱花粉 / 深色暮玫夜），支持最小化系统托盘、全局毛玻璃悬停提示、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
+  - 无边框毛玻璃双配色四主题 UI（**樱花暮玫**：浅色樱花粉 / 深色暮玫夜；**海盐天青**：浅色海盐青 / 深色星海夜，支持顶栏与设置页一键切换），支持最小化系统托盘、全局毛玻璃悬停提示、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
   - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控、默认浏览器一键剪贴板捕获与 OAuth 缺模块重授权提醒）、沙箱策略编辑器、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 大提交双层懒加载）、结构化引擎运行日志台与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
 
 ---

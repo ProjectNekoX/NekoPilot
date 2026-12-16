@@ -17,6 +17,7 @@ import {
   Loader2,
   Minus,
   Moon,
+  Palette,
   Settings as SettingsIcon,
   ShieldAlert,
   ShieldCheck,
@@ -37,6 +38,7 @@ import type {
   EngineState,
   HealthSnapshot,
   RuntimeEnvStatus,
+  ThemePalette,
   TunnelStatus,
   UpdateState,
 } from './types'
@@ -104,6 +106,10 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = window.localStorage.getItem('nekopilot_theme')
     return saved === 'dark' ? 'dark' : 'light'
+  })
+  const [palette, setPalette] = useState<ThemePalette>(() => {
+    const saved = window.localStorage.getItem('nekopilot_palette')
+    return saved === 'azure' ? 'azure' : 'sakura'
   })
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     return window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1'
@@ -239,6 +245,11 @@ export default function App() {
       backend.setUITheme(theme).catch(() => {})
     }
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-palette', palette)
+    window.localStorage.setItem('nekopilot_palette', palette)
+  }, [palette])
 
   useEffect(() => {
     if (engineState.running && backend.isAvailable()) {
@@ -747,7 +758,7 @@ export default function App() {
       {/* Persistent NekoRelay-style Left Sidebar with Masked Character Art */}
       <header className="neko-sidebar">
         <div className="neko-brand">
-          <img src="/mark.png" alt="NekoPilot" />
+          <img src={palette === 'azure' ? '/azure-mark.png' : '/mark.png'} alt="NekoPilot" />
           <div className="neko-brand-lockup">
             <b>NekoPilot</b>
             <span className="neko-brand-word">MCP CONTROL</span>
@@ -986,8 +997,24 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setPalette((p) => (p === 'sakura' ? 'azure' : 'sakura'))}
+              data-tooltip={palette === 'sakura' ? '切换为海盐天青配色' : '切换为樱花暮玫配色'}
+              aria-label="切换配色方案"
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              data-tooltip={theme === 'light' ? '切换为深色星夜模式' : '切换为浅色晴空模式'}
+              data-tooltip={
+                theme === 'light'
+                  ? palette === 'azure'
+                    ? '切换为深色星海夜'
+                    : '切换为深色暮玫夜'
+                  : palette === 'azure'
+                    ? '切换为浅色海盐青'
+                    : '切换为浅色樱花粉'
+              }
               aria-label="切换明暗主题"
             >
               {theme === 'light' ? (
@@ -1126,9 +1153,11 @@ export default function App() {
               {tab === 'settings' && (
                 <Settings
                   theme={theme}
+                  palette={palette}
                   updateState={updateState}
                   onUpdateStateChange={setUpdateState}
                   onChangeTheme={setTheme}
+                  onChangePalette={setPalette}
                   onRefresh={refreshAll}
                   onNotify={notify}
                 />
