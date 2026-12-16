@@ -401,3 +401,123 @@ func TestGeminiExpiredSessionDetectionAndCookieRotation(t *testing.T) {
 		t.Fatalf("expected persisted rotated cookie %q, got %q", merged, savedEnv[EnvGeminiCookie])
 	}
 }
+
+func TestGeminiSmartRedirectExemptionAndFastPathRPC(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	usageHits := 0
+	sorryHits := 0
+	rpcHits := 0
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/usage":
+			usageHits++
+			// Simulate Google's real /sorry -> GOOGLE_ABUSE_EXEMPTION redirect dance on first hit
+			if !strings.Contains(r.Header.Get("Cookie"), "GOOGLE_ABUSE_EXEMPTION=ex-ok-1") {
+				http.Redirect(w, r, srv.URL+"/sorry/index?continue=/usage", http.StatusFound)
+				return
+			}
+			_, _ = w.Write([]byte(`<html><script>{"SNlM0e":"cached_at_123","cfb2h":"bl_test_42"}</script></html>`))
+		case "/sorry/index":
+			sorryHits++
+			http.SetCookie(w, &http.Cookie{
+				Name:  "GOOGLE_ABUSE_EXEMPTION",
+				Value: "ex-ok-1",
+				Path:  "/",
+			})
+			http.Redirect(w, r, srv.URL+"/usage?google_abuse=ok", http.StatusFound)
+		case "/_/BardChatUi/data/batchexecute":
+			rpcHits++
+			if !strings.Contains(r.Header.Get("Cookie"), "GOOGLE_ABUSE_EXEMPTION=ex-ok-1") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if err := r.ParseForm(); err != nil || r.FormValue("at") != "cached_at_123" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			inner := `[2,[[1800,0.25,1,[[1797443288,0]],null,null,2400],[40000,0.125,2,[[1797850088,0]],null,null,48384]],false]`
+			frame, _ := json.Marshal([]any{[]any{"wrb.fr", "jSf9Qc", inner}})
+			_, _ = w.Write([]byte(")]}'\n\n" + string(frame)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	envPath := filepath.Join(tmp, ".env")
+	cachePath := filepath.Join(tmp, "webquota_cache.json")
+	mgr := New(envPath)
+	mgr.homeDir = tmp
+	mgr.nowFn = func() time.Time { return now }
+	mgr.endpoints.GeminiWebBase = srv.URL
+	mgr.SetCachePath(cachePath)
+
+	cookie := "__Secure-1PSID=psid-smart; __Secure-1PSIDTS=ts-smart"
+	_, err := mgr.SaveCredentials(CredentialsUpdate{GeminiCookie: &cookie})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1st FetchAll: traverses /usage -> /sorry/index -> Set-Cookie GOOGLE_ABUSE_EXEMPTION -> /usage -> RPC
+	snap1 := mgr.FetchAll(context.Background(), true)
+	gm1 := snap1.Providers[2]
+	if gm1.Status != "ok" || gm1.FiveHour == nil || gm1.FiveHour.UsedPercent != 25.0 || gm1.Weekly == nil || gm1.Weekly.UsedPercent != 12.5 {
+		t.Fatalf("expected ok after redirect exemption, got %+v", gm1)
+	}
+	if sorryHits != 1 || usageHits != 2 || rpcHits != 1 {
+		t.Fatalf("unexpected hit counts after 1st fetch: sorry=%d usage=%d rpc=%d", sorryHits, usageHits, rpcHits)
+	}
+	if !strings.Contains(mgr.loadEnvValues()[EnvGeminiCookie], "GOOGLE_ABUSE_EXEMPTION=ex-ok-1") {
+		t.Fatalf("expected GOOGLE_ABUSE_EXEMPTION persisted to .env, got %q", mgr.loadEnvValues()[EnvGeminiCookie])
+	}
+
+	// 2nd FetchAll (force): should use cached SNlM0e + bl to call batchexecute RPC directly WITHOUT hitting /usage HTML!
+	snap2 := mgr.FetchAll(context.Background(), true)
+	if snap2.Providers[2].Status != "ok" {
+		t.Fatalf("expected 2nd fetch ok, got %+v", snap2.Providers[2])
+	}
+	if usageHits != 2 || rpcHits != 2 {
+		t.Fatalf("expected fast-path RPC without extra /usage HTML hit: usage=%d rpc=%d", usageHits, rpcHits)
+	}
+
+	// 3rd check: simulate app restart with a brand-new Manager pointing to same disk cache + /sorry loop server
+	brokenCalls := 0
+	brokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		brokenCalls++
+		http.Redirect(w, r, "/sorry/index?loop=1", http.StatusFound)
+	}))
+	defer brokenSrv.Close()
+
+	mgr2 := New(envPath)
+	mgr2.homeDir = tmp
+	curNow := now.Add(10 * time.Minute)
+	mgr2.nowFn = func() time.Time { return curNow }
+	mgr2.endpoints.GeminiWebBase = brokenSrv.URL
+	mgr2.SetCachePath(cachePath)
+
+	snap3 := mgr2.FetchAll(context.Background(), false)
+	gm3 := snap3.Providers[2]
+	if gm3.Status != "stale" {
+		t.Fatalf("expected stale snapshot from disk cache after restart + failure, got %+v", gm3)
+	}
+	if gm3.FiveHour == nil || gm3.FiveHour.UsedPercent != 25.0 || len(gm3.Windows) != 2 {
+		t.Fatalf("expected cached windows preserved on stale fallback, got %+v", gm3)
+	}
+	if !strings.Contains(gm3.Error, "风控") {
+		t.Fatalf("expected concise challenge error message, got %q", gm3.Error)
+	}
+
+	// 4th check: 6 minutes later (cacheTTL expired, still inside 15m backoff) -> should NOT hit brokenSrv at all, still serve stale
+	callsBeforeCooldown := brokenCalls
+	curNow = curNow.Add(6 * time.Minute)
+	snap4 := mgr2.FetchAll(context.Background(), false)
+	if brokenCalls != callsBeforeCooldown {
+		t.Fatalf("expected cooldown to skip remote calls, but brokenCalls increased %d -> %d", callsBeforeCooldown, brokenCalls)
+	}
+	if snap4.Providers[2].Status != "stale" || !strings.Contains(snap4.Providers[2].Error, "冷却中") {
+		t.Fatalf("expected stale + cooldown notice, got %+v", snap4.Providers[2])
+	}
+}

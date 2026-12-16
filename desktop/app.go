@@ -199,6 +199,12 @@ func (a *App) startup(ctx context.Context) {
 	// Initialize app updater and start delayed/periodic background check loop
 	updMgr := a.ensureUpdater()
 	updMgr.StartBackgroundLoop(bgCtx)
+
+	// Configure persistent on-disk quota snapshot cache & silent Gemini Cookie keep-alive
+	if a.quota != nil {
+		a.quota.SetCachePath(filepath.Join(a.CacheDir(), "webquota_cache.json"))
+		a.quota.StartKeepAlive(bgCtx)
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {

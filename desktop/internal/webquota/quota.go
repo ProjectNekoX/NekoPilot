@@ -118,15 +118,18 @@ func defaultEndpoints() Endpoints {
 type Manager struct {
 	mu        sync.Mutex
 	envPath   string
+	cachePath string
 	homeDir   string
 	client    *http.Client
 	endpoints Endpoints
 	cacheTTL  time.Duration
 	nowFn     func() time.Time
 
-	lastSnapshot *QuotaSnapshot
-	lastFetched  time.Time
-	lastGood     map[string]ProviderQuota
+	lastSnapshot     *QuotaSnapshot
+	lastFetched      time.Time
+	lastGood         map[string]ProviderQuota
+	geminiTokenCache geminiSessionCache
+	geminiBackoff    geminiBackoffState
 
 	authMu     sync.Mutex
 	authCancel context.CancelFunc
@@ -285,6 +288,11 @@ func (m *Manager) SaveCredentials(upd CredentialsUpdate) (CredentialStatus, erro
 	m.mu.Lock()
 	m.lastSnapshot = nil
 	m.lastFetched = time.Time{}
+	if upd.GeminiCookie != nil {
+		m.geminiBackoff = geminiBackoffState{}
+		m.geminiTokenCache = geminiSessionCache{}
+		m.saveDiskCacheLocked()
+	}
 	m.mu.Unlock()
 
 	return m.GetCredentialStatus(), nil
@@ -296,6 +304,7 @@ func (m *Manager) ClearProviderCredentials(provider string) (CredentialStatus, e
 	case "claude":
 		m.mu.Lock()
 		delete(m.lastGood, "claude")
+		m.saveDiskCacheLocked()
 		m.mu.Unlock()
 		return m.SaveCredentials(CredentialsUpdate{
 			ClaudeSessionKey: &empty,
@@ -304,6 +313,7 @@ func (m *Manager) ClearProviderCredentials(provider string) (CredentialStatus, e
 	case "chatgpt":
 		m.mu.Lock()
 		delete(m.lastGood, "chatgpt")
+		m.saveDiskCacheLocked()
 		m.mu.Unlock()
 		return m.SaveCredentials(CredentialsUpdate{
 			ChatGPTToken:     &empty,
@@ -312,6 +322,9 @@ func (m *Manager) ClearProviderCredentials(provider string) (CredentialStatus, e
 	case "gemini":
 		m.mu.Lock()
 		delete(m.lastGood, "gemini")
+		m.geminiTokenCache = geminiSessionCache{}
+		m.geminiBackoff = geminiBackoffState{}
+		m.saveDiskCacheLocked()
 		m.mu.Unlock()
 		return m.SaveCredentials(CredentialsUpdate{
 			GeminiCookie: &empty,
@@ -329,6 +342,9 @@ func (m *Manager) FetchAll(ctx context.Context, force bool) QuotaSnapshot {
 		snap.Cached = true
 		m.mu.Unlock()
 		return snap
+	}
+	if force {
+		m.geminiBackoff = geminiBackoffState{}
 	}
 	m.mu.Unlock()
 
@@ -351,27 +367,33 @@ func (m *Manager) FetchAll(ctx context.Context, force bool) QuotaSnapshot {
 	}()
 	go func() {
 		defer wg.Done()
-		pCtx, cancel := context.WithTimeout(ctx, defaultReqTimeout)
+		pCtx, cancel := context.WithTimeout(ctx, defaultReqTimeout+8*time.Second)
 		defer cancel()
-		results[2] = m.fetchGemini(pCtx, env)
+		results[2] = m.fetchGeminiWithForce(pCtx, env, force)
 	}()
 	wg.Wait()
 
 	m.mu.Lock()
+	diskDirty := false
 	for i := range results {
 		p := results[i]
 		if p.Status == "ok" {
-			m.lastGood[p.Provider] = p
+			m.lastGood[p.Provider] = cloneProviderQuota(p, now)
+			diskDirty = true
 		} else if p.Status == "error" {
 			if prev, ok := m.lastGood[p.Provider]; ok {
-				prev.Status = "stale"
-				prev.Error = p.Error
-				prev.Hint = p.Hint
-				prev.ManualSet = p.ManualSet
-				prev.AutoDetected = p.AutoDetected
-				results[i] = prev
+				stale := cloneProviderQuota(prev, now)
+				stale.Status = "stale"
+				stale.Error = p.Error
+				stale.Hint = p.Hint
+				stale.ManualSet = p.ManualSet
+				stale.AutoDetected = p.AutoDetected
+				results[i] = stale
 			}
 		}
+	}
+	if diskDirty {
+		m.saveDiskCacheLocked()
 	}
 	snap := QuotaSnapshot{
 		Providers: results,
@@ -386,6 +408,29 @@ func (m *Manager) FetchAll(ctx context.Context, force bool) QuotaSnapshot {
 	return snap
 }
 
+func cloneProviderQuota(p ProviderQuota, now time.Time) ProviderQuota {
+	cp := p
+	if len(p.Windows) > 0 {
+		wins := make([]QuotaWindow, len(p.Windows))
+		for i, w := range p.Windows {
+			w.ResetInSec = recomputeResetIn(w.ResetsAt, w.ResetInSec, now)
+			wins[i] = w
+		}
+		cp.Windows = wins
+	}
+	if p.FiveHour != nil {
+		w := *p.FiveHour
+		w.ResetInSec = recomputeResetIn(w.ResetsAt, w.ResetInSec, now)
+		cp.FiveHour = &w
+	}
+	if p.Weekly != nil {
+		w := *p.Weekly
+		w.ResetInSec = recomputeResetIn(w.ResetsAt, w.ResetInSec, now)
+		cp.Weekly = &w
+	}
+	return cp
+}
+
 func cloneSnapshot(s QuotaSnapshot, now time.Time) QuotaSnapshot {
 	out := QuotaSnapshot{
 		Providers: make([]ProviderQuota, len(s.Providers)),
@@ -393,18 +438,7 @@ func cloneSnapshot(s QuotaSnapshot, now time.Time) QuotaSnapshot {
 		Cached:    s.Cached,
 	}
 	for i, p := range s.Providers {
-		cp := p
-		if p.FiveHour != nil {
-			w := *p.FiveHour
-			w.ResetInSec = recomputeResetIn(w.ResetsAt, w.ResetInSec, now)
-			cp.FiveHour = &w
-		}
-		if p.Weekly != nil {
-			w := *p.Weekly
-			w.ResetInSec = recomputeResetIn(w.ResetsAt, w.ResetInSec, now)
-			cp.Weekly = &w
-		}
-		out.Providers[i] = cp
+		out.Providers[i] = cloneProviderQuota(p, now)
 	}
 	return out
 }
@@ -1104,6 +1138,10 @@ var (
 )
 
 func (m *Manager) fetchGemini(ctx context.Context, env map[string]string) ProviderQuota {
+	return m.fetchGeminiWithForce(ctx, env, true)
+}
+
+func (m *Manager) fetchGeminiWithForce(ctx context.Context, env map[string]string, force bool) ProviderQuota {
 	now := m.nowFn()
 	cookieRaw := env[EnvGeminiCookie]
 	hasManual := cookieRaw != ""
@@ -1126,7 +1164,7 @@ func (m *Manager) fetchGemini(ctx context.Context, env map[string]string) Provid
 
 	var firstErr error
 	if hasManual {
-		q, err := m.fetchGeminiWeb(ctx, cookieRaw, base, now)
+		q, err := m.fetchGeminiWebSmart(ctx, cookieRaw, base, now, force)
 		if err == nil {
 			return q
 		}
@@ -1261,159 +1299,7 @@ func (m *Manager) rotateGeminiGoogleCookies(ctx context.Context, cookieHeader st
 }
 
 func (m *Manager) fetchGeminiWeb(ctx context.Context, cookieRaw string, base ProviderQuota, now time.Time) (ProviderQuota, error) {
-	cookieHeader := strings.TrimSpace(cookieRaw)
-	if !strings.Contains(cookieHeader, "=") {
-		cookieHeader = "__Secure-1PSID=" + cookieHeader
-	}
-	cookieDirty := false
-	webBase := strings.TrimRight(m.endpoints.GeminiWebBase, "/")
-
-	fetchPage := func(path string) (string, string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, webBase+path, nil)
-		if err != nil {
-			return "", "", err
-		}
-		req.Header.Set("Cookie", cookieHeader)
-		req.Header.Set("User-Agent", browserUA)
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-
-		resp, err := m.client.Do(req)
-		if err != nil {
-			return "", "", err
-		}
-		defer resp.Body.Close()
-		if updated, ok := mergeCookieHeaderWithSetCookies(cookieHeader, resp.Cookies()); ok {
-			cookieHeader = updated
-			cookieDirty = true
-		}
-		finalURL := ""
-		if resp.Request != nil && resp.Request.URL != nil {
-			finalURL = resp.Request.URL.String()
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-		if err != nil {
-			return "", finalURL, err
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return "", finalURL, fmt.Errorf("Gemini Cookie 无效或无权限 (HTTP %d)", resp.StatusCode)
-		}
-		return string(b), finalURL, nil
-	}
-
-	htmlBody, finalURL, err := fetchPage("/usage")
-	if err != nil {
-		return base, fmt.Errorf("访问 gemini.google.com/usage 失败: %w", err)
-	}
-	if strings.Contains(finalURL, "accounts.google.com") {
-		return base, fmt.Errorf("Gemini 网页登录态已过期，请点击右下角「网页获取」重新复制最新 Cookie / cURL 更新")
-	}
-
-	if fiveH, weekly, plan, ok := parseGeminiUsageFromHTML(htmlBody, now); ok {
-		if cookieDirty {
-			m.persistRotatedGeminiCookie(cookieHeader)
-		}
-		out := base
-		out.Status = "ok"
-		out.Source = "manual_cookie"
-		out.SourceLabel = "网页端 (gemini.google.com)"
-		out.Plan = plan
-		out.FiveHour = fiveH
-		out.Weekly = weekly
-		out.Windows = appendWindow(out.Windows, fiveH)
-		out.Windows = appendWindow(out.Windows, weekly)
-		return out, nil
-	}
-
-	snlm0e := extractRegexGroup1(reSNlM0e, htmlBody)
-	bl := extractRegexGroup1(reGeminiBL, htmlBody)
-	if snlm0e == "" {
-		appHTML, appURL, appErr := fetchPage("/app")
-		if appErr == nil && !strings.Contains(appURL, "accounts.google.com") {
-			snlm0e = extractRegexGroup1(reSNlM0e, appHTML)
-			if bl == "" {
-				bl = extractRegexGroup1(reGeminiBL, appHTML)
-			}
-		}
-	}
-	if snlm0e == "" {
-		hasPSID := strings.Contains(cookieHeader, "__Secure-1PSID=")
-		hasPSIDTS := strings.Contains(cookieHeader, "__Secure-1PSIDTS=")
-		if hasPSID && hasPSIDTS {
-			return base, fmt.Errorf("Gemini 网页登录态已过期，请点击右下角「网页获取」重新复制最新 Cookie / cURL 更新")
-		}
-		return base, fmt.Errorf("未能从 Gemini 页面提取会话令牌，请确认复制的 Cookie 包含 __Secure-1PSID 与 __Secure-1PSIDTS")
-	}
-
-	params := url.Values{}
-	params.Set("rpcids", "jSf9Qc")
-	params.Set("source-path", "/usage")
-	params.Set("hl", "en")
-	params.Set("rt", "c")
-	if bl != "" {
-		params.Set("bl", bl)
-	}
-	rpcURL := webBase + "/_/BardChatUi/data/batchexecute?" + params.Encode()
-
-	form := url.Values{}
-	form.Set("f.req", `[[["jSf9Qc","[]",null,"generic"]]]`)
-	form.Set("at", snlm0e)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return base, err
-	}
-	req.Header.Set("Cookie", cookieHeader)
-	req.Header.Set("User-Agent", browserUA)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
-	req.Header.Set("Origin", webBase)
-	req.Header.Set("Referer", webBase+"/usage")
-	req.Header.Set("X-Same-Domain", "1")
-
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return base, fmt.Errorf("请求 Gemini 用量 RPC 失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if updated, ok := mergeCookieHeaderWithSetCookies(cookieHeader, resp.Cookies()); ok {
-		cookieHeader = updated
-		cookieDirty = true
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return base, fmt.Errorf("读取 Gemini 用量响应失败: %w", err)
-	}
-	status := resp.StatusCode
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return base, fmt.Errorf("Gemini 用量接口鉴权失败 (HTTP %d)", status)
-	}
-	if status < 200 || status >= 300 {
-		return base, fmt.Errorf("Gemini 用量接口异常 (HTTP %d)", status)
-	}
-
-	fiveH, weekly, plan, err := parseGeminiBatchExecuteResponse(body, now)
-	if err != nil {
-		return base, err
-	}
-	if strings.EqualFold(webBase, httpsScheme+geminiWebHost) {
-		if rotated, ok := m.rotateGeminiGoogleCookies(ctx, cookieHeader); ok {
-			cookieHeader = rotated
-			cookieDirty = true
-		}
-	}
-	if cookieDirty {
-		m.persistRotatedGeminiCookie(cookieHeader)
-	}
-	out := base
-	out.Status = "ok"
-	out.Source = "manual_cookie"
-	out.SourceLabel = "网页端 (gemini.google.com)"
-	out.Plan = plan
-	out.FiveHour = fiveH
-	out.Weekly = weekly
-	out.Windows = appendWindow(out.Windows, fiveH)
-	out.Windows = appendWindow(out.Windows, weekly)
-	return out, nil
+	return m.fetchGeminiWebSmart(ctx, cookieRaw, base, now, true)
 }
 
 func extractRegexGroup1(re *regexp.Regexp, text string) string {

@@ -31,9 +31,132 @@ interface Props {
 const MODE_STORAGE_KEY = 'nekopilot_quota_display_mode'
 const COUNT_STORAGE_KEY = 'nekopilot_quota_visible_count'
 const HEIGHT_STORAGE_KEY = 'nekopilot_quota_card_height'
+const LAST_GOOD_STORAGE_KEY = 'nekopilot_quota_last_good_v1'
 const DEFAULT_CARD_HEIGHT = 194
 
 let cachedQuotaSnapshot: QuotaSnapshot | null = null
+
+function readSavedLastGood(): Record<string, ProviderQuota> {
+  try {
+    const raw = window.localStorage.getItem(LAST_GOOD_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, ProviderQuota>
+    }
+  } catch {
+    // ignore
+  }
+  return {}
+}
+
+function saveLastGoodMap(map: Record<string, ProviderQuota>) {
+  try {
+    window.localStorage.setItem(LAST_GOOD_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore
+  }
+}
+
+function clearSavedLastGoodProvider(provider: string) {
+  const map = readSavedLastGood()
+  if (provider in map) {
+    delete map[provider]
+    saveLastGoodMap(map)
+  }
+}
+
+function hasUsableQuotaData(p: ProviderQuota | undefined): boolean {
+  if (!p) return false
+  if (p.windows && p.windows.some((w) => w && w.available)) return true
+  return Boolean((p.five_hour && p.five_hour.available) || (p.weekly && p.weekly.available))
+}
+
+function mergeWithLocalFallback(snap: QuotaSnapshot): QuotaSnapshot {
+  const saved = readSavedLastGood()
+  let dirty = false
+  const mergedProviders = (snap.providers ?? []).map((p) => {
+    if (p.status === 'ok') {
+      saved[p.provider] = p
+      dirty = true
+      return p
+    }
+    if (p.status === 'unconfigured') {
+      if (p.provider in saved) {
+        delete saved[p.provider]
+        dirty = true
+      }
+      return p
+    }
+    if (p.status === 'stale') {
+      if (hasUsableQuotaData(p)) {
+        saved[p.provider] = { ...p, status: 'ok', error: '' }
+        dirty = true
+      }
+      return p
+    }
+    if (p.status === 'error') {
+      const prev = saved[p.provider]
+      if (hasUsableQuotaData(prev)) {
+        return {
+          ...prev,
+          status: 'stale' as const,
+          error: p.error,
+          hint: p.hint,
+          manual_set: p.manual_set,
+          auto_detected: p.auto_detected,
+          source_label: p.source_label || prev.source_label,
+        }
+      }
+    }
+    return p
+  })
+  if (dirty) {
+    saveLastGoodMap(saved)
+  }
+  return {
+    ...snap,
+    providers: mergedProviders,
+  }
+}
+
+function formatSnapshotTime(iso: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  if (sameDay) {
+    return d.toLocaleTimeString('zh-CN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }
+  return d.toLocaleString('zh-CN', {
+    hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function summarizeQuotaError(raw: string): string {
+  const s = (raw || '').trim()
+  if (!s) return '额度拉取失败'
+  const low = s.toLowerCase()
+  if (low.includes('/sorry/index') || low.includes('stopped after 10 redirects')) {
+    return '触发 Google 风控验证（/sorry），已暂停重试并保留上次快照'
+  }
+  if (s.length > 92) {
+    return `${s.slice(0, 90)}…`
+  }
+  return s
+}
 
 function readSavedVisibleCount(): number {
   try {
@@ -184,13 +307,14 @@ export default function WebQuotaCard({ onNotify }: Props) {
     setLoading(true)
     if (force) setManualRefreshing(true)
     try {
-      const snap = await backend.getWebQuota(force)
+      const rawSnap = await backend.getWebQuota(force)
       if (force) {
         const elapsed = performance.now() - startedAt
         if (elapsed < 320) {
           await new Promise((r) => window.setTimeout(r, 320 - elapsed))
         }
       }
+      const snap = mergeWithLocalFallback(rawSnap)
       cachedQuotaSnapshot = snap
       setSnapshot(snap)
       const count = (snap.providers ?? []).filter((p) => p.status !== 'unconfigured').length
@@ -301,6 +425,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
       tone: 'danger',
       onConfirm: async () => {
         const nextStatus = await backend.clearWebQuotaCredentials(provider)
+        clearSavedLastGoodProvider(provider)
         setCredStatus(nextStatus)
         if (provider === 'claude') {
           setClaudeKeyInput('')
@@ -363,7 +488,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
     }
   }
 
-  const renderWindow = (win: QuotaWindow | undefined, fallbackLabel: string) => {
+  const renderWindow = (win: QuotaWindow | undefined, fallbackLabel: string, isStale = false) => {
     if (!win || !win.available) {
       return (
         <div className="space-y-1">
@@ -384,6 +509,8 @@ export default function WebQuotaCard({ onNotify }: Props) {
     const barWidth = displayVal <= 0 ? 0 : Math.min(100, Math.max(3, displayVal))
     const liveSec = computeLiveResetSec(win, nowMs)
     const exactReset = formatLocalResetTime(win.resets_at)
+    const countdownLabel =
+      isStale && liveSec <= 0 ? '原定重置时间已过（待恢复同步）' : formatCountdown(liveSec)
 
     return (
       <div className="space-y-1">
@@ -404,6 +531,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
             style={{
               width: `${barWidth}%`,
               background: barColor(used),
+              opacity: isStale ? 0.78 : 1,
             }}
           />
         </div>
@@ -414,7 +542,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
           >
             <span className="inline-flex items-center gap-1">
               <Clock className="h-2.5 w-2.5 shrink-0" />
-              {formatCountdown(liveSec)}
+              {countdownLabel}
             </span>
             {exactReset && <span className="mono">{exactReset}</span>}
           </div>
@@ -649,8 +777,15 @@ export default function WebQuotaCard({ onNotify }: Props) {
                         <span
                           className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
                           style={{ background: st.bg, color: st.color }}
+                          data-tooltip={
+                            p.status === 'stale' && p.updated_at
+                              ? `上次成功同步：${formatSnapshotTime(p.updated_at)}（当前展示缓存快照）`
+                              : undefined
+                          }
                         >
-                          {st.label}
+                          {p.status === 'stale' && p.updated_at
+                            ? `缓存快照 · ${formatSnapshotTime(p.updated_at)}`
+                            : st.label}
                         </span>
                       </div>
 
@@ -673,7 +808,7 @@ export default function WebQuotaCard({ onNotify }: Props) {
                             }
                             return activeWindows.map((win, idx) => (
                               <div key={`${win.label || 'win'}_${idx}`}>
-                                {renderWindow(win, `额度窗口 ${idx + 1}`)}
+                                {renderWindow(win, `额度窗口 ${idx + 1}`, p.status === 'stale')}
                               </div>
                             ))
                           })()}
@@ -702,17 +837,29 @@ export default function WebQuotaCard({ onNotify }: Props) {
                             color: 'var(--bad)',
                             border: '1px solid rgba(220, 53, 69, 0.24)',
                           }}
+                          data-tooltip={p.error && p.error.length > 92 ? p.error : undefined}
                         >
                           <div className="flex items-start gap-1.5">
                             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                            <span className="break-words">{p.error || '额度拉取失败'}</span>
+                            <span className="break-words">{summarizeQuotaError(p.error || '')}</span>
                           </div>
                         </div>
                       )}
 
                       {p.status === 'stale' && p.error && (
-                        <div className="text-[10.5px] leading-snug" style={{ color: 'var(--warn)' }}>
-                          最新刷新失败（保留上次数据）：{p.error}
+                        <div
+                          className="flex items-start gap-1.5 rounded-lg px-2 py-1.5 text-[10.5px] leading-snug"
+                          style={{
+                            background: 'var(--warn-soft)',
+                            color: 'var(--warn)',
+                            border: '1px solid rgba(217, 119, 6, 0.25)',
+                          }}
+                          data-tooltip={p.error}
+                        >
+                          <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span className="break-words">
+                            刷新失败（已保留上次快照）：{summarizeQuotaError(p.error)}
+                          </span>
                         </div>
                       )}
                       {p.status === 'ok' && p.hint && (
