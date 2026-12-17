@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import platform
 import re
@@ -147,6 +148,125 @@ def _sanitize_cmdline(cmdline: list[str]) -> list[str]:
     return sanitized
 
 
+def _discover_start_apps(timeout_sec: float = 8.0) -> list[dict[str, str]]:
+    """Discover installed Windows Start / UWP / Store apps via Get-StartApps."""
+    if os.name != "nt":
+        return []
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=max(2.0, float(timeout_sec)),
+        creationflags=creationflags,
+    )
+    if res.returncode != 0 or not (res.stdout or "").strip():
+        return []
+    try:
+        parsed = json.loads(res.stdout)
+    except Exception:
+        return []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict[str, str]] = []
+    for row in parsed:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name") or "").strip()
+        app_id = str(row.get("AppID") or "").strip()
+        if app_id:
+            out.append({"name": name, "app_id": app_id})
+    return out
+
+
+def _resolve_uwp_launch_target(spec: str) -> dict[str, str] | None:
+    """Resolve 'uwp:<query>', 'store:<query>', 'shell:AppsFolder\\<AUMID>', or direct AUMID specs."""
+    cleaned = (spec or "").strip()
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+
+    if low.startswith("shell:appsfolder\\"):
+        aumid = cleaned[len("shell:AppsFolder\\") :].strip()
+        if not aumid:
+            raise ValueError("shell:AppsFolder target must include an AppID / AUMID.")
+        return {
+            "shell_target": f"shell:AppsFolder\\{aumid}",
+            "app_id": aumid,
+            "app_name": aumid,
+            "method": "uwp_apps_folder",
+        }
+
+    # Direct AUMID format like 'OpenAI.Codex_2p2nqsd0c76g0!App' (no slashes, has '!' and '_')
+    if "!" in cleaned and "\\" not in cleaned and "/" not in cleaned and ":" not in cleaned:
+        return {
+            "shell_target": f"shell:AppsFolder\\{cleaned}",
+            "app_id": cleaned,
+            "app_name": cleaned,
+            "method": "uwp_apps_folder",
+        }
+
+    query = ""
+    if low.startswith("uwp:"):
+        query = cleaned[4:].strip()
+    elif low.startswith("store:"):
+        query = cleaned[6:].strip()
+    else:
+        return None
+
+    if not query:
+        raise ValueError("Specify an app name or AppID after 'uwp:' / 'store:' (e.g. 'uwp:Codex').")
+    if os.name != "nt":
+        raise NotImplementedError("UWP / Windows Store app launch is only supported on Windows.")
+
+    apps = _discover_start_apps()
+    q_low = query.lower()
+    exact_matches = [
+        a
+        for a in apps
+        if a["name"].lower() == q_low or a["app_id"].lower() == q_low
+    ]
+    chosen = exact_matches[0] if exact_matches else None
+    if chosen is None:
+        sub_matches = [
+            a
+            for a in apps
+            if q_low in a["name"].lower() or q_low in a["app_id"].lower()
+        ]
+        if sub_matches:
+            # Prefer StartApps name match over raw AppID substring, then shortest name
+            sub_matches.sort(
+                key=lambda a: (
+                    0 if q_low in a["name"].lower() else 1,
+                    len(a["name"] or a["app_id"]),
+                )
+            )
+            chosen = sub_matches[0]
+
+    if chosen is None:
+        raise FileNotFoundError(
+            f"No installed Windows Start/UWP app matched '{query}'."
+        )
+    return {
+        "shell_target": f"shell:AppsFolder\\{chosen['app_id']}",
+        "app_id": chosen["app_id"],
+        "app_name": chosen["name"] or chosen["app_id"],
+        "method": "uwp_apps_folder",
+    }
+
+
 def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     cfg = runtime.config.modules.system
     if not cfg.enabled:
@@ -273,10 +393,11 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="sys_launch_app",
             description=(
                 "Launch a persistent desktop application (detached from temporary shell Job Objects so it stays running) "
-                "by configured alias (or executable path, .lnk shortcut, or URI protocol like 'ms-settings:' in Turbo Mode) "
+                "by configured alias (or executable path, .lnk shortcut, URI protocol like 'ms-settings:', or Windows "
+                "Store/UWP app via 'uwp:<name>' / 'store:<name>' / 'shell:AppsFolder\\<AUMID>' in Turbo Mode) "
                 "and track its PID. Always use this instead of term_exec/term_run_shell when launching GUI apps or "
                 "long-lived background apps. Set wait_window_sec (e.g. 2.0) to detect the newly opened visible window_id "
-                "and real PID (useful for Windows Store/launcher apps like Win11 Notepad or Steam). "
+                "and real PID (useful for Windows Store/launcher apps like Win11 Notepad, Codex, or Steam). "
                 "Set elevate=true on Windows (requires modules.system.allow_elevated_launch or per-app allow_elevate) "
                 "to launch admin-required apps: launches silently without a UAC prompt if NekoPilot is already running as admin, "
                 "otherwise triggers a local UAC confirmation prompt."
@@ -296,10 +417,16 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
             clean_args: list[str] = []
             app_rule = cfg.allowed_apps.get(app_alias)
+            uwp_target: dict[str, str] | None = None
             if app_rule is not None:
-                exe_str = str(Path(app_rule.executable))
-                if not Path(exe_str).exists():
-                    raise FileNotFoundError(f"Configured executable for '{app_alias}' was not found.")
+                raw_exec = str(app_rule.executable).strip()
+                uwp_target = _resolve_uwp_launch_target(raw_exec)
+                if uwp_target is None:
+                    exe_str = str(Path(raw_exec))
+                    if not Path(exe_str).exists():
+                        raise FileNotFoundError(f"Configured executable for '{app_alias}' was not found.")
+                else:
+                    exe_str = uwp_target["shell_target"]
                 if args:
                     if not app_rule.allow_args and not turbo:
                         raise SandboxViolationError(
@@ -314,6 +441,9 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 exe_str = app_alias.strip()
                 if not exe_str:
                     raise ValueError("app_alias must be non-empty.")
+                uwp_target = _resolve_uwp_launch_target(exe_str)
+                if uwp_target is not None:
+                    exe_str = uwp_target["shell_target"]
                 clean_args = [str(a) for a in (args or [])]
             else:
                 raise SandboxViolationError(
@@ -352,6 +482,7 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             is_shell_target = (
                 turbo
                 and os.name == "nt"
+                and uwp_target is None
                 and (
                     exe_str.lower().endswith(".lnk")
                     or bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,20}:(?!\\|/)", exe_str))
@@ -361,6 +492,22 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+            if uwp_target is not None:
+                if os.name != "nt":
+                    raise NotImplementedError("UWP / Windows Store app launch is only supported on Windows.")
+                proc = subprocess.Popen(["explorer.exe", uwp_target["shell_target"]], **popen_kwargs)
+                return _attach_new_window(
+                    {
+                        "app_alias": app_alias,
+                        "pid": proc.pid,
+                        "launched": True,
+                        "launch_method": uwp_target["method"],
+                        "resolved_app_name": uwp_target["app_name"],
+                        "resolved_app_id": uwp_target["app_id"],
+                        "shell_target": uwp_target["shell_target"],
+                    }
+                )
 
             if elevate:
                 allow_elev = bool(cfg.allow_elevated_launch) or bool(

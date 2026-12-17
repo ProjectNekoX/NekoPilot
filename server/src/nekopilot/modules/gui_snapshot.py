@@ -16,6 +16,7 @@ from typing import Any, Callable, Literal
 from nekopilot.modules import gui_capture
 from nekopilot.runtime import RuntimeState
 from nekopilot.security.gui_guard import WindowInfo
+from nekopilot.security.path_guard import SandboxViolationError
 
 _INTERACTIVE_UIA_ROLES: frozenset[str] = frozenset(
     {
@@ -73,8 +74,17 @@ def get_cached_snapshot(window_id: int) -> dict[str, Any] | None:
         return dict(entry) if entry is not None else None
 
 
-def resolve_gui_ref(window_id: int, ref: str) -> dict[str, Any]:
-    """Resolve a semantic '@uN' ref against the latest cached snapshot for window_id."""
+def resolve_gui_ref(
+    window_id: int,
+    ref: str,
+    *,
+    current_win: WindowInfo | None = None,
+) -> dict[str, Any]:
+    """Resolve a semantic '@uN' ref against the latest cached snapshot for window_id.
+
+    When current_win is provided, validates that window dimensions have not changed drastically
+    since the snapshot was taken (raising STALE_GUI_REF instead of clicking stale coordinates).
+    """
     norm = normalize_gui_ref(ref)
     if not norm:
         raise ValueError("GUI element ref must be non-empty (e.g. '@u5').")
@@ -95,10 +105,39 @@ def resolve_gui_ref(window_id: int, ref: str) -> dict[str, Any]:
                 f"Element ref '{norm}' was not found in the latest snapshot for window_id={wid}.{hint} "
                 f"Call gui_snapshot(window_id={wid}) to refresh element refs."
             )
-        return dict(elem)
+        out = dict(elem)
+        cached_bounds = entry.get("window_bounds")
+
+    if current_win is not None and isinstance(cached_bounds, dict):
+        cw = int(cached_bounds.get("width") or 0)
+        ch = int(cached_bounds.get("height") or 0)
+        nw = int(current_win.width or 0)
+        nh = int(current_win.height or 0)
+        if cw > 0 and ch > 0 and nw > 0 and nh > 0:
+            dw = abs(nw - cw) / float(cw)
+            dh = abs(nh - ch) / float(ch)
+            rx = int(out.get("rel_x") or 0)
+            ry = int(out.get("rel_y") or 0)
+            out_of_new_bounds = rx < 0 or ry < 0 or rx >= nw or ry >= nh
+            if out_of_new_bounds or dw > 0.15 or dh > 0.15:
+                raise SandboxViolationError(
+                    "STALE_GUI_REF",
+                    f"Window {wid} resized from {cw}x{ch} to {nw}x{nh} since gui_snapshot; "
+                    f"cached ref '{norm}' ({rx},{ry}) is stale.",
+                )
+            if dw > 0.02 or dh > 0.02:
+                out["rel_x"] = max(0, min(nw - 1, int(round(rx * (nw / float(cw))))))
+                out["rel_y"] = max(0, min(nh - 1, int(round(ry * (nh / float(ch))))))
+                out["coords_remapped"] = True
+    return out
 
 
-def _store_snapshot_cache(window_id: int, elements: list[dict[str, Any]]) -> None:
+def _store_snapshot_cache(
+    window_id: int,
+    elements: list[dict[str, Any]],
+    *,
+    window_bounds: dict[str, int] | None = None,
+) -> None:
     ref_map = {str(el["ref"]).lower(): dict(el) for el in elements if el.get("ref")}
     with _SNAPSHOT_CACHE_LOCK:
         _SNAPSHOT_CACHE[int(window_id)] = {
@@ -106,7 +145,97 @@ def _store_snapshot_cache(window_id: int, elements: list[dict[str, Any]]) -> Non
             "captured_at": time.monotonic(),
             "elements": [dict(el) for el in elements],
             "ref_map": ref_map,
+            "window_bounds": dict(window_bounds) if isinstance(window_bounds, dict) else None,
         }
+
+
+_REGION_PRESETS: dict[str, tuple[float, float, float, float]] = {
+    "top": (0.0, 0.0, 1.0, 0.35),
+    "bottom": (0.0, 0.65, 1.0, 1.0),
+    "left": (0.0, 0.0, 0.35, 1.0),
+    "right": (0.65, 0.0, 1.0, 1.0),
+    "top_left": (0.0, 0.0, 0.5, 0.5),
+    "top_right": (0.5, 0.0, 1.0, 0.5),
+    "bottom_left": (0.0, 0.5, 0.5, 1.0),
+    "bottom_right": (0.5, 0.5, 1.0, 1.0),
+    "center": (0.2, 0.2, 0.8, 0.8),
+}
+
+
+def parse_snapshot_region(
+    region: str | dict[str, Any] | None,
+    img_width: int,
+    img_height: int,
+) -> dict[str, int] | None:
+    """Parse a region preset ('bottom', 'bottom_right', ...) or pixel box ('x,y,w,h' / dict) into clamped pixel coords."""
+    if not region:
+        return None
+    w_max = max(1, int(img_width))
+    h_max = max(1, int(img_height))
+
+    if isinstance(region, str):
+        cleaned = region.strip().lower()
+        if not cleaned:
+            return None
+        if cleaned in _REGION_PRESETS:
+            fx1, fy1, fx2, fy2 = _REGION_PRESETS[cleaned]
+            x = int(round(fx1 * w_max))
+            y = int(round(fy1 * h_max))
+            w = max(8, int(round((fx2 - fx1) * w_max)))
+            h = max(8, int(round((fy2 - fy1) * h_max)))
+        else:
+            parts = [p.strip() for p in cleaned.split(",")]
+            if len(parts) != 4:
+                raise ValueError(
+                    f"Invalid region '{region}'. Use a preset ({', '.join(sorted(_REGION_PRESETS))}) "
+                    "or 'x,y,w,h' pixel coordinates."
+                )
+            try:
+                x, y, w, h = (int(float(p)) for p in parts)
+            except ValueError as exc:
+                raise ValueError(f"Invalid numeric region '{region}': {exc}") from exc
+    elif isinstance(region, dict):
+        try:
+            x = int(region["x"])
+            y = int(region["y"])
+            w = int(region["w"])
+            h = int(region["h"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Region dict must contain integer keys 'x', 'y', 'w', 'h'.") from exc
+    else:
+        raise ValueError("region must be a preset string, 'x,y,w,h' string, or {'x','y','w','h'} dict.")
+
+    x = max(0, min(x, w_max - 1))
+    y = max(0, min(y, h_max - 1))
+    w = max(8, min(w, w_max - x))
+    h = max(8, min(h, h_max - y))
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def _prepare_roi_image_for_ocr(pil_img: Any, roi_box: dict[str, int], upscale: float = 2.5) -> tuple[Any, float]:
+    """Crop a window PIL image to roi_box and upscale + gently sharpen so tiny UI text is legible to WinRT OCR."""
+    from PIL import Image as PILImage  # type: ignore
+    from PIL import ImageEnhance, ImageFilter  # type: ignore
+
+    x, y, w, h = roi_box["x"], roi_box["y"], roi_box["w"], roi_box["h"]
+    crop = pil_img.crop((x, y, x + w, y + h))
+    eff_scale = max(1.0, min(float(upscale), 4.0))
+    # Cap output dimension so WinRT OCR stays fast (<2800px)
+    max_dim = max(crop.width, crop.height)
+    if max_dim > 0 and max_dim * eff_scale > 2800:
+        eff_scale = max(1.0, 2800.0 / float(max_dim))
+
+    if eff_scale > 1.05:
+        new_w = max(1, int(round(crop.width * eff_scale)))
+        new_h = max(1, int(round(crop.height * eff_scale)))
+        resample = getattr(getattr(PILImage, "Resampling", PILImage), "LANCZOS", PILImage.BICUBIC)
+        crop = crop.resize((new_w, new_h), resample=resample)
+        try:
+            crop = ImageEnhance.Contrast(crop).enhance(1.18)
+            crop = crop.filter(ImageFilter.UnsharpMask(radius=1.0, percent=120, threshold=2))
+        except Exception:
+            pass
+    return crop, eff_scale
 
 
 def _rect_overlap_ratio(a: dict[str, int], b: dict[str, int]) -> float:
@@ -327,6 +456,8 @@ def build_gui_snapshot(
     max_depth: int = 5,
     max_elements: int = 150,
     query: str = "",
+    region: str | dict[str, Any] | None = None,
+    ocr_upscale: float = 0.0,
     ocr_language: str = "",
     prefer_background: bool = True,
     pre_captured_img: Any = None,
@@ -335,7 +466,12 @@ def build_gui_snapshot(
     grab_fullscreen_pil_fn: Callable[..., Any] | None = None,
     run_winrt_ocr_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Capture and cache a unified '@uN' semantic snapshot for a desktop window (or fullscreen)."""
+    """Capture and cache a unified '@uN' semantic snapshot for a desktop window (or fullscreen).
+
+    Optionally pass region ('bottom', 'bottom_right', ..., or 'x,y,w,h') to focus on a sub-area
+    with automatic 2.5x upscaling + sharpening for small Electron/WebView UI controls, while still
+    returning full-window relative coordinates so @uN refs click accurately.
+    """
     started = time.monotonic()
     _dump_uia = dump_uia_tree_fn or gui_capture._dump_uia_tree
     _grab_win = grab_window_pil_fn or gui_capture._grab_window_pil
@@ -356,6 +492,12 @@ def build_gui_snapshot(
     ocr_meta: dict[str, Any] = {}
     capture_method = ""
     saved_path = ""
+    roi_box: dict[str, int] | None = None
+    roi_scale_used: float = 1.0
+
+    if region and win is not None and not include_ocr:
+        roi_box = parse_snapshot_region(region, win.width, win.height)
+
     if include_ocr:
         pil_img = pre_captured_img
         if pil_img is None:
@@ -364,19 +506,54 @@ def build_gui_snapshot(
             else:
                 pil_img, capture_method = _grab_fs()
         if pil_img is not None:
-            saved_path = gui_capture._save_fast_png_to_cache(runtime, wid, pil_img)
+            if region:
+                roi_box = parse_snapshot_region(region, pil_img.width, pil_img.height)
+            ocr_img = pil_img
+            eff_upscale = float(ocr_upscale or 0.0)
+            if roi_box is not None:
+                target_scale = eff_upscale if eff_upscale > 0.0 else 2.5
+                ocr_img, roi_scale_used = _prepare_roi_image_for_ocr(pil_img, roi_box, upscale=target_scale)
+            elif eff_upscale > 1.05:
+                full_box = {"x": 0, "y": 0, "w": pil_img.width, "h": pil_img.height}
+                ocr_img, roi_scale_used = _prepare_roi_image_for_ocr(pil_img, full_box, upscale=eff_upscale)
+
+            saved_path = gui_capture._save_fast_png_to_cache(runtime, wid, ocr_img)
             if saved_path:
-                ocr_res = _run_ocr(saved_path, scale_x=1.0, scale_y=1.0, language=ocr_language)
+                inv_scale = 1.0 / float(max(1.0, roi_scale_used))
+                ocr_res = _run_ocr(saved_path, scale_x=inv_scale, scale_y=inv_scale, language=ocr_language)
                 ocr_meta = {
                     "ok": bool(ocr_res.get("ok")),
                     "language": ocr_res.get("language", ""),
                     "dark_ui_enhanced": bool(ocr_res.get("dark_ui_enhanced", False)),
                 }
+                if roi_scale_used > 1.05:
+                    ocr_meta["upscale"] = round(roi_scale_used, 2)
                 if ocr_res.get("error"):
                     ocr_meta["error"] = ocr_res["error"]
                 raw_lines = ocr_res.get("lines") or []
                 if isinstance(raw_lines, list):
-                    ocr_lines = raw_lines
+                    if roi_box is not None:
+                        ox, oy = roi_box["x"], roi_box["y"]
+                        mapped: list[dict[str, Any]] = []
+                        for ln in raw_lines:
+                            item = dict(ln)
+                            item["rel_x"] = int(item.get("rel_x") or 0) + ox
+                            item["rel_y"] = int(item.get("rel_y") or 0) + oy
+                            if item.get("x") is not None:
+                                item["x"] = int(item["x"]) + ox
+                            if item.get("y") is not None:
+                                item["y"] = int(item["y"]) + oy
+                            mapped.append(item)
+                        ocr_lines = mapped
+                    else:
+                        ocr_lines = raw_lines
+
+    if roi_box is not None and uia_elements:
+        uia_elements = [
+            el
+            for el in uia_elements
+            if _point_in_rect(int(el.get("rel_x") or 0), int(el.get("rel_y") or 0), roi_box, pad=4)
+        ]
 
     elements, truncated = merge_uia_and_ocr_elements(
         uia_elements,
@@ -384,8 +561,17 @@ def build_gui_snapshot(
         max_elements=max_elements,
         query=query,
     )
-    # Only cache unfiltered snapshots as the full ref table; filtered snapshots still cache so refs work immediately
-    _store_snapshot_cache(wid, elements)
+    win_bounds_dict = (
+        {
+            "left": win.left,
+            "top": win.top,
+            "width": win.width,
+            "height": win.height,
+        }
+        if win is not None
+        else None
+    )
+    _store_snapshot_cache(wid, elements, window_bounds=win_bounds_dict)
 
     compact_text = format_compact_snapshot(elements)
     elapsed_ms = round((time.monotonic() - started) * 1000.0, 1)
@@ -402,13 +588,10 @@ def build_gui_snapshot(
         "compact_text": compact_text,
         "elements": elements,
     }
-    if win is not None:
-        res["window_bounds"] = {
-            "left": win.left,
-            "top": win.top,
-            "width": win.width,
-            "height": win.height,
-        }
+    if win_bounds_dict is not None:
+        res["window_bounds"] = win_bounds_dict
+    if roi_box is not None:
+        res["region"] = roi_box
     if capture_method:
         res["capture_method"] = capture_method
     if saved_path:

@@ -240,6 +240,8 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "dark_ui_ocr_enhanced": True,
             "semantic_snapshot": True,
             "persistent_ocr_worker": True,
+            "roi_upscale_ocr": True,
+            "stale_ref_guard": True,
             "cancellable_tasks": True,
             "input_state_tracking": True,
             "exclusive_input_lock": True,
@@ -253,6 +255,7 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "enabled": cfg.modules.system.enabled,
             "allow_elevated_launch": cfg.modules.system.allow_elevated_launch,
             "allow_engine_restart": cfg.modules.system.allow_engine_restart,
+            "uwp_app_launch": os.name == "nt",
             "allowed_app_aliases": list(cfg.modules.system.allowed_apps.keys()),
         },
         "browser": {

@@ -470,7 +470,9 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 "text lines into a deduplicated, reading-order '@u1, @u2, ...' element list (cached per window_id). "
                 "Follow up with gui_mouse_action(ref='@u5'), gui_keyboard_input(ref='@u8', text=...), or "
                 "gui_action_batch steps using ref='@uN' instead of guessing pixel coordinates. "
-                "Set include_ocr=false for ultra-fast UIA-only snapshots on native Win32/WPF apps, or pass query='...' to filter."
+                "Set include_ocr=false for ultra-fast UIA-only snapshots on native Win32/WPF apps, pass query='...' to filter, "
+                "or pass region='bottom'|'bottom_right'|'top'|'left'|'right'|'center'|'x,y,w,h' to crop & 2.5x-upscale OCR "
+                "for tiny Electron/WebView buttons while still returning full-window relative coordinates."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
@@ -484,6 +486,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             max_depth: int = 5,
             max_elements: int = 150,
             query: str = "",
+            region: str = "",
+            ocr_upscale: float = 0.0,
             ocr_language: str = "",
             background: bool | None = None,
         ) -> dict[str, Any]:
@@ -503,6 +507,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     max_depth=max_depth,
                     max_elements=max_elements,
                     query=query,
+                    region=region or None,
+                    ocr_upscale=ocr_upscale,
                     ocr_language=ocr_language,
                     prefer_background=False,
                     dump_uia_tree_fn=_dump_uia_tree,
@@ -527,6 +533,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 max_depth=max_depth,
                 max_elements=max_elements,
                 query=query,
+                region=region or None,
+                ocr_upscale=ocr_upscale,
                 ocr_language=ocr_language,
                 prefer_background=use_bg,
                 dump_uia_tree_fn=_dump_uia_tree,
@@ -583,9 +591,10 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             retry_foreground_on_no_change: bool = False,
         ) -> dict[str, Any]:
             ensure_dpi_aware()
+            pre_win = guard.verify_window_allowed(window_id) if window_id != 0 and ((ref and ref.strip()) or (end_ref and end_ref.strip())) else None
             resolved_ref_label = ""
             if ref and ref.strip():
-                elem = gui_snapshot_mod.resolve_gui_ref(window_id, ref)
+                elem = gui_snapshot_mod.resolve_gui_ref(window_id, ref, current_win=pre_win)
                 rx = int(elem["rel_x"])
                 ry = int(elem["rel_y"])
                 resolved_ref_label = gui_snapshot_mod.normalize_gui_ref(ref)
@@ -601,7 +610,7 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             eff_end_x = end_rel_x
             eff_end_y = end_rel_y
             if end_ref and end_ref.strip():
-                end_elem = gui_snapshot_mod.resolve_gui_ref(window_id, end_ref)
+                end_elem = gui_snapshot_mod.resolve_gui_ref(window_id, end_ref, current_win=pre_win)
                 eff_end_x = int(end_elem["rel_x"])
                 eff_end_y = int(end_elem["rel_y"])
                 resolved_end_ref = gui_snapshot_mod.normalize_gui_ref(end_ref)
@@ -916,7 +925,8 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             resolved_ref_label = ""
             ref_coords: tuple[int, int] | None = None
             if ref and ref.strip():
-                elem = gui_snapshot_mod.resolve_gui_ref(window_id, ref)
+                pre_kb_win = guard.verify_window_allowed(window_id) if window_id != 0 else None
+                elem = gui_snapshot_mod.resolve_gui_ref(window_id, ref, current_win=pre_kb_win)
                 ref_coords = (int(elem["rel_x"]), int(elem["rel_y"]))
                 resolved_ref_label = gui_snapshot_mod.normalize_gui_ref(ref)
 

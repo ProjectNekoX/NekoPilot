@@ -88,6 +88,15 @@ def execute_gui_action_batch(
     total_wait_budget_ms = 0.0
     requires_fg = window_id == 0
     has_mutating_step = False
+    pre_win: WindowInfo | None = None
+
+    def _get_pre_win() -> WindowInfo | None:
+        nonlocal pre_win
+        if window_id == 0:
+            return None
+        if pre_win is None:
+            pre_win = guard.verify_window_allowed(window_id)
+        return pre_win
 
     for idx, raw_step in enumerate(steps):
         if not isinstance(raw_step, dict):
@@ -164,7 +173,7 @@ def execute_gui_action_batch(
             ref_str = str(raw_step.get("ref") or "").strip()
             end_ref_str = str(raw_step.get("end_ref") or "").strip()
             if ref_str:
-                resolved = gui_snapshot.resolve_gui_ref(window_id, ref_str)
+                resolved = gui_snapshot.resolve_gui_ref(window_id, ref_str, current_win=_get_pre_win())
                 rx = int(resolved["rel_x"])
                 ry = int(resolved["rel_y"])
             else:
@@ -177,7 +186,7 @@ def execute_gui_action_batch(
             mods = raw_step.get("modifiers")
             clean_mods = guard.validate_hotkey(list(mods)) if mods else []
             if end_ref_str:
-                end_resolved = gui_snapshot.resolve_gui_ref(window_id, end_ref_str)
+                end_resolved = gui_snapshot.resolve_gui_ref(window_id, end_ref_str, current_win=_get_pre_win())
                 end_rx: int | None = int(end_resolved["rel_x"])
                 end_ry: int | None = int(end_resolved["rel_y"])
             else:
@@ -215,7 +224,7 @@ def execute_gui_action_batch(
             ref_str = str(raw_step.get("ref") or "").strip()
             ref_coords: tuple[int, int] | None = None
             if ref_str:
-                resolved = gui_snapshot.resolve_gui_ref(window_id, ref_str)
+                resolved = gui_snapshot.resolve_gui_ref(window_id, ref_str, current_win=_get_pre_win())
                 ref_coords = (int(resolved["rel_x"]), int(resolved["rel_y"]))
             paste = bool(raw_step.get("paste_via_clipboard", False))
             if paste:
