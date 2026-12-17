@@ -288,441 +288,482 @@ def execute_gui_action_batch(
                 guard.clamp_and_convert_coords(win, rcx, rcy)
 
     need_before_frame = (verify_visual_change or effective_observe != "none") and win is not None
-    before_img: Any = None
-    if need_before_frame and win is not None:
-        try:
-            before_img, _, _ = _grab_window_pil(win, prefer_background=use_bg)
-        except Exception:
-            before_img = None
+    input_state = runtime.automation.input_state
+    batch_label = f"gui_action_batch:{win.process_name if win is not None else 'desktop'}({len(normalized_steps)}steps)"
 
-    def _run_sequence(run_bg: bool, cur_win: WindowInfo | None) -> tuple[list[dict[str, Any]], WindowInfo | None]:
-        nonlocal before_img
-        if not run_bg and cur_win is not None:
-            _focus_hwnd(cur_win.hwnd)
-            cur_win = guard.verify_window_allowed(window_id)
-            if need_before_frame and before_img is None:
+    with runtime.automation.cancellations.scoped_token(batch_label) as cancel_token:
+        def _execute_batch_body() -> dict[str, Any]:
+            nonlocal win, use_bg
+            cancel_token.raise_if_cancelled()
+
+            before_img: Any = None
+            if need_before_frame and win is not None:
                 try:
-                    before_img, _, _ = _grab_window_pil(cur_win, prefer_background=False)
+                    before_img, _, _ = _grab_window_pil(win, prefer_background=use_bg)
                 except Exception:
                     before_img = None
 
-        pyautogui: Any = None
-        if not run_bg:
-            import pyautogui as _pyautogui  # type: ignore
+            def _run_sequence(run_bg: bool, cur_win: WindowInfo | None) -> tuple[list[dict[str, Any]], WindowInfo | None]:
+                nonlocal before_img
+                cancel_token.raise_if_cancelled()
+                if not run_bg and cur_win is not None:
+                    _focus_hwnd(cur_win.hwnd)
+                    cur_win = guard.verify_window_allowed(window_id)
+                    if need_before_frame and before_img is None:
+                        try:
+                            before_img, _, _ = _grab_window_pil(cur_win, prefer_background=False)
+                        except Exception:
+                            before_img = None
 
-            pyautogui = _pyautogui
-            pyautogui.FAILSAFE = False if window_id == 0 else (not turbo)
+                pyautogui: Any = None
+                if not run_bg:
+                    import pyautogui as _pyautogui  # type: ignore
 
-        def _dispatch_mouse(
-            mtype: str,
-            rx: int,
-            ry: int,
-            *,
-            scroll_delta: int = 0,
-            end_rx: int | None = None,
-            end_ry: int | None = None,
-            modifiers: list[str] | None = None,
-            duration: float = 0.15,
-        ) -> dict[str, Any]:
-            if window_id == 0:
-                abs_x, abs_y = guard.clamp_virtual_screen_coords(rx, ry)
-                end_abs = (
-                    guard.clamp_virtual_screen_coords(end_rx, end_ry)
-                    if mtype == "drag" and end_rx is not None and end_ry is not None
-                    else None
-                )
-            else:
-                assert cur_win is not None
-                abs_x, abs_y = guard.clamp_and_convert_coords(cur_win, rx, ry)
-                end_abs = (
-                    guard.clamp_and_convert_coords(cur_win, end_rx, end_ry)
-                    if mtype == "drag" and end_rx is not None and end_ry is not None
-                    else None
-                )
+                    pyautogui = _pyautogui
+                    pyautogui.FAILSAFE = False if window_id == 0 else (not turbo)
 
-            if run_bg and cur_win is not None:
-                return _bg_mouse_action(
-                    cur_win, mtype, abs_x, abs_y, rx, ry, scroll_delta=scroll_delta
-                )
+                def _dispatch_mouse(
+                    mtype: str,
+                    rx: int,
+                    ry: int,
+                    *,
+                    scroll_delta: int = 0,
+                    end_rx: int | None = None,
+                    end_ry: int | None = None,
+                    modifiers: list[str] | None = None,
+                    duration: float = 0.15,
+                ) -> dict[str, Any]:
+                    cancel_token.raise_if_cancelled()
+                    if window_id == 0:
+                        abs_x, abs_y = guard.clamp_virtual_screen_coords(rx, ry)
+                        end_abs = (
+                            guard.clamp_virtual_screen_coords(end_rx, end_ry)
+                            if mtype == "drag" and end_rx is not None and end_ry is not None
+                            else None
+                        )
+                    else:
+                        assert cur_win is not None
+                        abs_x, abs_y = guard.clamp_and_convert_coords(cur_win, rx, ry)
+                        end_abs = (
+                            guard.clamp_and_convert_coords(cur_win, end_rx, end_ry)
+                            if mtype == "drag" and end_rx is not None and end_ry is not None
+                            else None
+                        )
 
-            held: list[str] = []
-            try:
-                for mod in modifiers or []:
-                    pyautogui.keyDown(mod)
-                    held.append(mod)
-                if mtype == "click":
-                    pyautogui.click(abs_x, abs_y)
-                elif mtype == "double_click":
-                    pyautogui.doubleClick(abs_x, abs_y)
-                elif mtype == "right_click":
-                    pyautogui.rightClick(abs_x, abs_y)
-                elif mtype == "middle_click":
-                    pyautogui.middleClick(abs_x, abs_y)
-                elif mtype == "move":
-                    pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
-                elif mtype == "scroll":
-                    pyautogui.moveTo(abs_x, abs_y)
-                    pyautogui.scroll(scroll_delta)
-                elif mtype == "hscroll":
-                    pyautogui.moveTo(abs_x, abs_y)
-                    pyautogui.hscroll(scroll_delta)
-                elif mtype == "drag" and end_abs is not None:
-                    pyautogui.moveTo(abs_x, abs_y)
-                    pyautogui.dragTo(
-                        end_abs[0],
-                        end_abs[1],
-                        duration=max(0.05, min(duration, 3.0)),
-                        button="left",
-                    )
-                elif mtype == "mouse_down":
-                    pyautogui.mouseDown(abs_x, abs_y, button="left")
-                elif mtype == "mouse_up":
-                    pyautogui.mouseUp(abs_x, abs_y, button="left")
-            finally:
-                for mod in reversed(held):
+                    if run_bg and cur_win is not None:
+                        return _bg_mouse_action(
+                            cur_win, mtype, abs_x, abs_y, rx, ry, scroll_delta=scroll_delta
+                        )
+
+                    held: list[str] = []
                     try:
-                        pyautogui.keyUp(mod)
+                        for mod in modifiers or []:
+                            cancel_token.raise_if_cancelled()
+                            pyautogui.keyDown(mod)
+                            input_state.mark_key_down(mod)
+                            held.append(mod)
+                        if mtype == "click":
+                            pyautogui.click(abs_x, abs_y)
+                        elif mtype == "double_click":
+                            pyautogui.doubleClick(abs_x, abs_y)
+                        elif mtype == "right_click":
+                            pyautogui.rightClick(abs_x, abs_y)
+                        elif mtype == "middle_click":
+                            pyautogui.middleClick(abs_x, abs_y)
+                        elif mtype == "move":
+                            pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
+                        elif mtype == "scroll":
+                            pyautogui.moveTo(abs_x, abs_y)
+                            pyautogui.scroll(scroll_delta)
+                        elif mtype == "hscroll":
+                            pyautogui.moveTo(abs_x, abs_y)
+                            pyautogui.hscroll(scroll_delta)
+                        elif mtype == "drag" and end_abs is not None:
+                            pyautogui.moveTo(abs_x, abs_y)
+                            input_state.mark_mouse_down("left")
+                            try:
+                                pyautogui.dragTo(
+                                    end_abs[0],
+                                    end_abs[1],
+                                    duration=max(0.05, min(duration, 3.0)),
+                                    button="left",
+                                )
+                            finally:
+                                input_state.mark_mouse_up("left")
+                        elif mtype == "mouse_down":
+                            pyautogui.mouseDown(abs_x, abs_y, button="left")
+                            input_state.mark_mouse_down("left")
+                        elif mtype == "mouse_up":
+                            pyautogui.mouseUp(abs_x, abs_y, button="left")
+                            input_state.mark_mouse_up("left")
+                    finally:
+                        for mod in reversed(held):
+                            try:
+                                pyautogui.keyUp(mod)
+                            except Exception:
+                                pass
+                            input_state.mark_key_up(mod)
+                    return {
+                        "rel_x": rx,
+                        "rel_y": ry,
+                        "abs_x": abs_x,
+                        "abs_y": abs_y,
+                        "background": False,
+                    }
+
+                results_local: list[dict[str, Any]] = []
+                for idx, step in enumerate(normalized_steps):
+                    cancel_token.raise_if_cancelled()
+                    stype = step["type"]
+                    if stype == "sleep":
+                        cancel_token.sleep(step["ms"] / 1000.0)
+                        results_local.append({"step": idx + 1, "type": "sleep", "ms": step["ms"]})
+                        continue
+
+                    if stype == "wait_until":
+                        target_type = step["target_type"]
+                        q_low = step["query"].lower()
+                        started = time.monotonic()
+                        deadline = started + step["timeout_ms"] / 1000.0
+                        poll_sec = step["poll_ms"] / 1000.0
+                        attempts = 0
+                        matched = False
+                        baseline_img: Any = None
+                        if target_type == "pixel_changed":
+                            try:
+                                if cur_win is not None:
+                                    baseline_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
+                                else:
+                                    baseline_img, _ = _grab_fullscreen_pil()
+                            except Exception:
+                                baseline_img = before_img
+
+                        match_info: dict[str, Any] = {}
+                        while True:
+                            cancel_token.raise_if_cancelled()
+                            attempts += 1
+                            if target_type == "pixel_changed":
+                                cur_img: Any = None
+                                try:
+                                    if cur_win is not None:
+                                        cur_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
+                                    else:
+                                        cur_img, _ = _grab_fullscreen_pil()
+                                except Exception:
+                                    cur_img = None
+                                if baseline_img is not None and cur_img is not None:
+                                    diff_w = _compute_visual_diff(baseline_img, cur_img)
+                                    if diff_w.get("changed") is True:
+                                        matched = True
+                                        match_info = {"diff_bbox": diff_w.get("diff_bbox")}
+                                        break
+                            elif target_type == "ui_element" and cur_win is not None:
+                                tree_res = _dump_uia_tree(cur_win, max_depth=4)
+                                matches: list[dict[str, Any]] = []
+                                root_tree = tree_res.get("tree")
+                                if isinstance(root_tree, dict):
+                                    gui_capture._find_uia_matches(root_tree, q_low, matches)
+                                if matches:
+                                    matched = True
+                                    match_info = {"match": matches[0]}
+                                    break
+                            elif target_type == "ocr_text":
+                                cur_img = None
+                                if cur_win is not None:
+                                    cur_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
+                                else:
+                                    cur_img, _ = _grab_fullscreen_pil()
+                                if cur_img is not None:
+                                    wid_save = cur_win.hwnd if cur_win is not None else 0
+                                    saved_p = gui_capture._save_fast_png_to_cache(runtime, wid_save, cur_img)
+                                    if saved_p:
+                                        ocr_w = _run_winrt_ocr(saved_p, scale_x=1.0, scale_y=1.0, language=ocr_language)
+                                        m_lines = [
+                                            ln
+                                            for ln in (ocr_w.get("lines") or [])
+                                            if q_low in str(ln.get("text") or "").lower()
+                                        ]
+                                        if m_lines:
+                                            matched = True
+                                            match_info = {"match": m_lines[0]}
+                                            break
+
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                break
+                            cancel_token.sleep(min(poll_sec, rem))
+
+                        elapsed_w = round((time.monotonic() - started) * 1000.0, 1)
+                        if not matched and not step["optional"]:
+                            raise TimeoutError(
+                                f"Step #{idx + 1} wait_until({target_type}, query={step['query']!r}) "
+                                f"timed out after {elapsed_w}ms ({attempts} attempts)."
+                            )
+                        results_local.append(
+                            {
+                                "step": idx + 1,
+                                "type": "wait_until",
+                                "target_type": target_type,
+                                "query": step["query"],
+                                "found": matched,
+                                "timed_out": not matched,
+                                "attempts": attempts,
+                                "elapsed_ms": elapsed_w,
+                                **match_info,
+                            }
+                        )
+                        continue
+
+                    if stype in ("click_text", "if_exists_click"):
+                        target = gui_snapshot.find_target_by_text(
+                            runtime=runtime,
+                            win=cur_win,
+                            window_id=window_id,
+                            query=step["query"],
+                            prefer_background=run_bg,
+                            ocr_language=ocr_language,
+                            dump_uia_tree_fn=_dump_uia_tree,
+                            grab_window_pil_fn=_grab_window_pil,
+                            grab_fullscreen_pil_fn=_grab_fullscreen_pil,
+                            run_winrt_ocr_fn=_run_winrt_ocr,
+                        )
+                        if target is None:
+                            if not step["optional"]:
+                                raise LookupError(
+                                    f"Step #{idx + 1} ({stype}): target text {step['query']!r} not found in window."
+                                )
+                            results_local.append(
+                                {
+                                    "step": idx + 1,
+                                    "type": stype,
+                                    "query": step["query"],
+                                    "found": False,
+                                    "skipped": True,
+                                }
+                            )
+                            continue
+                        res_ct = _dispatch_mouse(
+                            step["click_action"],
+                            int(target["rel_x"]),
+                            int(target["rel_y"]),
+                        )
+                        results_local.append(
+                            {
+                                "step": idx + 1,
+                                "type": stype,
+                                "query": step["query"],
+                                "found": True,
+                                "matched_text": target.get("text", ""),
+                                "matched_source": target.get("source", ""),
+                                **res_ct,
+                            }
+                        )
+                    elif stype == "focus" and cur_win is not None:
+                        _focus_hwnd(cur_win.hwnd)
+                        cur_win = guard.verify_window_allowed(window_id)
+                        results_local.append({"step": idx + 1, "type": "focus", "window_id": cur_win.hwnd})
+                    elif stype in mouse_types:
+                        res_m = _dispatch_mouse(
+                            stype,
+                            step["rel_x"],
+                            step["rel_y"],
+                            scroll_delta=step["scroll_delta"],
+                            end_rx=step["end_rel_x"],
+                            end_ry=step["end_rel_y"],
+                            modifiers=step["modifiers"],
+                            duration=step["duration"],
+                        )
+                        rec_m: dict[str, Any] = {"step": idx + 1, "type": stype, **res_m}
+                        if step.get("ref"):
+                            rec_m["ref"] = step["ref"]
+                        if step.get("end_ref"):
+                            rec_m["end_ref"] = step["end_ref"]
+                        results_local.append(rec_m)
+                    elif stype == "keys":
+                        validated = step["keys"]
+                        if run_bg and cur_win is not None:
+                            res_k = _bg_keyboard_input(cur_win, keys=validated)
+                            results_local.append({"step": idx + 1, "type": "keys", **res_k})
+                        else:
+                            if len(validated) == 1:
+                                pyautogui.press(validated[0])
+                            else:
+                                pyautogui.hotkey(*validated)
+                            results_local.append(
+                                {"step": idx + 1, "type": "keys", "keys_sent": validated, "background": False}
+                            )
+                    elif stype == "type":
+                        if step.get("ref_coords") is not None:
+                            rcx, rcy = step["ref_coords"]
+                            _dispatch_mouse("click", rcx, rcy)
+                            cancel_token.sleep(0.05)
+                        txt = step["text"]
+                        if run_bg and cur_win is not None:
+                            res_t = _bg_keyboard_input(cur_win, text=txt)
+                            rec_t = {"step": idx + 1, "type": "type", **res_t}
+                        elif step["paste_via_clipboard"]:
+                            _paste_text_foreground(txt, restore_clipboard=True)
+                            rec_t = {
+                                "step": idx + 1,
+                                "type": "type",
+                                "chars_typed": len(txt),
+                                "method": "clipboard_paste",
+                                "background": False,
+                            }
+                        elif all(ord(ch) < 128 for ch in txt):
+                            pyautogui.write(txt, interval=0.008)
+                            rec_t = {
+                                "step": idx + 1,
+                                "type": "type",
+                                "chars_typed": len(txt),
+                                "method": "pyautogui_write",
+                                "background": False,
+                            }
+                        elif _send_unicode_text_foreground(txt):
+                            rec_t = {
+                                "step": idx + 1,
+                                "type": "type",
+                                "chars_typed": len(txt),
+                                "method": "win32_sendinput_unicode",
+                                "background": False,
+                            }
+                        else:
+                            _paste_text_foreground(txt, restore_clipboard=True)
+                            rec_t = {
+                                "step": idx + 1,
+                                "type": "type",
+                                "chars_typed": len(txt),
+                                "method": "clipboard_paste",
+                                "background": False,
+                            }
+                        if step.get("ref"):
+                            rec_t["ref"] = step["ref"]
+                        results_local.append(rec_t)
+
+                    if default_delay_sec > 0 and idx < len(normalized_steps) - 1:
+                        next_type = normalized_steps[idx + 1]["type"]
+                        if next_type not in ("sleep", "wait_until"):
+                            cancel_token.sleep(default_delay_sec)
+                return results_local, cur_win
+
+            step_results, win = _run_sequence(use_bg, win)
+
+            after_img: Any = None
+            delay_sec = max(0.0, min(float(observe_delay_ms), 2000.0)) / 1000.0
+            if (verify_visual_change or effective_observe != "none") and (win is not None or window_id == 0):
+                if has_mutating_step and delay_sec > 0:
+                    cancel_token.sleep(delay_sec)
+                cancel_token.raise_if_cancelled()
+                try:
+                    if win is not None:
+                        after_img, _, _ = _grab_window_pil(win, prefer_background=use_bg)
+                    elif effective_observe in ("ocr", "snapshot"):
+                        after_img, _ = _grab_fullscreen_pil()
+                except Exception:
+                    after_img = None
+
+            diff: dict[str, Any] = {}
+            if (verify_visual_change or effective_observe != "none") and before_img is not None and after_img is not None:
+                diff = _compute_visual_diff(before_img, after_img)
+
+            retried_foreground = False
+            retry_skipped_reason = ""
+            if (
+                retry_foreground_on_no_change
+                and use_bg
+                and win is not None
+                and has_mutating_step
+                and diff.get("changed") is False
+            ):
+                cancel_token.raise_if_cancelled()
+                lock_st = get_desktop_lock_status()
+                if lock_st.get("locked"):
+                    retry_skipped_reason = f"desktop_locked:{lock_st.get('reason', '')}"
+                else:
+                    retried_foreground = True
+                    use_bg = False
+                    _notify_gui(
+                        f"后台无响应，自动前台重试 ({len(normalized_steps)}步) · {win.process_name}",
+                        target_hwnd=win.hwnd,
+                    )
+                    step_results, win = _run_sequence(False, win)
+                    if delay_sec > 0:
+                        cancel_token.sleep(delay_sec)
+                    cancel_token.raise_if_cancelled()
+                    try:
+                        if win is not None:
+                            after_img, _, _ = _grab_window_pil(win, prefer_background=False)
+                            if before_img is not None and after_img is not None:
+                                diff = _compute_visual_diff(before_img, after_img)
                     except Exception:
                         pass
-            return {
-                "rel_x": rx,
-                "rel_y": ry,
-                "abs_x": abs_x,
-                "abs_y": abs_y,
-                "background": False,
+
+            out: dict[str, Any] = {
+                "window_id": win.hwnd if win is not None else 0,
+                "steps_executed": len(step_results),
+                "background": use_bg,
+                "results": step_results,
             }
+            if retried_foreground:
+                out["retried_foreground"] = True
+            if retry_skipped_reason:
+                out["retry_skipped_reason"] = retry_skipped_reason
 
-        results_local: list[dict[str, Any]] = []
-        for idx, step in enumerate(normalized_steps):
-            stype = step["type"]
-            if stype == "sleep":
-                time.sleep(step["ms"] / 1000.0)
-                results_local.append({"step": idx + 1, "type": "sleep", "ms": step["ms"]})
-                continue
-
-            if stype == "wait_until":
-                target_type = step["target_type"]
-                q_low = step["query"].lower()
-                started = time.monotonic()
-                deadline = started + step["timeout_ms"] / 1000.0
-                poll_sec = step["poll_ms"] / 1000.0
-                attempts = 0
-                matched = False
-                baseline_img: Any = None
-                if target_type == "pixel_changed":
-                    try:
-                        if cur_win is not None:
-                            baseline_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
-                        else:
-                            baseline_img, _ = _grab_fullscreen_pil()
-                    except Exception:
-                        baseline_img = before_img
-
-                match_info: dict[str, Any] = {}
-                while True:
-                    attempts += 1
-                    if target_type == "pixel_changed":
-                        cur_img: Any = None
-                        try:
-                            if cur_win is not None:
-                                cur_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
-                            else:
-                                cur_img, _ = _grab_fullscreen_pil()
-                        except Exception:
-                            cur_img = None
-                        if baseline_img is not None and cur_img is not None:
-                            diff_w = _compute_visual_diff(baseline_img, cur_img)
-                            if diff_w.get("changed") is True:
-                                matched = True
-                                match_info = {"diff_bbox": diff_w.get("diff_bbox")}
-                                break
-                    elif target_type == "ui_element" and cur_win is not None:
-                        tree_res = _dump_uia_tree(cur_win, max_depth=4)
-                        matches: list[dict[str, Any]] = []
-                        root_tree = tree_res.get("tree")
-                        if isinstance(root_tree, dict):
-                            gui_capture._find_uia_matches(root_tree, q_low, matches)
-                        if matches:
-                            matched = True
-                            match_info = {"match": matches[0]}
-                            break
-                    elif target_type == "ocr_text":
-                        cur_img = None
-                        if cur_win is not None:
-                            cur_img, _, _ = _grab_window_pil(cur_win, prefer_background=run_bg)
-                        else:
-                            cur_img, _ = _grab_fullscreen_pil()
-                        if cur_img is not None:
-                            wid_save = cur_win.hwnd if cur_win is not None else 0
-                            saved_p = gui_capture._save_fast_png_to_cache(runtime, wid_save, cur_img)
-                            if saved_p:
-                                ocr_w = _run_winrt_ocr(saved_p, scale_x=1.0, scale_y=1.0, language=ocr_language)
-                                m_lines = [
-                                    ln
-                                    for ln in (ocr_w.get("lines") or [])
-                                    if q_low in str(ln.get("text") or "").lower()
-                                ]
-                                if m_lines:
-                                    matched = True
-                                    match_info = {"match": m_lines[0]}
-                                    break
-
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        break
-                    time.sleep(min(poll_sec, rem))
-
-                elapsed_w = round((time.monotonic() - started) * 1000.0, 1)
-                if not matched and not step["optional"]:
-                    raise TimeoutError(
-                        f"Step #{idx + 1} wait_until({target_type}, query={step['query']!r}) "
-                        f"timed out after {elapsed_w}ms ({attempts} attempts)."
+            if verify_visual_change and diff:
+                out["visual_changed"] = diff.get("changed")
+                out["diff_bbox"] = diff.get("diff_bbox")
+                if diff.get("changed") is False and has_mutating_step:
+                    out["warning"] = (
+                        "Window pixels did not change after batch execution; the target window may be "
+                        "unresponsive, occluded, elevated (UIPI), or a stale tray-restored Electron frame."
                     )
-                results_local.append(
-                    {
-                        "step": idx + 1,
-                        "type": "wait_until",
-                        "target_type": target_type,
-                        "query": step["query"],
-                        "found": matched,
-                        "timed_out": not matched,
-                        "attempts": attempts,
-                        "elapsed_ms": elapsed_w,
-                        **match_info,
-                    }
-                )
-                continue
 
-            if stype in ("click_text", "if_exists_click"):
-                target = gui_snapshot.find_target_by_text(
+            cancel_token.raise_if_cancelled()
+            if effective_observe == "ocr" and after_img is not None:
+                wid_save = win.hwnd if win is not None else 0
+                saved_path = gui_capture._save_fast_png_to_cache(runtime, wid_save, after_img)
+                out["saved_path"] = saved_path
+                out["ocr"] = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0, language=ocr_language)
+            elif effective_observe == "snapshot":
+                obs = gui_snapshot.observe_window_after_action(
                     runtime=runtime,
-                    win=cur_win,
+                    observe_after="snapshot",
+                    win=win,
                     window_id=window_id,
-                    query=step["query"],
-                    prefer_background=run_bg,
+                    use_bg=use_bg,
+                    before_img=before_img,
+                    observe_delay_ms=0,
                     ocr_language=ocr_language,
-                    dump_uia_tree_fn=_dump_uia_tree,
+                    after_img=after_img,
+                    cancel_token=cancel_token,
                     grab_window_pil_fn=_grab_window_pil,
                     grab_fullscreen_pil_fn=_grab_fullscreen_pil,
                     run_winrt_ocr_fn=_run_winrt_ocr,
+                    dump_uia_tree_fn=_dump_uia_tree,
                 )
-                if target is None:
-                    if not step["optional"]:
-                        raise LookupError(
-                            f"Step #{idx + 1} ({stype}): target text {step['query']!r} not found in window."
-                        )
-                    results_local.append(
-                        {
-                            "step": idx + 1,
-                            "type": stype,
-                            "query": step["query"],
-                            "found": False,
-                            "skipped": True,
-                        }
-                    )
-                    continue
-                res_ct = _dispatch_mouse(
-                    step["click_action"],
-                    int(target["rel_x"]),
-                    int(target["rel_y"]),
-                )
-                results_local.append(
-                    {
-                        "step": idx + 1,
-                        "type": stype,
-                        "query": step["query"],
-                        "found": True,
-                        "matched_text": target.get("text", ""),
-                        "matched_source": target.get("source", ""),
-                        **res_ct,
-                    }
-                )
-            elif stype == "focus" and cur_win is not None:
-                _focus_hwnd(cur_win.hwnd)
-                cur_win = guard.verify_window_allowed(window_id)
-                results_local.append({"step": idx + 1, "type": "focus", "window_id": cur_win.hwnd})
-            elif stype in mouse_types:
-                res_m = _dispatch_mouse(
-                    stype,
-                    step["rel_x"],
-                    step["rel_y"],
-                    scroll_delta=step["scroll_delta"],
-                    end_rx=step["end_rel_x"],
-                    end_ry=step["end_rel_y"],
-                    modifiers=step["modifiers"],
-                    duration=step["duration"],
-                )
-                rec_m: dict[str, Any] = {"step": idx + 1, "type": stype, **res_m}
-                if step.get("ref"):
-                    rec_m["ref"] = step["ref"]
-                if step.get("end_ref"):
-                    rec_m["end_ref"] = step["end_ref"]
-                results_local.append(rec_m)
-            elif stype == "keys":
-                validated = step["keys"]
-                if run_bg and cur_win is not None:
-                    res_k = _bg_keyboard_input(cur_win, keys=validated)
-                    results_local.append({"step": idx + 1, "type": "keys", **res_k})
-                else:
-                    if len(validated) == 1:
-                        pyautogui.press(validated[0])
-                    else:
-                        pyautogui.hotkey(*validated)
-                    results_local.append(
-                        {"step": idx + 1, "type": "keys", "keys_sent": validated, "background": False}
-                    )
-            elif stype == "type":
-                if step.get("ref_coords") is not None:
-                    rcx, rcy = step["ref_coords"]
-                    _dispatch_mouse("click", rcx, rcy)
-                    time.sleep(0.05)
-                txt = step["text"]
-                if run_bg and cur_win is not None:
-                    res_t = _bg_keyboard_input(cur_win, text=txt)
-                    rec_t = {"step": idx + 1, "type": "type", **res_t}
-                elif step["paste_via_clipboard"]:
-                    _paste_text_foreground(txt, restore_clipboard=True)
-                    rec_t = {
-                        "step": idx + 1,
-                        "type": "type",
-                        "chars_typed": len(txt),
-                        "method": "clipboard_paste",
-                        "background": False,
-                    }
-                elif all(ord(ch) < 128 for ch in txt):
-                    pyautogui.write(txt, interval=0.008)
-                    rec_t = {
-                        "step": idx + 1,
-                        "type": "type",
-                        "chars_typed": len(txt),
-                        "method": "pyautogui_write",
-                        "background": False,
-                    }
-                elif _send_unicode_text_foreground(txt):
-                    rec_t = {
-                        "step": idx + 1,
-                        "type": "type",
-                        "chars_typed": len(txt),
-                        "method": "win32_sendinput_unicode",
-                        "background": False,
-                    }
-                else:
-                    _paste_text_foreground(txt, restore_clipboard=True)
-                    rec_t = {
-                        "step": idx + 1,
-                        "type": "type",
-                        "chars_typed": len(txt),
-                        "method": "clipboard_paste",
-                        "background": False,
-                    }
-                if step.get("ref"):
-                    rec_t["ref"] = step["ref"]
-                results_local.append(rec_t)
+                out["observation"] = obs
+                if "snapshot" in obs:
+                    out["snapshot"] = obs["snapshot"]
+            elif effective_observe == "diff" and diff:
+                out["observation"] = {
+                    "mode": "diff",
+                    "visual_changed": diff.get("changed"),
+                    "diff_bbox": diff.get("diff_bbox"),
+                }
 
-            if default_delay_sec > 0 and idx < len(normalized_steps) - 1:
-                next_type = normalized_steps[idx + 1]["type"]
-                if next_type not in ("sleep", "wait_until"):
-                    time.sleep(default_delay_sec)
-        return results_local, cur_win
+            return out
 
-    step_results, win = _run_sequence(use_bg, win)
-
-    after_img: Any = None
-    delay_sec = max(0.0, min(float(observe_delay_ms), 2000.0)) / 1000.0
-    if (verify_visual_change or effective_observe != "none") and (win is not None or window_id == 0):
-        if has_mutating_step and delay_sec > 0:
-            time.sleep(delay_sec)
         try:
-            if win is not None:
-                after_img, _, _ = _grab_window_pil(win, prefer_background=use_bg)
-            elif effective_observe in ("ocr", "snapshot"):
-                after_img, _ = _grab_fullscreen_pil()
+            if has_mutating_step or not use_bg:
+                with runtime.automation.input_lock.acquire(
+                    cancel_token.task_id,
+                    batch_label,
+                    token=cancel_token,
+                    timeout_sec=15.0,
+                ):
+                    return _execute_batch_body()
+            return _execute_batch_body()
         except Exception:
-            after_img = None
-
-    diff: dict[str, Any] = {}
-    if (verify_visual_change or effective_observe != "none") and before_img is not None and after_img is not None:
-        diff = _compute_visual_diff(before_img, after_img)
-
-    retried_foreground = False
-    retry_skipped_reason = ""
-    if (
-        retry_foreground_on_no_change
-        and use_bg
-        and win is not None
-        and has_mutating_step
-        and diff.get("changed") is False
-    ):
-        lock_st = get_desktop_lock_status()
-        if lock_st.get("locked"):
-            retry_skipped_reason = f"desktop_locked:{lock_st.get('reason', '')}"
-        else:
-            retried_foreground = True
-            use_bg = False
-            _notify_gui(
-                f"后台无响应，自动前台重试 ({len(normalized_steps)}步) · {win.process_name}",
-                target_hwnd=win.hwnd,
-            )
-            step_results, win = _run_sequence(False, win)
-            if delay_sec > 0:
-                time.sleep(delay_sec)
-            try:
-                if win is not None:
-                    after_img, _, _ = _grab_window_pil(win, prefer_background=False)
-                    if before_img is not None and after_img is not None:
-                        diff = _compute_visual_diff(before_img, after_img)
-            except Exception:
-                pass
-
-    out: dict[str, Any] = {
-        "window_id": win.hwnd if win is not None else 0,
-        "steps_executed": len(step_results),
-        "background": use_bg,
-        "results": step_results,
-    }
-    if retried_foreground:
-        out["retried_foreground"] = True
-    if retry_skipped_reason:
-        out["retry_skipped_reason"] = retry_skipped_reason
-
-    if verify_visual_change and diff:
-        out["visual_changed"] = diff.get("changed")
-        out["diff_bbox"] = diff.get("diff_bbox")
-        if diff.get("changed") is False and has_mutating_step:
-            out["warning"] = (
-                "Window pixels did not change after batch execution; the target window may be "
-                "unresponsive, occluded, elevated (UIPI), or a stale tray-restored Electron frame."
-            )
-
-    if effective_observe == "ocr" and after_img is not None:
-        wid_save = win.hwnd if win is not None else 0
-        saved_path = gui_capture._save_fast_png_to_cache(runtime, wid_save, after_img)
-        out["saved_path"] = saved_path
-        out["ocr"] = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0, language=ocr_language)
-    elif effective_observe == "snapshot":
-        obs = gui_snapshot.observe_window_after_action(
-            runtime=runtime,
-            observe_after="snapshot",
-            win=win,
-            window_id=window_id,
-            use_bg=use_bg,
-            before_img=before_img,
-            observe_delay_ms=0,
-            ocr_language=ocr_language,
-            after_img=after_img,
-            grab_window_pil_fn=_grab_window_pil,
-            grab_fullscreen_pil_fn=_grab_fullscreen_pil,
-            run_winrt_ocr_fn=_run_winrt_ocr,
-            dump_uia_tree_fn=_dump_uia_tree,
-        )
-        out["observation"] = obs
-        if "snapshot" in obs:
-            out["snapshot"] = obs["snapshot"]
-    elif effective_observe == "diff" and diff:
-        out["observation"] = {
-            "mode": "diff",
-            "visual_changed": diff.get("changed"),
-            "diff_bbox": diff.get("diff_bbox"),
-        }
-
-    return out
+            if input_state.has_held_inputs():
+                input_state.release_all(reason=f"batch_abort:{batch_label}")
+            raise

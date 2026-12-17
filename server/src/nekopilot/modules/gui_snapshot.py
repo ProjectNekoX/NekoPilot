@@ -514,6 +514,7 @@ def observe_window_after_action(
     observe_delay_ms: int = 150,
     ocr_language: str = "",
     after_img: Any = None,
+    cancel_token: Any = None,
     grab_window_pil_fn: Callable[..., Any] | None = None,
     grab_fullscreen_pil_fn: Callable[..., Any] | None = None,
     run_winrt_ocr_fn: Callable[..., dict[str, Any]] | None = None,
@@ -523,6 +524,8 @@ def observe_window_after_action(
     mode = (observe_after or "none").strip().lower()
     if mode == "none":
         return {}
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
 
     _grab_win = grab_window_pil_fn or gui_capture._grab_window_pil
     _grab_fs = grab_fullscreen_pil_fn or gui_capture._grab_fullscreen_pil
@@ -531,7 +534,12 @@ def observe_window_after_action(
     if after_img is None:
         delay_sec = max(0.0, min(float(observe_delay_ms), 2000.0)) / 1000.0
         if delay_sec > 0:
-            time.sleep(delay_sec)
+            if cancel_token is not None:
+                cancel_token.sleep(delay_sec)
+            else:
+                time.sleep(delay_sec)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         try:
             if win is not None:
                 after_img, _, _ = _grab_win(win, prefer_background=use_bg)

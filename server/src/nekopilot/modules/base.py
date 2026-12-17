@@ -24,6 +24,8 @@ _MAX_ERROR_TEXT_LEN = 800
 
 _SANDBOX_HINTS: dict[str, str] = {
     "SERVER_LOCKED": "Resume the server from NekoPilot Desktop Panic Switch before retrying.",
+    "TASK_CANCELLED": "The running automation task was cancelled or stopped by Panic Switch; inspect current state before retrying.",
+    "INPUT_LOCK_TIMEOUT": "Another desktop input task currently holds exclusive control; wait for it to finish or cancel it before retrying.",
     "MODULE_SCOPE_DENIED": "Re-authorize the token or OAuth session with this module enabled.",
     "PATH_OUTSIDE_SANDBOX": "Call sys_get_capabilities or read resource 'sandbox://capabilities' to inspect allowed workspace roots.",
     "NO_SANDBOX_ROOTS": "Configure at least one allowed workspace root in Sandbox Config.",

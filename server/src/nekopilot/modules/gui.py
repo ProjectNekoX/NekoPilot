@@ -609,242 +609,272 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             clean_mods = guard.validate_hotkey(modifiers) if modifiers else []
             bg_capable_action = action in ("click", "double_click", "right_click", "move", "scroll") and not clean_mods
             use_bg = (cfg.default_background_mode if background is None else bool(background)) and bg_capable_action and window_id != 0
+            input_state = runtime.automation.input_state
+            task_label = f"gui_mouse_action:{action}:win={window_id}"
 
-            def _attach_observation(
-                res_dict: dict[str, Any],
-                win_obj: WindowInfo | None,
-                is_bg_mode: bool,
-                before_frame: Any,
-                after_frame: Any = None,
-            ) -> dict[str, Any]:
-                if observe_after == "none":
+            with runtime.automation.cancellations.scoped_token(task_label) as cancel_token, runtime.automation.input_lock.acquire(
+                cancel_token.task_id,
+                task_label,
+                token=cancel_token,
+                timeout_sec=15.0,
+            ):
+                def _attach_observation(
+                    res_dict: dict[str, Any],
+                    win_obj: WindowInfo | None,
+                    is_bg_mode: bool,
+                    before_frame: Any,
+                    after_frame: Any = None,
+                ) -> dict[str, Any]:
+                    if observe_after == "none":
+                        return res_dict
+                    obs = gui_snapshot_mod.observe_window_after_action(
+                        runtime=runtime,
+                        observe_after=observe_after,
+                        win=win_obj,
+                        window_id=window_id,
+                        use_bg=is_bg_mode,
+                        before_img=before_frame,
+                        observe_delay_ms=0 if after_frame is not None else observe_delay_ms,
+                        ocr_language=ocr_language,
+                        after_img=after_frame,
+                        cancel_token=cancel_token,
+                        grab_window_pil_fn=_grab_window_pil,
+                        grab_fullscreen_pil_fn=_grab_fullscreen_pil,
+                        run_winrt_ocr_fn=_run_winrt_ocr,
+                        dump_uia_tree_fn=_dump_uia_tree,
+                    )
+                    res_dict["observation"] = obs
+                    if "visual_changed" in obs:
+                        res_dict["visual_changed"] = obs["visual_changed"]
+                        res_dict["diff_bbox"] = obs.get("diff_bbox")
+                    if "ocr" in obs:
+                        res_dict["ocr"] = obs["ocr"]
+                    if "snapshot" in obs:
+                        res_dict["snapshot"] = obs["snapshot"]
                     return res_dict
-                obs = gui_snapshot_mod.observe_window_after_action(
-                    runtime=runtime,
-                    observe_after=observe_after,
-                    win=win_obj,
-                    window_id=window_id,
-                    use_bg=is_bg_mode,
-                    before_img=before_frame,
-                    observe_delay_ms=0 if after_frame is not None else observe_delay_ms,
-                    ocr_language=ocr_language,
-                    after_img=after_frame,
-                    grab_window_pil_fn=_grab_window_pil,
-                    grab_fullscreen_pil_fn=_grab_fullscreen_pil,
-                    run_winrt_ocr_fn=_run_winrt_ocr,
-                    dump_uia_tree_fn=_dump_uia_tree,
-                )
-                res_dict["observation"] = obs
-                if "visual_changed" in obs:
-                    res_dict["visual_changed"] = obs["visual_changed"]
-                    res_dict["diff_bbox"] = obs.get("diff_bbox")
-                if "ocr" in obs:
-                    res_dict["ocr"] = obs["ocr"]
-                if "snapshot" in obs:
-                    res_dict["snapshot"] = obs["snapshot"]
-                return res_dict
 
-            if window_id == 0:
-                require_desktop_unlocked(f"global mouse {action}")
-                abs_x, abs_y = guard.clamp_virtual_screen_coords(rx, ry)
-                end_abs: tuple[int, int] | None = None
-                if action == "drag":
-                    if eff_end_x is None or eff_end_y is None:
-                        raise ValueError("drag action requires end_rel_x/end_rel_y or end_ref.")
-                    end_abs = guard.clamp_virtual_screen_coords(eff_end_x, eff_end_y)
-                before_fs: Any = None
-                if observe_after != "none":
-                    try:
-                        before_fs, _ = _grab_fullscreen_pil()
-                    except Exception:
-                        before_fs = None
-                _notify_gui(
-                    f"全局桌面鼠标 {action}",
-                    fullscreen=True,
-                    click_point=(abs_x, abs_y),
-                )
-                import pyautogui  # type: ignore
-
-                pyautogui.FAILSAFE = False
-                held: list[str] = []
-                try:
-                    for mod in clean_mods:
-                        pyautogui.keyDown(mod)
-                        held.append(mod)
-                    if action == "click":
-                        pyautogui.click(abs_x, abs_y)
-                    elif action == "double_click":
-                        pyautogui.doubleClick(abs_x, abs_y)
-                    elif action == "right_click":
-                        pyautogui.rightClick(abs_x, abs_y)
-                    elif action == "middle_click":
-                        pyautogui.middleClick(abs_x, abs_y)
-                    elif action == "move":
-                        pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
-                    elif action == "scroll":
-                        pyautogui.moveTo(abs_x, abs_y)
-                        pyautogui.scroll(scroll_delta)
-                    elif action == "hscroll":
-                        pyautogui.moveTo(abs_x, abs_y)
-                        pyautogui.hscroll(scroll_delta)
-                    elif action == "drag" and end_abs is not None:
-                        pyautogui.moveTo(abs_x, abs_y)
-                        pyautogui.dragTo(end_abs[0], end_abs[1], duration=max(0.05, min(duration, 3.0)), button="left")
-                    elif action == "mouse_down":
-                        pyautogui.mouseDown(abs_x, abs_y, button="left")
-                    elif action == "mouse_up":
-                        pyautogui.mouseUp(abs_x, abs_y, button="left")
-                finally:
-                    for mod in reversed(held):
+                if window_id == 0:
+                    require_desktop_unlocked(f"global mouse {action}")
+                    abs_x, abs_y = guard.clamp_virtual_screen_coords(rx, ry)
+                    end_abs: tuple[int, int] | None = None
+                    if action == "drag":
+                        if eff_end_x is None or eff_end_y is None:
+                            raise ValueError("drag action requires end_rel_x/end_rel_y or end_ref.")
+                        end_abs = guard.clamp_virtual_screen_coords(eff_end_x, eff_end_y)
+                    before_fs: Any = None
+                    if observe_after != "none":
                         try:
-                            pyautogui.keyUp(mod)
+                            before_fs, _ = _grab_fullscreen_pil()
                         except Exception:
-                            pass
+                            before_fs = None
+                    _notify_gui(
+                        f"全局桌面鼠标 {action}",
+                        fullscreen=True,
+                        click_point=(abs_x, abs_y),
+                    )
+                    import pyautogui  # type: ignore
 
-                res_global: dict[str, Any] = {
-                    "window_id": 0,
-                    "scope": "virtual_screen",
-                    "action": action,
-                    "abs_x": abs_x,
-                    "abs_y": abs_y,
-                    "background": False,
-                    "cursor_moved": True,
-                }
-                if resolved_ref_label:
-                    res_global["ref"] = resolved_ref_label
-                if resolved_end_ref:
-                    res_global["end_ref"] = resolved_end_ref
-                if end_abs is not None:
-                    res_global["end_abs_x"] = end_abs[0]
-                    res_global["end_abs_y"] = end_abs[1]
-                if clean_mods:
-                    res_global["modifiers"] = clean_mods
-                return _attach_observation(res_global, None, False, before_fs)
-
-            win = guard.verify_window_allowed(window_id)
-            before_win: Any = None
-            if observe_after != "none" or retry_foreground_on_no_change:
-                try:
-                    before_win, _, _ = _grab_window_pil(win, prefer_background=use_bg)
-                except Exception:
-                    before_win = None
-
-            def _do_foreground_mouse(target_win: WindowInfo) -> tuple[dict[str, Any], WindowInfo]:
-                require_desktop_unlocked(f"foreground mouse {action}")
-                import pyautogui  # type: ignore
-
-                pyautogui.FAILSAFE = not turbo
-                _focus_hwnd(target_win.hwnd)
-                target_win = guard.verify_window_allowed(window_id)
-                fg_abs_x, fg_abs_y = guard.clamp_and_convert_coords(target_win, rx, ry)
-                end_abs_win: tuple[int, int] | None = None
-                if action == "drag":
-                    if eff_end_x is None or eff_end_y is None:
-                        raise ValueError("drag action requires end_rel_x/end_rel_y or end_ref.")
-                    end_abs_win = guard.clamp_and_convert_coords(target_win, eff_end_x, eff_end_y)
-
-                _notify_gui(
-                    f"前台鼠标 {action} · {target_win.process_name}",
-                    target_hwnd=target_win.hwnd,
-                    click_point=(fg_abs_x, fg_abs_y),
-                )
-
-                held_mods: list[str] = []
-                try:
-                    for mod in clean_mods:
-                        pyautogui.keyDown(mod)
-                        held_mods.append(mod)
-                    if action == "click":
-                        pyautogui.click(fg_abs_x, fg_abs_y)
-                    elif action == "double_click":
-                        pyautogui.doubleClick(fg_abs_x, fg_abs_y)
-                    elif action == "right_click":
-                        pyautogui.rightClick(fg_abs_x, fg_abs_y)
-                    elif action == "middle_click":
-                        pyautogui.middleClick(fg_abs_x, fg_abs_y)
-                    elif action == "move":
-                        pyautogui.moveTo(fg_abs_x, fg_abs_y, duration=max(0.0, min(duration, 2.0)))
-                    elif action == "scroll":
-                        pyautogui.moveTo(fg_abs_x, fg_abs_y)
-                        pyautogui.scroll(scroll_delta)
-                    elif action == "hscroll":
-                        pyautogui.moveTo(fg_abs_x, fg_abs_y)
-                        pyautogui.hscroll(scroll_delta)
-                    elif action == "drag" and end_abs_win is not None:
-                        pyautogui.moveTo(fg_abs_x, fg_abs_y)
-                        pyautogui.dragTo(
-                            end_abs_win[0],
-                            end_abs_win[1],
-                            duration=max(0.05, min(duration, 3.0)),
-                            button="left",
-                        )
-                    elif action == "mouse_down":
-                        pyautogui.mouseDown(fg_abs_x, fg_abs_y, button="left")
-                    elif action == "mouse_up":
-                        pyautogui.mouseUp(fg_abs_x, fg_abs_y, button="left")
-                finally:
-                    for mod in reversed(held_mods):
-                        try:
-                            pyautogui.keyUp(mod)
-                        except Exception:
-                            pass
-
-                fg_out: dict[str, Any] = {
-                    "window_id": target_win.hwnd,
-                    "action": action,
-                    "rel_x": rx,
-                    "rel_y": ry,
-                    "background": False,
-                    "cursor_moved": True,
-                }
-                if resolved_ref_label:
-                    fg_out["ref"] = resolved_ref_label
-                if resolved_end_ref:
-                    fg_out["end_ref"] = resolved_end_ref
-                if end_abs_win is not None:
-                    fg_out["end_rel_x"] = eff_end_x
-                    fg_out["end_rel_y"] = eff_end_y
-                if clean_mods:
-                    fg_out["modifiers"] = clean_mods
-                return fg_out, target_win
-
-            if use_bg:
-                abs_x, abs_y = guard.clamp_and_convert_coords(win, rx, ry)
-                _notify_gui(
-                    f"后台鼠标 {action} · {win.process_name}",
-                    target_hwnd=win.hwnd,
-                    click_point=(abs_x, abs_y),
-                )
-                bg_res = _bg_mouse_action(
-                    win, action, abs_x, abs_y, rx, ry, scroll_delta=scroll_delta
-                )
-                if resolved_ref_label:
-                    bg_res["ref"] = resolved_ref_label
-
-                after_win: Any = None
-                if retry_foreground_on_no_change and before_win is not None:
-                    delay_s = max(0.0, min(float(observe_delay_ms), 2000.0)) / 1000.0
-                    if delay_s > 0:
-                        time.sleep(delay_s)
+                    pyautogui.FAILSAFE = False
+                    held: list[str] = []
                     try:
-                        after_win, _, _ = _grab_window_pil(win, prefer_background=True)
+                        cancel_token.raise_if_cancelled()
+                        for mod in clean_mods:
+                            pyautogui.keyDown(mod)
+                            input_state.mark_key_down(mod)
+                            held.append(mod)
+                        if action == "click":
+                            pyautogui.click(abs_x, abs_y)
+                        elif action == "double_click":
+                            pyautogui.doubleClick(abs_x, abs_y)
+                        elif action == "right_click":
+                            pyautogui.rightClick(abs_x, abs_y)
+                        elif action == "middle_click":
+                            pyautogui.middleClick(abs_x, abs_y)
+                        elif action == "move":
+                            pyautogui.moveTo(abs_x, abs_y, duration=max(0.0, min(duration, 2.0)))
+                        elif action == "scroll":
+                            pyautogui.moveTo(abs_x, abs_y)
+                            pyautogui.scroll(scroll_delta)
+                        elif action == "hscroll":
+                            pyautogui.moveTo(abs_x, abs_y)
+                            pyautogui.hscroll(scroll_delta)
+                        elif action == "drag" and end_abs is not None:
+                            pyautogui.moveTo(abs_x, abs_y)
+                            input_state.mark_mouse_down("left")
+                            try:
+                                pyautogui.dragTo(end_abs[0], end_abs[1], duration=max(0.05, min(duration, 3.0)), button="left")
+                            finally:
+                                input_state.mark_mouse_up("left")
+                        elif action == "mouse_down":
+                            pyautogui.mouseDown(abs_x, abs_y, button="left")
+                            input_state.mark_mouse_down("left")
+                        elif action == "mouse_up":
+                            pyautogui.mouseUp(abs_x, abs_y, button="left")
+                            input_state.mark_mouse_up("left")
+                    finally:
+                        for mod in reversed(held):
+                            try:
+                                pyautogui.keyUp(mod)
+                            except Exception:
+                                pass
+                            input_state.mark_key_up(mod)
+
+                    res_global: dict[str, Any] = {
+                        "window_id": 0,
+                        "scope": "virtual_screen",
+                        "action": action,
+                        "abs_x": abs_x,
+                        "abs_y": abs_y,
+                        "background": False,
+                        "cursor_moved": True,
+                    }
+                    if resolved_ref_label:
+                        res_global["ref"] = resolved_ref_label
+                    if resolved_end_ref:
+                        res_global["end_ref"] = resolved_end_ref
+                    if end_abs is not None:
+                        res_global["end_abs_x"] = end_abs[0]
+                        res_global["end_abs_y"] = end_abs[1]
+                    if clean_mods:
+                        res_global["modifiers"] = clean_mods
+                    return _attach_observation(res_global, None, False, before_fs)
+
+                win = guard.verify_window_allowed(window_id)
+                before_win: Any = None
+                if observe_after != "none" or retry_foreground_on_no_change:
+                    try:
+                        before_win, _, _ = _grab_window_pil(win, prefer_background=use_bg)
                     except Exception:
-                        after_win = None
-                    if after_win is not None:
-                        diff_bg = _compute_visual_diff(before_win, after_win)
-                        if diff_bg.get("changed") is False:
-                            lock_st = get_desktop_lock_status()
-                            if lock_st.get("locked"):
-                                bg_res["retry_skipped_reason"] = f"desktop_locked:{lock_st.get('reason', '')}"
-                            else:
-                                fg_res, win = _do_foreground_mouse(win)
-                                fg_res["retried_foreground"] = True
-                                return _attach_observation(fg_res, win, False, before_win)
+                        before_win = None
 
-                return _attach_observation(bg_res, win, True, before_win, after_frame=after_win)
+                def _do_foreground_mouse(target_win: WindowInfo) -> tuple[dict[str, Any], WindowInfo]:
+                    cancel_token.raise_if_cancelled()
+                    require_desktop_unlocked(f"foreground mouse {action}")
+                    import pyautogui  # type: ignore
 
-            out_fg, win = _do_foreground_mouse(win)
-            return _attach_observation(out_fg, win, False, before_win)
+                    pyautogui.FAILSAFE = not turbo
+                    _focus_hwnd(target_win.hwnd)
+                    target_win = guard.verify_window_allowed(window_id)
+                    fg_abs_x, fg_abs_y = guard.clamp_and_convert_coords(target_win, rx, ry)
+                    end_abs_win: tuple[int, int] | None = None
+                    if action == "drag":
+                        if eff_end_x is None or eff_end_y is None:
+                            raise ValueError("drag action requires end_rel_x/end_rel_y or end_ref.")
+                        end_abs_win = guard.clamp_and_convert_coords(target_win, eff_end_x, eff_end_y)
+
+                    _notify_gui(
+                        f"前台鼠标 {action} · {target_win.process_name}",
+                        target_hwnd=target_win.hwnd,
+                        click_point=(fg_abs_x, fg_abs_y),
+                    )
+
+                    held_mods: list[str] = []
+                    try:
+                        cancel_token.raise_if_cancelled()
+                        for mod in clean_mods:
+                            pyautogui.keyDown(mod)
+                            input_state.mark_key_down(mod)
+                            held_mods.append(mod)
+                        if action == "click":
+                            pyautogui.click(fg_abs_x, fg_abs_y)
+                        elif action == "double_click":
+                            pyautogui.doubleClick(fg_abs_x, fg_abs_y)
+                        elif action == "right_click":
+                            pyautogui.rightClick(fg_abs_x, fg_abs_y)
+                        elif action == "middle_click":
+                            pyautogui.middleClick(fg_abs_x, fg_abs_y)
+                        elif action == "move":
+                            pyautogui.moveTo(fg_abs_x, fg_abs_y, duration=max(0.0, min(duration, 2.0)))
+                        elif action == "scroll":
+                            pyautogui.moveTo(fg_abs_x, fg_abs_y)
+                            pyautogui.scroll(scroll_delta)
+                        elif action == "hscroll":
+                            pyautogui.moveTo(fg_abs_x, fg_abs_y)
+                            pyautogui.hscroll(scroll_delta)
+                        elif action == "drag" and end_abs_win is not None:
+                            pyautogui.moveTo(fg_abs_x, fg_abs_y)
+                            input_state.mark_mouse_down("left")
+                            try:
+                                pyautogui.dragTo(
+                                    end_abs_win[0],
+                                    end_abs_win[1],
+                                    duration=max(0.05, min(duration, 3.0)),
+                                    button="left",
+                                )
+                            finally:
+                                input_state.mark_mouse_up("left")
+                        elif action == "mouse_down":
+                            pyautogui.mouseDown(fg_abs_x, fg_abs_y, button="left")
+                            input_state.mark_mouse_down("left")
+                        elif action == "mouse_up":
+                            pyautogui.mouseUp(fg_abs_x, fg_abs_y, button="left")
+                            input_state.mark_mouse_up("left")
+                    finally:
+                        for mod in reversed(held_mods):
+                            try:
+                                pyautogui.keyUp(mod)
+                            except Exception:
+                                pass
+                            input_state.mark_key_up(mod)
+
+                    fg_out: dict[str, Any] = {
+                        "window_id": target_win.hwnd,
+                        "action": action,
+                        "rel_x": rx,
+                        "rel_y": ry,
+                        "background": False,
+                        "cursor_moved": True,
+                    }
+                    if resolved_ref_label:
+                        fg_out["ref"] = resolved_ref_label
+                    if resolved_end_ref:
+                        fg_out["end_ref"] = resolved_end_ref
+                    if end_abs_win is not None:
+                        fg_out["end_rel_x"] = eff_end_x
+                        fg_out["end_rel_y"] = eff_end_y
+                    if clean_mods:
+                        fg_out["modifiers"] = clean_mods
+                    return fg_out, target_win
+
+                if use_bg:
+                    cancel_token.raise_if_cancelled()
+                    abs_x, abs_y = guard.clamp_and_convert_coords(win, rx, ry)
+                    _notify_gui(
+                        f"后台鼠标 {action} · {win.process_name}",
+                        target_hwnd=win.hwnd,
+                        click_point=(abs_x, abs_y),
+                    )
+                    bg_res = _bg_mouse_action(
+                        win, action, abs_x, abs_y, rx, ry, scroll_delta=scroll_delta
+                    )
+                    if resolved_ref_label:
+                        bg_res["ref"] = resolved_ref_label
+
+                    after_win: Any = None
+                    if retry_foreground_on_no_change and before_win is not None:
+                        delay_s = max(0.0, min(float(observe_delay_ms), 2000.0)) / 1000.0
+                        if delay_s > 0:
+                            cancel_token.sleep(delay_s)
+                        cancel_token.raise_if_cancelled()
+                        try:
+                            after_win, _, _ = _grab_window_pil(win, prefer_background=True)
+                        except Exception:
+                            after_win = None
+                        if after_win is not None:
+                            diff_bg = _compute_visual_diff(before_win, after_win)
+                            if diff_bg.get("changed") is False:
+                                lock_st = get_desktop_lock_status()
+                                if lock_st.get("locked"):
+                                    bg_res["retry_skipped_reason"] = f"desktop_locked:{lock_st.get('reason', '')}"
+                                else:
+                                    fg_res, win = _do_foreground_mouse(win)
+                                    fg_res["retried_foreground"] = True
+                                    return _attach_observation(fg_res, win, False, before_win)
+
+                    return _attach_observation(bg_res, win, True, before_win, after_frame=after_win)
+
+                out_fg, win = _do_foreground_mouse(win)
+                return _attach_observation(out_fg, win, False, before_win)
 
     if _enabled("gui_keyboard_input"):
 
@@ -890,61 +920,155 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 ref_coords = (int(elem["rel_x"]), int(elem["rel_y"]))
                 resolved_ref_label = gui_snapshot_mod.normalize_gui_ref(ref)
 
-            def _attach_kb_obs(
-                res_dict: dict[str, Any],
-                win_obj: WindowInfo | None,
-                is_bg_mode: bool,
-                before_frame: Any,
-            ) -> dict[str, Any]:
-                if resolved_ref_label:
-                    res_dict["ref"] = resolved_ref_label
-                if observe_after == "none":
-                    return res_dict
-                obs = gui_snapshot_mod.observe_window_after_action(
-                    runtime=runtime,
-                    observe_after=observe_after,
-                    win=win_obj,
-                    window_id=window_id,
-                    use_bg=is_bg_mode,
-                    before_img=before_frame,
-                    observe_delay_ms=observe_delay_ms,
-                    ocr_language=ocr_language,
-                    grab_window_pil_fn=_grab_window_pil,
-                    grab_fullscreen_pil_fn=_grab_fullscreen_pil,
-                    run_winrt_ocr_fn=_run_winrt_ocr,
-                    dump_uia_tree_fn=_dump_uia_tree,
-                )
-                res_dict["observation"] = obs
-                if "visual_changed" in obs:
-                    res_dict["visual_changed"] = obs["visual_changed"]
-                    res_dict["diff_bbox"] = obs.get("diff_bbox")
-                if "ocr" in obs:
-                    res_dict["ocr"] = obs["ocr"]
-                if "snapshot" in obs:
-                    res_dict["snapshot"] = obs["snapshot"]
-                return res_dict
-
-            if window_id == 0:
-                if not turbo:
-                    raise SandboxViolationError(
-                        "FULLSCREEN_INPUT_BLOCKED",
-                        "Global keyboard input (window_id=0) requires Turbo Mode.",
+            kb_label = f"gui_keyboard_input:{'keys' if keys else 'text'}:win={window_id}"
+            with runtime.automation.cancellations.scoped_token(kb_label) as cancel_token, runtime.automation.input_lock.acquire(
+                cancel_token.task_id,
+                kb_label,
+                token=cancel_token,
+                timeout_sec=15.0,
+            ):
+                def _attach_kb_obs(
+                    res_dict: dict[str, Any],
+                    win_obj: WindowInfo | None,
+                    is_bg_mode: bool,
+                    before_frame: Any,
+                ) -> dict[str, Any]:
+                    if resolved_ref_label:
+                        res_dict["ref"] = resolved_ref_label
+                    if observe_after == "none":
+                        return res_dict
+                    obs = gui_snapshot_mod.observe_window_after_action(
+                        runtime=runtime,
+                        observe_after=observe_after,
+                        win=win_obj,
+                        window_id=window_id,
+                        use_bg=is_bg_mode,
+                        before_img=before_frame,
+                        observe_delay_ms=observe_delay_ms,
+                        ocr_language=ocr_language,
+                        cancel_token=cancel_token,
+                        grab_window_pil_fn=_grab_window_pil,
+                        grab_fullscreen_pil_fn=_grab_fullscreen_pil,
+                        run_winrt_ocr_fn=_run_winrt_ocr,
+                        dump_uia_tree_fn=_dump_uia_tree,
                     )
-                require_desktop_unlocked("global keyboard input")
-                before_fs: Any = None
+                    res_dict["observation"] = obs
+                    if "visual_changed" in obs:
+                        res_dict["visual_changed"] = obs["visual_changed"]
+                        res_dict["diff_bbox"] = obs.get("diff_bbox")
+                    if "ocr" in obs:
+                        res_dict["ocr"] = obs["ocr"]
+                    if "snapshot" in obs:
+                        res_dict["snapshot"] = obs["snapshot"]
+                    return res_dict
+
+                if window_id == 0:
+                    if not turbo:
+                        raise SandboxViolationError(
+                            "FULLSCREEN_INPUT_BLOCKED",
+                            "Global keyboard input (window_id=0) requires Turbo Mode.",
+                        )
+                    require_desktop_unlocked("global keyboard input")
+                    cancel_token.raise_if_cancelled()
+                    before_fs: Any = None
+                    if observe_after != "none":
+                        try:
+                            before_fs, _ = _grab_fullscreen_pil()
+                        except Exception:
+                            before_fs = None
+                    _notify_gui("全局键盘输入", fullscreen=True)
+                    import pyautogui  # type: ignore
+
+                    pyautogui.FAILSAFE = False
+                    if ref_coords is not None:
+                        ax, ay = guard.clamp_virtual_screen_coords(ref_coords[0], ref_coords[1])
+                        pyautogui.click(ax, ay)
+                        cancel_token.sleep(0.05)
+                    if keys:
+                        validated = guard.validate_hotkey(keys)
+                        if len(validated) == 1:
+                            pyautogui.press(validated[0])
+                        else:
+                            pyautogui.hotkey(*validated)
+                        return _attach_kb_obs(
+                            {
+                                "window_id": 0,
+                                "scope": "global_foreground",
+                                "keys_sent": validated,
+                                "background": False,
+                            },
+                            None,
+                            False,
+                            before_fs,
+                        )
+                    if paste_via_clipboard:
+                        _paste_text_foreground(text, restore_clipboard=True)
+                        return _attach_kb_obs(
+                            {
+                                "window_id": 0,
+                                "scope": "global_foreground",
+                                "chars_typed": len(text),
+                                "method": "clipboard_paste",
+                                "background": False,
+                            },
+                            None,
+                            False,
+                            before_fs,
+                        )
+                    if all(ord(ch) < 128 for ch in text):
+                        pyautogui.write(text, interval=0.005)
+                        method = "pyautogui_write"
+                    elif _send_unicode_text_foreground(text):
+                        method = "win32_sendinput_unicode"
+                    else:
+                        _paste_text_foreground(text, restore_clipboard=True)
+                        method = "clipboard_paste"
+                    return _attach_kb_obs(
+                        {
+                            "window_id": 0,
+                            "scope": "global_foreground",
+                            "chars_typed": len(text),
+                            "method": method,
+                            "background": False,
+                        },
+                        None,
+                        False,
+                        before_fs,
+                    )
+
+                use_bg = (cfg.default_background_mode if background is None else bool(background)) and not paste_via_clipboard
+                win = guard.verify_window_allowed(window_id)
+                before_win: Any = None
                 if observe_after != "none":
                     try:
-                        before_fs, _ = _grab_fullscreen_pil()
+                        before_win, _, _ = _grab_window_pil(win, prefer_background=use_bg)
                     except Exception:
-                        before_fs = None
-                _notify_gui("全局键盘输入", fullscreen=True)
+                        before_win = None
+                _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}", target_hwnd=win.hwnd)
+
+                if use_bg:
+                    cancel_token.raise_if_cancelled()
+                    if ref_coords is not None:
+                        ax, ay = guard.clamp_and_convert_coords(win, ref_coords[0], ref_coords[1])
+                        _bg_mouse_action(win, "click", ax, ay, ref_coords[0], ref_coords[1])
+                        cancel_token.sleep(0.05)
+                    if keys:
+                        validated = guard.validate_hotkey(keys)
+                        return _attach_kb_obs(_bg_keyboard_input(win, keys=validated), win, True, before_win)
+                    return _attach_kb_obs(_bg_keyboard_input(win, text=text), win, True, before_win)
+
+                require_desktop_unlocked("foreground keyboard input")
+                cancel_token.raise_if_cancelled()
                 import pyautogui  # type: ignore
 
-                pyautogui.FAILSAFE = False
+                pyautogui.FAILSAFE = not turbo
+                _focus_hwnd(win.hwnd)
+                win = guard.verify_window_allowed(window_id)
                 if ref_coords is not None:
-                    ax, ay = guard.clamp_virtual_screen_coords(ref_coords[0], ref_coords[1])
+                    ax, ay = guard.clamp_and_convert_coords(win, ref_coords[0], ref_coords[1])
                     pyautogui.click(ax, ay)
-                    time.sleep(0.05)
+                    cancel_token.sleep(0.05)
+
                 if keys:
                     validated = guard.validate_hotkey(keys)
                     if len(validated) == 1:
@@ -952,154 +1076,71 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     else:
                         pyautogui.hotkey(*validated)
                     return _attach_kb_obs(
-                        {
-                            "window_id": 0,
-                            "scope": "global_foreground",
-                            "keys_sent": validated,
-                            "background": False,
-                        },
-                        None,
+                        {"window_id": win.hwnd, "keys_sent": validated, "background": False},
+                        win,
                         False,
-                        before_fs,
+                        before_win,
                     )
+
                 if paste_via_clipboard:
+                    if not (cfg.allow_clipboard or turbo):
+                        raise SandboxViolationError(
+                            "CLIPBOARD_DISABLED",
+                            "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to paste text.",
+                        )
                     _paste_text_foreground(text, restore_clipboard=True)
                     return _attach_kb_obs(
                         {
-                            "window_id": 0,
-                            "scope": "global_foreground",
+                            "window_id": win.hwnd,
                             "chars_typed": len(text),
                             "method": "clipboard_paste",
                             "background": False,
                         },
-                        None,
+                        win,
                         False,
-                        before_fs,
+                        before_win,
                     )
+
                 if all(ord(ch) < 128 for ch in text):
-                    pyautogui.write(text, interval=0.005)
-                    method = "pyautogui_write"
-                elif _send_unicode_text_foreground(text):
-                    method = "win32_sendinput_unicode"
-                else:
-                    _paste_text_foreground(text, restore_clipboard=True)
-                    method = "clipboard_paste"
-                return _attach_kb_obs(
-                    {
-                        "window_id": 0,
-                        "scope": "global_foreground",
-                        "chars_typed": len(text),
-                        "method": method,
-                        "background": False,
-                    },
-                    None,
-                    False,
-                    before_fs,
-                )
-
-            use_bg = (cfg.default_background_mode if background is None else bool(background)) and not paste_via_clipboard
-            win = guard.verify_window_allowed(window_id)
-            before_win: Any = None
-            if observe_after != "none":
-                try:
-                    before_win, _, _ = _grab_window_pil(win, prefer_background=use_bg)
-                except Exception:
-                    before_win = None
-            _notify_gui(f"{'后台' if use_bg else '前台'}键盘输入 · {win.process_name}", target_hwnd=win.hwnd)
-
-            if use_bg:
-                if ref_coords is not None:
-                    ax, ay = guard.clamp_and_convert_coords(win, ref_coords[0], ref_coords[1])
-                    _bg_mouse_action(win, "click", ax, ay, ref_coords[0], ref_coords[1])
-                    time.sleep(0.05)
-                if keys:
-                    validated = guard.validate_hotkey(keys)
-                    return _attach_kb_obs(_bg_keyboard_input(win, keys=validated), win, True, before_win)
-                return _attach_kb_obs(_bg_keyboard_input(win, text=text), win, True, before_win)
-
-            require_desktop_unlocked("foreground keyboard input")
-            import pyautogui  # type: ignore
-
-            pyautogui.FAILSAFE = not turbo
-            _focus_hwnd(win.hwnd)
-            win = guard.verify_window_allowed(window_id)
-            if ref_coords is not None:
-                ax, ay = guard.clamp_and_convert_coords(win, ref_coords[0], ref_coords[1])
-                pyautogui.click(ax, ay)
-                time.sleep(0.05)
-
-            if keys:
-                validated = guard.validate_hotkey(keys)
-                if len(validated) == 1:
-                    pyautogui.press(validated[0])
-                else:
-                    pyautogui.hotkey(*validated)
-                return _attach_kb_obs(
-                    {"window_id": win.hwnd, "keys_sent": validated, "background": False},
-                    win,
-                    False,
-                    before_win,
-                )
-
-            if paste_via_clipboard:
-                if not (cfg.allow_clipboard or turbo):
-                    raise SandboxViolationError(
-                        "CLIPBOARD_DISABLED",
-                        "Clipboard access is disabled; enable allow_clipboard or Turbo Mode to paste text.",
+                    pyautogui.write(text, interval=0.01)
+                    return _attach_kb_obs(
+                        {"window_id": win.hwnd, "chars_typed": len(text), "background": False},
+                        win,
+                        False,
+                        before_win,
                     )
-                _paste_text_foreground(text, restore_clipboard=True)
-                return _attach_kb_obs(
-                    {
-                        "window_id": win.hwnd,
-                        "chars_typed": len(text),
-                        "method": "clipboard_paste",
-                        "background": False,
-                    },
-                    win,
-                    False,
-                    before_win,
-                )
+                if _send_unicode_text_foreground(text):
+                    return _attach_kb_obs(
+                        {
+                            "window_id": win.hwnd,
+                            "chars_typed": len(text),
+                            "method": "win32_sendinput_unicode",
+                            "background": False,
+                        },
+                        win,
+                        False,
+                        before_win,
+                    )
+                from nekopilot.modules.gui_com import com_mta_scope
 
-            if all(ord(ch) < 128 for ch in text):
-                pyautogui.write(text, interval=0.01)
+                escaped = (
+                    text.replace("{", "{{}")
+                    .replace("}", "{}}")
+                    .replace("+", "{+}")
+                    .replace("^", "{^}")
+                    .replace("%", "{%}")
+                    .replace("~", "{~}")
+                )
+                with com_mta_scope():
+                    from pywinauto.keyboard import send_keys  # type: ignore
+
+                    send_keys(escaped, with_spaces=True)
                 return _attach_kb_obs(
                     {"window_id": win.hwnd, "chars_typed": len(text), "background": False},
                     win,
                     False,
                     before_win,
                 )
-            if _send_unicode_text_foreground(text):
-                return _attach_kb_obs(
-                    {
-                        "window_id": win.hwnd,
-                        "chars_typed": len(text),
-                        "method": "win32_sendinput_unicode",
-                        "background": False,
-                    },
-                    win,
-                    False,
-                    before_win,
-                )
-            from nekopilot.modules.gui_com import com_mta_scope
-
-            escaped = (
-                text.replace("{", "{{}")
-                .replace("}", "{}}")
-                .replace("+", "{+}")
-                .replace("^", "{^}")
-                .replace("%", "{%}")
-                .replace("~", "{~}")
-            )
-            with com_mta_scope():
-                from pywinauto.keyboard import send_keys  # type: ignore
-
-                send_keys(escaped, with_spaces=True)
-            return _attach_kb_obs(
-                {"window_id": win.hwnd, "chars_typed": len(text), "background": False},
-                win,
-                False,
-                before_win,
-            )
 
     if _enabled("gui_action_batch"):
 
@@ -1223,88 +1264,91 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             started = time.monotonic()
             deadline = started + max_wait
             attempts = 0
+            wait_label = f"gui_wait_for:{target_type}:{q_clean[:32]}"
 
-            while True:
-                attempts += 1
-                if target_type == "window":
-                    wins = guard.list_allowed_windows(include_untitled=False)
-                    for w in wins:
-                        if q_low in w.title.lower() or q_low in w.process_name.lower():
+            with runtime.automation.cancellations.scoped_token(wait_label) as cancel_token:
+                while True:
+                    cancel_token.raise_if_cancelled()
+                    attempts += 1
+                    if target_type == "window":
+                        wins = guard.list_allowed_windows(include_untitled=False)
+                        for w in wins:
+                            if q_low in w.title.lower() or q_low in w.process_name.lower():
+                                return {
+                                    "found": True,
+                                    "target_type": target_type,
+                                    "query": q_clean,
+                                    "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                                    "attempts": attempts,
+                                    "window": w.to_dict(),
+                                }
+                    elif target_type == "ui_element":
+                        if window_id == 0:
+                            raise ValueError("ui_element wait requires a specific non-zero window_id.")
+                        win = guard.verify_window_allowed(window_id)
+                        tree_res = _dump_uia_tree(win, max_depth=4)
+                        matches: list[dict[str, Any]] = []
+                        root_tree = tree_res.get("tree")
+                        if isinstance(root_tree, dict):
+                            _find_uia_matches(root_tree, q_low, matches)
+                        if matches:
                             return {
                                 "found": True,
                                 "target_type": target_type,
                                 "query": q_clean,
+                                "window_id": win.hwnd,
                                 "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
                                 "attempts": attempts,
-                                "window": w.to_dict(),
+                                "matches": matches[:10],
                             }
-                elif target_type == "ui_element":
-                    if window_id == 0:
-                        raise ValueError("ui_element wait requires a specific non-zero window_id.")
-                    win = guard.verify_window_allowed(window_id)
-                    tree_res = _dump_uia_tree(win, max_depth=4)
-                    matches: list[dict[str, Any]] = []
-                    root_tree = tree_res.get("tree")
-                    if isinstance(root_tree, dict):
-                        _find_uia_matches(root_tree, q_low, matches)
-                    if matches:
-                        return {
-                            "found": True,
-                            "target_type": target_type,
-                            "query": q_clean,
-                            "window_id": win.hwnd,
-                            "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
-                            "attempts": attempts,
-                            "matches": matches[:10],
-                        }
-                elif target_type == "ocr_text":
-                    if window_id == 0:
-                        if not turbo and not cfg.allow_fullscreen_capture:
-                            raise SandboxViolationError(
-                                "FULLSCREEN_CAPTURE_BLOCKED",
-                                "Fullscreen OCR wait requires allow_fullscreen_capture or Turbo Mode.",
-                            )
-                        pil_img, _ = _grab_fullscreen_pil()
-                        saved_path = _save_fast_png_to_cache(runtime, 0, pil_img)
-                    else:
-                        use_bg = cfg.default_background_mode if background is None else bool(background)
-                        win = guard.verify_window_allowed(window_id)
-                        if not use_bg:
-                            _focus_hwnd(win.hwnd)
-                            win = guard.verify_window_allowed(window_id)
-                            pil_img, _, _ = _grab_window_pil(win)
+                    elif target_type == "ocr_text":
+                        if window_id == 0:
+                            if not turbo and not cfg.allow_fullscreen_capture:
+                                raise SandboxViolationError(
+                                    "FULLSCREEN_CAPTURE_BLOCKED",
+                                    "Fullscreen OCR wait requires allow_fullscreen_capture or Turbo Mode.",
+                                )
+                            pil_img, _ = _grab_fullscreen_pil()
+                            saved_path = _save_fast_png_to_cache(runtime, 0, pil_img)
                         else:
-                            pil_img, _, _ = _grab_window_pil(win, prefer_background=True)
-                        saved_path = _save_fast_png_to_cache(runtime, win.hwnd, pil_img)
-                    ocr = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0)
-                    matched_lines = [
-                        ln
-                        for ln in (ocr.get("lines") or [])
-                        if q_low in str(ln.get("text") or "").lower()
-                    ]
-                    if matched_lines:
+                            use_bg = cfg.default_background_mode if background is None else bool(background)
+                            win = guard.verify_window_allowed(window_id)
+                            if not use_bg:
+                                _focus_hwnd(win.hwnd)
+                                win = guard.verify_window_allowed(window_id)
+                                pil_img, _, _ = _grab_window_pil(win)
+                            else:
+                                pil_img, _, _ = _grab_window_pil(win, prefer_background=True)
+                            saved_path = _save_fast_png_to_cache(runtime, win.hwnd, pil_img)
+                        ocr = _run_winrt_ocr(saved_path, scale_x=1.0, scale_y=1.0)
+                        matched_lines = [
+                            ln
+                            for ln in (ocr.get("lines") or [])
+                            if q_low in str(ln.get("text") or "").lower()
+                        ]
+                        if matched_lines:
+                            return {
+                                "found": True,
+                                "target_type": target_type,
+                                "query": q_clean,
+                                "window_id": window_id,
+                                "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
+                                "attempts": attempts,
+                                "matches": matched_lines[:10],
+                            }
+
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         return {
-                            "found": True,
+                            "found": False,
+                            "timed_out": True,
                             "target_type": target_type,
                             "query": q_clean,
                             "window_id": window_id,
                             "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
                             "attempts": attempts,
-                            "matches": matched_lines[:10],
                         }
-
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return {
-                        "found": False,
-                        "timed_out": True,
-                        "target_type": target_type,
-                        "query": q_clean,
-                        "window_id": window_id,
-                        "elapsed_ms": round((time.monotonic() - started) * 1000.0, 1),
-                        "attempts": attempts,
-                    }
-                time.sleep(min(interval, remaining))
+                    cancel_token.sleep(min(interval, remaining))
 
     if (cfg.allow_clipboard or turbo) and _enabled("gui_clipboard"):
 

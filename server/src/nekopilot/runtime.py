@@ -19,6 +19,7 @@ import psutil
 
 from nekopilot.config import AppConfig
 from nekopilot.security.audit import AuditLogger
+from nekopilot.security.automation import AutomationExecutionGuard
 from nekopilot.security.change_tracker import ChangeTracker
 from nekopilot.security.device_trust import DeviceTrustManager
 from nekopilot.security.oauth import OAuthManager
@@ -186,6 +187,9 @@ class RuntimeState:
         # Async semaphore rebuilt when config reloads
         self.concurrency_semaphore = asyncio.Semaphore(config.server.max_concurrency)
 
+        # M0 automation safety facade: task cancellation, held input state tracking, and exclusive desktop input lock
+        self.automation = AutomationExecutionGuard(is_locked_fn=lambda: self.is_locked_down)
+
     @property
     def is_locked_down(self) -> bool:
         with self._lock:
@@ -267,7 +271,10 @@ class RuntimeState:
             procs = list(self._active_subprocesses)
             jobs = list(self._active_job_handles)
 
-        # Terminate Windows Job Objects first
+        # Immediately cancel all active automation tasks and release any tracked held keys/mouse buttons
+        auto_summary = self.automation.on_panic(reason)
+
+        # Hide visual screen aura & terminate Windows Job Objects
         try:
             from nekopilot.modules.gui_indicator import hide_gui_control_indicator
 
@@ -312,12 +319,20 @@ class RuntimeState:
             decision="DENY",
             status="LOCKED",
             duration_ms=0.0,
-            message=f"Panic lockdown engaged. Killed {len(killed_pids)} active subprocess(es).",
+            message=(
+                f"Panic lockdown engaged. Killed {len(killed_pids)} active subprocess(es), "
+                f"cancelled {len(auto_summary['cancelled_tasks'])} automation task(s), "
+                f"released {len(auto_summary['released_keys'])} key(s) & "
+                f"{len(auto_summary['released_mouse_buttons'])} mouse button(s)."
+            ),
         )
         return {
             "locked_down": True,
             "reason": reason,
             "killed_pids": killed_pids,
+            "cancelled_tasks": auto_summary["cancelled_tasks"],
+            "released_keys": auto_summary["released_keys"],
+            "released_mouse_buttons": auto_summary["released_mouse_buttons"],
         }
 
     def resume_from_panic(self) -> dict[str, Any]:
@@ -615,4 +630,5 @@ class RuntimeState:
                 "is_admin": is_process_elevated(),
                 "config_path": str(self.config_path) if self.config_path else "",
                 "observed_public_urls": self.list_observed_public_urls(),
+                "automation": self.automation.snapshot(),
             }

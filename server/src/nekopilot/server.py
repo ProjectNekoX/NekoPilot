@@ -240,6 +240,9 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "dark_ui_ocr_enhanced": True,
             "semantic_snapshot": True,
             "persistent_ocr_worker": True,
+            "cancellable_tasks": True,
+            "input_state_tracking": True,
+            "exclusive_input_lock": True,
             "desktop_locked": bool(get_desktop_lock_status().get("locked")),
             "allowed_window_rules": [
                 {"process_name": r.process_name, "title_regex": r.title_regex}
