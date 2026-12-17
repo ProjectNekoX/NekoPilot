@@ -20,6 +20,7 @@ from starlette.types import ASGIApp
 from nekopilot import __version__
 from nekopilot.admin_api import create_admin_app
 from nekopilot.config import AppConfig
+from nekopilot.modules.agent import register_agent_module
 from nekopilot.modules.browser import register_browser_module
 from nekopilot.modules.filesystem import register_filesystem_module
 from nekopilot.modules.gui import register_gui_module
@@ -245,6 +246,7 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "cancellable_tasks": True,
             "input_state_tracking": True,
             "exclusive_input_lock": True,
+            "workflow_engine": True,
             "desktop_locked": bool(get_desktop_lock_status().get("locked")),
             "allowed_window_rules": [
                 {"process_name": r.process_name, "title_regex": r.title_regex}
@@ -351,6 +353,7 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     register_filesystem_module(mcp, runtime)
     register_terminal_module(mcp, runtime)
     register_gui_module(mcp, runtime)
+    register_agent_module(mcp, runtime)
     register_system_module(mcp, runtime)
     register_browser_module(mcp, runtime)
 

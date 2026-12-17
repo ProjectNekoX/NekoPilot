@@ -190,6 +190,18 @@ class RuntimeState:
         # M0 automation safety facade: task cancellation, held input state tracking, and exclusive desktop input lock
         self.automation = AutomationExecutionGuard(is_locked_fn=lambda: self.is_locked_down)
 
+        # M2 deterministic workflow task manager (lazily initialized on first access)
+        self._task_manager: Any = None
+
+    @property
+    def task_manager(self) -> Any:
+        with self._lock:
+            if self._task_manager is None:
+                from nekopilot.modules.agent.task_manager import TaskManager
+
+                self._task_manager = TaskManager(self)
+            return self._task_manager
+
     @property
     def is_locked_down(self) -> bool:
         with self._lock:

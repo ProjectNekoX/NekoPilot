@@ -1,0 +1,299 @@
+"""Tests for M2 workflow state machine, SQLite checkpoints, idempotency protection, safe resume, and Panic cancellation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nekopilot.config import (
+    AppConfig,
+    FilesystemModuleConfig,
+    GuiModuleConfig,
+    ModulesConfig,
+    ServerConfig,
+    WindowRuleConfig,
+)
+from nekopilot.modules.agent.task_manager import TaskManager
+from nekopilot.modules.agent.workflow_store import WorkflowStore
+from nekopilot.runtime import RuntimeState
+from nekopilot.server import build_capabilities_payload, build_mcp_server
+
+
+def _make_server(tmp_path: Path) -> tuple[RuntimeState, Any]:
+    ws = tmp_path / "sandbox"
+    ws.mkdir(parents=True, exist_ok=True)
+    cfg = AppConfig(
+        server=ServerConfig(
+            turbo_mode=False,
+            audit_log_path=str(tmp_path / "audit.jsonl"),
+            cache_dir=str(tmp_path / ".cache"),
+        ),
+        modules=ModulesConfig(
+            filesystem=FilesystemModuleConfig(enabled=True, allowed_roots={"workspace": str(ws)}),
+            gui=GuiModuleConfig(
+                enabled=True,
+                show_control_indicator=False,
+                allowed_windows=[WindowRuleConfig(process_name="notepad.exe", title_regex=".*")],
+            ),
+        ),
+        base_dir=tmp_path,
+    )
+    runtime = RuntimeState(cfg)
+    mcp = build_mcp_server(runtime)
+    return runtime, mcp
+
+
+@pytest.mark.asyncio
+async def test_m2_workflow_end_to_end_persistence_verification_and_idempotency(tmp_path: Path) -> None:
+    runtime, mcp = _make_server(tmp_path)
+    caps = build_capabilities_payload(runtime)
+    assert caps["gui"]["workflow_engine"] is True
+
+    exec_counts = {"flaky": 0, "send": 0}
+
+    def _flaky_handler(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        exec_counts["flaky"] += 1
+        if exec_counts["flaky"] == 1:
+            return {"ok": False, "message": "not ready yet"}
+        return {"ok": True, "message": "ready ok"}
+
+    def _send_handler(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        exec_counts["send"] += 1
+        return {"sent": True, "payload": step.params.get("text")}
+
+    runtime.task_manager.register_action_handler("flaky_check", _flaky_handler)
+    runtime.task_manager.register_action_handler("send_message", _send_handler)
+
+    res = await mcp.call_tool(
+        "agent_create_task",
+        {
+            "name": "Send Notification Workflow",
+            "wait_for_completion": True,
+            "wait_timeout_sec": 5.0,
+            "steps": [
+                {
+                    "name": "Check UI ready",
+                    "action": "flaky_check",
+                    "max_retries": 2,
+                    "verify": {"expect_text_contains": "ready ok"},
+                },
+                {
+                    "name": "Send once",
+                    "action": "send_message",
+                    "params": {"text": "hello world"},
+                    "idempotency_key": "msg-unique-001",
+                    "irreversible": True,
+                },
+            ],
+        },
+    )
+    data = json.loads(res.content[0].text)
+    assert data["status"] == "COMPLETED"
+    assert data["progress"] == 1.0
+    assert exec_counts["flaky"] == 2
+    assert exec_counts["send"] == 1
+    assert data["steps"][0]["status"] == "COMPLETED"
+    assert data["steps"][1]["status"] == "COMPLETED"
+
+    # Second task using the same idempotency_key must skip execution and reuse cached result
+    res2 = await mcp.call_tool(
+        "agent_create_task",
+        {
+            "name": "Duplicate Send Attempt",
+            "wait_for_completion": True,
+            "steps": [
+                {
+                    "name": "Send once again",
+                    "action": "send_message",
+                    "params": {"text": "hello world"},
+                    "idempotency_key": "msg-unique-001",
+                    "irreversible": True,
+                }
+            ],
+        },
+    )
+    data2 = json.loads(res2.content[0].text)
+    assert data2["status"] == "COMPLETED"
+    assert data2["steps"][0]["status"] == "SKIPPED"
+    assert data2["steps"][0]["result"]["skipped_idempotent"] is True
+    assert exec_counts["send"] == 1  # Never executed twice!
+
+    # Verify persistence across a brand new WorkflowStore / TaskManager instance pointing to the same SQLite DB
+    reloaded_store = WorkflowStore(runtime.cache_dir / "workflows.db")
+    reloaded_tm = TaskManager(runtime, store=reloaded_store)
+    fetched = reloaded_tm.get_task(data["task_id"], include_events=True)
+    assert fetched["status"] == "COMPLETED"
+    assert len(fetched["events"]) >= 3
+    reloaded_store.close()
+
+
+@pytest.mark.asyncio
+async def test_m2_safe_checkpoint_resume_and_irreversible_guard(tmp_path: Path) -> None:
+    runtime, mcp = _make_server(tmp_path)
+    calls: list[str] = []
+    should_fail = {"step2": True}
+
+    def _step1(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        calls.append("step1")
+        return {"step1_done": True}
+
+    def _step2_irreversible(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        calls.append("step2")
+        if should_fail["step2"]:
+            raise RuntimeError("Simulated tunnel 502 mid-flight")
+        return {"deleted": True}
+
+    def _step3(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        calls.append("step3")
+        return {"done": True}
+
+    runtime.task_manager.register_action_handler("s1", _step1)
+    runtime.task_manager.register_action_handler("s2_irrev", _step2_irreversible)
+    runtime.task_manager.register_action_handler("s3", _step3)
+
+    res = await mcp.call_tool(
+        "agent_create_task",
+        {
+            "name": "Irreversible Resume Test",
+            "wait_for_completion": True,
+            "steps": [
+                {"name": "Prep", "action": "s1"},
+                {"name": "Danger op", "action": "s2_irrev", "irreversible": True},
+                {"name": "Cleanup", "action": "s3"},
+            ],
+        },
+    )
+    t1 = json.loads(res.content[0].text)
+    tid = t1["task_id"]
+    assert t1["status"] == "WAITING"
+    assert t1["steps"][0]["status"] == "COMPLETED"
+    assert t1["steps"][1]["status"] == "NEEDS_CONFIRMATION"
+    assert calls == ["step1", "step2"]
+
+    # Attempting resume WITHOUT confirm_irreversible must refuse to replay step2
+    should_fail["step2"] = False
+    res_blocked = await mcp.call_tool("agent_resume_task", {"task_id": tid, "wait_for_completion": True})
+    t_blocked = json.loads(res_blocked.content[0].text)
+    assert t_blocked["status"] == "WAITING"
+    assert t_blocked["steps"][1]["status"] == "NEEDS_CONFIRMATION"
+    assert calls == ["step1", "step2"]
+
+    # Resuming WITH confirm_irreversible=True skips completed step1, replays step2, and finishes step3
+    res_ok = await mcp.call_tool(
+        "agent_resume_task",
+        {"task_id": tid, "confirm_irreversible": True, "wait_for_completion": True},
+    )
+    t_ok = json.loads(res_ok.content[0].text)
+    assert t_ok["status"] == "COMPLETED"
+    assert t_ok["progress"] == 1.0
+    assert calls == ["step1", "step2", "step2", "step3"]
+
+
+@pytest.mark.asyncio
+async def test_m2_cancel_task_and_panic_abort_within_500ms(tmp_path: Path) -> None:
+    runtime, mcp = _make_server(tmp_path)
+
+    # 1. Explicit agent_cancel_task aborts sleeping workflow promptly
+    res = await mcp.call_tool(
+        "agent_create_task",
+        {
+            "name": "Long Sleep Task",
+            "wait_for_completion": False,
+            "steps": [
+                {"name": "Long wait", "action": "sleep", "params": {"ms": 10000}},
+                {"name": "Never reached", "action": "noop"},
+            ],
+        },
+    )
+    created = json.loads(res.content[0].text)
+    tid = created["task_id"]
+
+    # Give worker a moment to enter sleep
+    for _ in range(50):
+        if runtime.automation.cancellations.list_active():
+            break
+        await asyncio.sleep(0.01)
+
+    t0 = time.perf_counter()
+    res_cancel = await mcp.call_tool("agent_cancel_task", {"task_id": tid, "reason": "User cancelled"})
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    cancelled = json.loads(res_cancel.content[0].text)
+
+    assert elapsed_ms < 500.0
+    assert cancelled["status"] == "CANCELLED"
+    assert cancelled["steps"][1]["status"] == "PENDING"
+
+    # 2. Global Panic Lockdown also aborts running workflow immediately
+    res2 = await mcp.call_tool(
+        "agent_create_task",
+        {
+            "name": "Panic Abort Task",
+            "wait_for_completion": False,
+            "steps": [{"name": "Sleep", "action": "sleep", "params": {"ms": 10000}}],
+        },
+    )
+    tid2 = json.loads(res2.content[0].text)["task_id"]
+    for _ in range(50):
+        if runtime.automation.cancellations.list_active():
+            break
+        await asyncio.sleep(0.01)
+
+    t1 = time.perf_counter()
+    panic_res = runtime.trigger_panic("Panic during workflow")
+    # Wait for worker thread to persist CANCELLED
+    for _ in range(50):
+        st = runtime.task_manager.get_task(tid2)
+        if st["status"] == "CANCELLED":
+            break
+        await asyncio.sleep(0.01)
+    panic_ms = (time.perf_counter() - t1) * 1000.0
+
+    assert panic_ms < 500.0
+    assert tid2 in panic_res["cancelled_tasks"]
+    assert runtime.task_manager.get_task(tid2)["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_m2_list_workflows_and_run_workflow_template(tmp_path: Path) -> None:
+    runtime, mcp = _make_server(tmp_path)
+
+    res_list = await mcp.call_tool("agent_list_workflows", {})
+    listed = json.loads(res_list.content[0].text)
+    assert listed["count"] >= 1
+    assert any(w["workflow_id"] == "wait_and_snapshot" for w in listed["workflows"])
+
+    # Register a custom workflow template and execute via agent_run_workflow
+    from nekopilot.modules.agent.models import WorkflowTemplate
+
+    runtime.task_manager.register_workflow_template(
+        WorkflowTemplate(
+            workflow_id="demo_ping",
+            name="Demo Ping",
+            description="Simple two-step checkpoint workflow.",
+        ),
+        lambda params: (
+            f"Demo Ping ({params.get('target', 'local')})",
+            [
+                {"name": "Step A", "action": "checkpoint", "params": {"target": params.get("target", "local")}},
+                {"name": "Step B", "action": "noop"},
+            ],
+        ),
+    )
+
+    res_run = await mcp.call_tool(
+        "agent_run_workflow",
+        {
+            "workflow_id": "demo_ping",
+            "params": {"target": "codex"},
+            "wait_for_completion": True,
+        },
+    )
+    run_data = json.loads(res_run.content[0].text)
+    assert run_data["status"] == "COMPLETED"
+    assert run_data["progress"] == 1.0
+    assert run_data["metadata"]["workflow_id"] == "demo_ping"
