@@ -8,6 +8,8 @@ from nekopilot.modules.game.capture.backends import (
     available_capture_backends,
     create_frame_capture,
     list_game_windows,
+    validate_captured_frame,
+    validate_window_geometry,
 )
 from nekopilot.modules.game.capture.base import FrameCapture
 from nekopilot.modules.game.capture.models import (

@@ -1,4 +1,4 @@
-"""Extensible GameAdapter interface and built-in GenericGameAdapter (G3)."""
+"""Extensible GameAdapter interface and evidence-scored GenericGameAdapter (G3 / G3.1)."""
 
 from __future__ import annotations
 
@@ -39,12 +39,14 @@ _PAUSED_KEYWORDS = (
     "游戏暂停",
     "继续游戏",
     "返回主菜单",
+    "派蒙菜单",
 )
 _MAIN_MENU_KEYWORDS = (
     "start game",
     "new game",
     "press any key",
     "title screen",
+    "点击进入",
     "开始游戏",
     "新的游戏",
     "进入游戏",
@@ -75,6 +77,12 @@ _INTERACTION_KEYWORDS = (
     "调查",
 )
 
+_GAMEPLAY_HUD_KEYS = frozenset(
+    {"minimap", "party_bar", "health_bar", "quest_tracker", "skill_bar", "uid_watermark"}
+)
+
+_MIN_EVIDENCE_SCORE = 0.50
+
 
 class GameAdapter(ABC):
     """Game-specific state inference adapter interface (extendable per game title)."""
@@ -91,7 +99,11 @@ class GameAdapter(ABC):
 
 
 class GenericGameAdapter(GameAdapter):
-    """Built-in general-purpose game state classifier combining OCR cues, visual targets, and motion."""
+    """Evidence-scored game state classifier fusing Vision semantics, HUD layout, OCR, and visual targets.
+
+    Safety rule (G3.1): pixel motion alone NEVER classifies a frame as IN_GAME; motion only acts as an
+    auxiliary confidence modifier when explicit semantic or HUD evidence already indicates IN_GAME.
+    """
 
     name = "generic"
 
@@ -100,68 +112,206 @@ class GenericGameAdapter(GameAdapter):
         analysis: FrameAnalysis,
         previous: GameStateSnapshot | None = None,
     ) -> tuple[GameStateKind, float, str, dict[str, Any]]:
-        texts = [str(ln.get("text") or "").strip() for ln in analysis.ocr_lines if isinstance(ln, dict)]
-        if analysis.vision_summary:
-            texts.append(analysis.vision_summary)
-        blob = " | ".join(t for t in texts if t).lower()
+        if not analysis.frame_valid:
+            return (
+                "UNKNOWN",
+                0.0,
+                f"Skipped state classification due to invalid frame ({analysis.frame_invalid_reason or 'invalid'}).",
+                {
+                    "frame_valid": False,
+                    "frame_kind": "invalid",
+                    "frame_invalid_reason": analysis.frame_invalid_reason,
+                    "evidence_scores": {},
+                    "evidence_reasons": [],
+                },
+            )
 
-        def _match_any(keywords: tuple[str, ...]) -> str | None:
+        if analysis.frame_kind == "black_transition":
+            prev_active = previous is not None and previous.state in ("IN_GAME", "LOADING", "DIALOG", "INTERACTION")
+            if prev_active:
+                return (
+                    "LOADING",
+                    0.62,
+                    "Black transition frame detected during active gameplay/loading session.",
+                    {
+                        "frame_valid": True,
+                        "frame_kind": "black_transition",
+                        "transition_black": True,
+                        "evidence_scores": {"LOADING": 0.62},
+                        "evidence_reasons": ["transition:black_screen_during_active_session"],
+                    },
+                )
+            return (
+                "UNKNOWN",
+                0.20,
+                "Black transition frame detected without prior active gameplay session (could be loading fade or blank capture).",
+                {
+                    "frame_valid": True,
+                    "frame_kind": "black_transition",
+                    "transition_black": True,
+                    "evidence_scores": {},
+                    "evidence_reasons": ["transition:black_screen_no_prior_session"],
+                },
+            )
+
+        scores: dict[GameStateKind, float] = {
+            "ERROR": 0.0,
+            "LOADING": 0.0,
+            "PAUSED": 0.0,
+            "MAIN_MENU": 0.0,
+            "DIALOG": 0.0,
+            "INTERACTION": 0.0,
+            "IN_GAME": 0.0,
+            "UNKNOWN": 0.0,
+        }
+        reasons: dict[GameStateKind, list[str]] = {k: [] for k in scores}
+
+        def _add(state: GameStateKind, delta: float, why: str) -> None:
+            scores[state] = round(min(0.99, scores[state] + delta), 3)
+            reasons[state].append(why)
+
+        # 1. Structured scene / Vision evidence (fresh Vision is authoritative; cached Vision is historical reference only!)
+        scene = analysis.scene_elements if isinstance(analysis.scene_elements, dict) else {}
+        scene_type = str(scene.get("scene_type") or "unknown").strip().lower()
+        vision_is_cached = bool(scene.get("vision_cached", False)) or bool(
+            analysis.vision_result is not None and analysis.vision_result.cached
+        )
+        all_hud_keys = set(scene.get("hud_keys") or (scene.get("hud") or {}).keys())
+        # When Vision is only a cached historical reference, rely on current-frame local HUD keys for strong HUD scoring
+        if vision_is_cached and "local_hud_keys" in scene:
+            effective_hud_keys = set(scene.get("local_hud_keys") or [])
+        else:
+            effective_hud_keys = all_hud_keys
+        gameplay_hud_hits = sorted(_GAMEPLAY_HUD_KEYS.intersection(effective_hud_keys))
+        player_present = bool(scene.get("player_present", False)) and not vision_is_cached
+
+        vision_scene_map: dict[str, tuple[GameStateKind, float]] = {
+            "error": ("ERROR", 0.92),
+            "loading": ("LOADING", 0.88),
+            "paused": ("PAUSED", 0.86),
+            "main_menu": ("MAIN_MENU", 0.86),
+            "dialog": ("DIALOG", 0.84),
+            "in_game_combat": ("IN_GAME", 0.82),
+            "in_game_exploration": ("IN_GAME", 0.80),
+        }
+        if scene_type in vision_scene_map:
+            st_kind, st_weight = vision_scene_map[scene_type]
+            if vision_is_cached:
+                # Historical cached reference alone stays strictly below _MIN_EVIDENCE_SCORE (0.50)
+                _add(st_kind, min(0.32, st_weight * 0.4), f"vision_cached_ref:{scene_type}")
+            else:
+                _add(st_kind, st_weight, f"vision_scene:{scene_type}")
+
+        if player_present and scores["IN_GAME"] > 0.0:
+            _add("IN_GAME", 0.06, "vision:player_present")
+
+        # 2. Structural HUD evidence (minimap, party bar, health bar, quest tracker, skill bar, UID)
+        if len(gameplay_hud_hits) >= 3:
+            _add("IN_GAME", 0.82 if scores["IN_GAME"] == 0.0 else 0.12, f"hud_cluster({','.join(gameplay_hud_hits)})")
+        elif len(gameplay_hud_hits) == 2:
+            _add("IN_GAME", 0.68 if scores["IN_GAME"] == 0.0 else 0.08, f"hud_pair({','.join(gameplay_hud_hits)})")
+        elif len(gameplay_hud_hits) == 1:
+            # Single HUD cue is supportive but intentionally below _MIN_EVIDENCE_SCORE alone
+            _add("IN_GAME", 0.34 if scores["IN_GAME"] == 0.0 else 0.04, f"hud_single({gameplay_hud_hits[0]})")
+
+        if "interaction_prompt" in effective_hud_keys:
+            _add("INTERACTION", 0.78, "hud:interaction_prompt")
+
+        # 3. OCR text evidence (ignore cached, malformed-JSON, or raw-JSON Vision text so keys never match prose rules)
+        ocr_texts = [str(ln.get("text") or "").strip() for ln in analysis.ocr_lines if isinstance(ln, dict)]
+        ocr_blob = " | ".join(t for t in ocr_texts if t).lower()
+        raw_v = (analysis.vision_summary or "").strip()
+        suppress_vision_prose = (
+            vision_is_cached
+            or bool(scene.get("parse_error"))
+            or raw_v.startswith("{")
+            or raw_v.startswith("```")
+        )
+        vision_blob = "" if suppress_vision_prose else raw_v.lower()
+        combined_blob = " | ".join(p for p in (ocr_blob, vision_blob) if p)
+
+        def _match_any(blob: str, keywords: tuple[str, ...]) -> str | None:
             for kw in keywords:
                 if kw in blob:
                     return kw
             return None
 
-        if hit := _match_any(_ERROR_KEYWORDS):
-            return "ERROR", 0.92, f"Detected error keyword '{hit}'.", {"matched_keyword": hit}
+        if hit := _match_any(combined_blob, _ERROR_KEYWORDS):
+            _add("ERROR", 0.92, f"keyword:error('{hit}')")
 
-        if hit := _match_any(_LOADING_KEYWORDS):
-            return "LOADING", 0.88, f"Detected loading indicator '{hit}'.", {"matched_keyword": hit}
+        if hit := _match_any(combined_blob, _LOADING_KEYWORDS):
+            _add("LOADING", 0.88, f"keyword:loading('{hit}')")
 
-        # Distinguish PAUSED vs MAIN_MENU carefully: explicit pause/resume wins over generic play
-        if hit := _match_any(_PAUSED_KEYWORDS):
-            if hit == "继续游戏" and ("新的游戏" in blob or "开始游戏" in blob):
-                return "MAIN_MENU", 0.88, "Detected main menu options ('开始游戏'/'新的游戏').", {"matched_keyword": "开始游戏"}
-            return "PAUSED", 0.86, f"Detected pause menu indicator '{hit}'.", {"matched_keyword": hit}
+        if hit := _match_any(ocr_blob or combined_blob, _PAUSED_KEYWORDS):
+            if hit == "继续游戏" and ("新的游戏" in combined_blob or "开始游戏" in combined_blob):
+                _add("MAIN_MENU", 0.88, "keyword:main_menu('开始游戏/新的游戏')")
+            else:
+                _add("PAUSED", 0.89, f"keyword:paused('{hit}')")
 
-        if hit := _match_any(_MAIN_MENU_KEYWORDS):
-            return "MAIN_MENU", 0.88, f"Detected main menu indicator '{hit}'.", {"matched_keyword": hit}
+        if scores["PAUSED"] == 0.0:
+            if hit := _match_any(ocr_blob or combined_blob, _MAIN_MENU_KEYWORDS):
+                _add("MAIN_MENU", 0.88, f"keyword:main_menu('{hit}')")
 
-        if hit := _match_any(_DIALOG_KEYWORDS):
-            return "DIALOG", 0.82, f"Detected dialog prompt '{hit}'.", {"matched_keyword": hit}
+        if hit := _match_any(ocr_blob, _DIALOG_KEYWORDS):
+            _add("DIALOG", 0.82, f"ocr:dialog('{hit}')")
 
-        # Non-OCR tracked visual targets or explicit interaction prompts -> INTERACTION
-        visual_targets = [d for d in analysis.detections if d.source in ("template", "color", "onnx")]
-        if hit := _match_any(_INTERACTION_KEYWORDS):
-            return (
-                "INTERACTION",
-                0.85,
-                f"Detected interaction prompt '{hit}'.",
-                {"matched_keyword": hit, "visual_target_count": len(visual_targets)},
-            )
+        if hit := _match_any(ocr_blob, _INTERACTION_KEYWORDS):
+            _add("INTERACTION", 0.84, f"ocr:interaction('{hit}')")
 
+        # 4. Non-OCR visual target detections (template / color / onnx / vision interactables)
+        visual_targets = [
+            d
+            for d in analysis.detections
+            if d.source in ("template", "color", "onnx")
+            or (d.source == "vision" and d.metadata.get("category") == "interactable")
+        ]
         if visual_targets:
             top = max(visual_targets, key=lambda d: d.confidence)
-            return (
+            _add(
                 "INTERACTION",
-                round(min(0.95, max(0.65, top.confidence)), 3),
-                f"Detected interactive visual target '{top.label}' ({top.source}).",
-                {"primary_target": top.label, "visual_target_count": len(visual_targets)},
+                round(min(0.92, max(0.68, top.confidence)), 3),
+                f"visual_target:{top.label}({top.source})",
             )
 
-        if analysis.motion_ratio >= 0.015:
+        # 5. Auxiliary motion modifier ONLY when IN_GAME already has semantic/HUD evidence (NEVER standalone!)
+        if scores["IN_GAME"] >= _MIN_EVIDENCE_SCORE and analysis.motion_ratio >= 0.015:
+            _add("IN_GAME", 0.05, f"aux_motion({analysis.motion_ratio:.3f})")
+
+        # 6. Select winning state with deterministic overlay priority on ties
+        priority_order: tuple[GameStateKind, ...] = (
+            "ERROR",
+            "LOADING",
+            "PAUSED",
+            "MAIN_MENU",
+            "DIALOG",
+            "INTERACTION",
+            "IN_GAME",
+        )
+        best_state: GameStateKind = "UNKNOWN"
+        best_score = 0.0
+        for cand in priority_order:
+            sc = scores[cand]
+            # High-priority overlay (ERROR/LOADING/PAUSED/MAIN_MENU) wins ties or near-ties against IN_GAME
+            if sc > best_score:
+                best_score = sc
+                best_state = cand
+
+        evidence_summary = {k: v for k, v in scores.items() if v > 0.0}
+        extra: dict[str, Any] = {
+            "evidence_scores": evidence_summary,
+            "evidence_reasons": reasons.get(best_state, []),
+            "hud_keys": gameplay_hud_hits,
+            "scene_type": scene_type,
+            "motion_ratio": analysis.motion_ratio,
+        }
+
+        if best_score < _MIN_EVIDENCE_SCORE:
             return (
-                "IN_GAME",
-                0.76,
-                f"Active scene motion detected (motion_ratio={analysis.motion_ratio:.3f}).",
-                {"motion_ratio": analysis.motion_ratio},
+                "UNKNOWN",
+                round(min(0.45, best_score), 3),
+                "Insufficient semantic or HUD evidence to classify game state safely (motion alone is not sufficient).",
+                extra,
             )
 
-        if previous is not None and previous.state in ("IN_GAME", "INTERACTION"):
-            return (
-                "IN_GAME",
-                0.62,
-                "Continuing IN_GAME state (no menu/dialog/error overlay detected).",
-                {"carried_from": previous.state},
-            )
-
-        return "UNKNOWN", 0.35, "Insufficient cues to classify current game state.", {}
+        why_str = "; ".join(reasons[best_state][:4]) or best_state
+        return best_state, round(min(0.99, best_score), 3), f"Classified {best_state} via {why_str}.", extra

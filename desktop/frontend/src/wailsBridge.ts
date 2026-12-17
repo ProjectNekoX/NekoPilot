@@ -42,6 +42,8 @@ import type {
   AutomationTasksResponse,
   AgentTaskTrace,
   WorkflowTask,
+  GameAddonActionResult,
+  GameAddonsStatus,
 } from './types'
 
 interface WailsAppBinding {
@@ -158,6 +160,14 @@ interface WailsAppBinding {
     approve: boolean,
     reason: string,
   ): Promise<WorkflowTask>
+  GetGameAddonsStatus(): Promise<GameAddonsStatus>
+  InstallGameAddon(
+    addonID: string,
+    enableAfter: boolean,
+    useChinaMirror: boolean,
+  ): Promise<GameAddonActionResult>
+  ToggleGameAddon(addonID: string, enabled: boolean): Promise<GameAddonActionResult>
+  CancelGameAddon(addonID: string): Promise<GameAddonActionResult>
 }
 
 interface WailsRuntime {
@@ -308,6 +318,12 @@ export const backend = {
     approve = true,
     reason = '',
   ) => getApp().ConfirmAutomationAction(taskID, stepID, approve, reason),
+  getGameAddonsStatus: () => getApp().GetGameAddonsStatus(),
+  installGameAddon: (addonID: string, enableAfter = true, useChinaMirror = true) =>
+    getApp().InstallGameAddon(addonID, enableAfter, useChinaMirror),
+  toggleGameAddon: (addonID: string, enabled: boolean) =>
+    getApp().ToggleGameAddon(addonID, enabled),
+  cancelGameAddon: (addonID: string) => getApp().CancelGameAddon(addonID),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

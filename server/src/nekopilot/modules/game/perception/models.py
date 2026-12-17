@@ -1,4 +1,4 @@
-"""Data models for Game Automation G2 Perception & Tracking."""
+"""Data models for Game Automation G2 Perception, Vision Bridge, Scene Analysis, and Tracking."""
 
 from __future__ import annotations
 
@@ -7,11 +7,39 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-DetectionSource = Literal["template", "color", "ocr", "diff", "onnx", "vision"]
+DetectionSource = Literal["template", "color", "ocr", "diff", "onnx", "vision", "hud"]
+
+VisionCallStatus = Literal[
+    "OK",
+    "EMPTY",
+    "ERROR",
+    "SKIPPED_BUDGET",
+    "SKIPPED_COOLDOWN",
+    "UNCONFIGURED",
+]
+
+
+class VisionAnalysisResult(BaseModel):
+    """Structured outcome of a Vision Bridge request distinguishing OK, EMPTY, ERROR, and budget/cooldown skips."""
+
+    status: VisionCallStatus = "UNCONFIGURED"
+    ok: bool = False
+    text: str = ""
+    structured: dict[str, Any] = Field(default_factory=dict)
+    provider: str = ""
+    model: str = ""
+    error: str = ""
+    elapsed_ms: float = 0.0
+    cached: bool = False
+    cache_age_ms: float = 0.0
+    source_window_id: int = 0
+    source_frame_id: int = 0
+    source_backend_frame_id: int = 0
+    source_timestamp: float = 0.0
 
 
 class Detection(BaseModel):
-    """Unified visual detection emitted by Template, Color, OCR, ONNX, or Vision detectors."""
+    """Unified visual detection emitted by Template, Color, OCR, HUD, ONNX, or Vision detectors."""
 
     detection_id: str = Field(default_factory=lambda: f"det-{uuid.uuid4().hex[:8]}")
     track_id: str = ""
@@ -47,14 +75,20 @@ class FrameAnalysis(BaseModel):
     """Structured perception result for a single game frame."""
 
     frame_id: int
+    backend_frame_id: int = 0
     window_id: int = 0
     timestamp: float = 0.0
     width: int = 0
     height: int = 0
+    frame_valid: bool = True
+    frame_kind: Literal["normal", "black_transition", "invalid"] = "normal"
+    frame_invalid_reason: str = ""
     motion_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
     changed_bbox: tuple[int, int, int, int] | None = None
     detections: list[Detection] = Field(default_factory=list)
     ocr_lines: list[dict[str, Any]] = Field(default_factory=list)
     vision_summary: str = ""
+    vision_result: VisionAnalysisResult | None = None
+    scene_elements: dict[str, Any] = Field(default_factory=dict)
     elapsed_ms: float = 0.0
     backends_used: list[str] = Field(default_factory=list)

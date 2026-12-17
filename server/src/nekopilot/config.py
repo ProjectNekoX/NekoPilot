@@ -171,6 +171,12 @@ class WindowRuleConfig(BaseModel):
     title_regex: str = ".*"
 
 
+class GameAccelerationConfig(BaseModel):
+    enable_dxgi: bool = False
+    enable_opencv: bool = False
+    enable_onnxruntime: bool = False
+
+
 class GuiModuleConfig(BaseModel):
     enabled: bool = False
     allow_fullscreen_capture: bool = False
@@ -190,6 +196,7 @@ class GuiModuleConfig(BaseModel):
             "alt+f4",
         ]
     )
+    game_acceleration: GameAccelerationConfig = Field(default_factory=GameAccelerationConfig)
 
 
 class AppAliasConfig(BaseModel):

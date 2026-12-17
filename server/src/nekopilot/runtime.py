@@ -194,6 +194,11 @@ class RuntimeState:
         self._task_manager: Any = None
         self._agent_runtime: Any = None
         self._game_runtime: Any = None
+        self._game_addons: Any = None
+
+        from nekopilot.modules.game.addons import sync_addon_flags_from_config
+
+        sync_addon_flags_from_config(config)
 
     @property
     def task_manager(self) -> Any:
@@ -221,6 +226,15 @@ class RuntimeState:
 
                 self._game_runtime = GameRuntime(self)
             return self._game_runtime
+
+    @property
+    def game_addons(self) -> Any:
+        with self._lock:
+            if self._game_addons is None:
+                from nekopilot.modules.game.addons import GameAddonManager
+
+                self._game_addons = GameAddonManager(self)
+            return self._game_addons
 
     @property
     def is_locked_down(self) -> bool:

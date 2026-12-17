@@ -41,7 +41,21 @@ def test_g3_generic_state_machine_full_lifecycle() -> None:
     s2 = eng.update(_analysis(2, texts=["正在加载..."]))
     assert s2.state == "LOADING"
 
-    s3 = eng.update(_analysis(3, motion=0.08))
+    s3 = eng.update(
+        FrameAnalysis(
+            frame_id=3,
+            window_id=99,
+            timestamp=3.0,
+            width=640,
+            height=360,
+            motion_ratio=0.08,
+            scene_elements={
+                "scene_type": "in_game_exploration",
+                "player_present": True,
+                "hud_keys": ["minimap", "health_bar", "party_bar"],
+            },
+        )
+    )
     assert s3.state == "IN_GAME"
 
     s4 = eng.update(_analysis(4, texts=["跳过", "NPC对话"]))

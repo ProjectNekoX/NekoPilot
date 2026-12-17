@@ -925,3 +925,118 @@ func (c *Client) ConfirmAutomationAction(ctx context.Context, taskID, stepID str
 	}
 	return res, err
 }
+
+// --- Optional Game Acceleration Add-ons (DXGI / OpenCV / ONNX Runtime) ---
+
+type GameAddonItem struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Badge           string   `json:"badge"`
+	Category        string   `json:"category"`
+	Description     string   `json:"description"`
+	Packages        []string `json:"packages"`
+	ApproxSizeHint  string   `json:"approx_size_hint"`
+	Installed       bool     `json:"installed"`
+	Enabled         bool     `json:"enabled"`
+	Active          bool     `json:"active"`
+	Version         string   `json:"version"`
+	Status          string   `json:"status"`
+	Installing      bool     `json:"installing"`
+	CanCancel       bool     `json:"can_cancel"`
+	ProgressMessage string   `json:"progress_message"`
+	LastError       string   `json:"last_error"`
+	Logs            []string `json:"logs"`
+	UpdatedAt       float64  `json:"updated_at"`
+}
+
+type GameAddonsStatus struct {
+	Addons        []GameAddonItem `json:"addons"`
+	AnyInstalling bool            `json:"any_installing"`
+	PythonExe     string          `json:"python_exe"`
+	PipCacheDir   string          `json:"pip_cache_dir"`
+}
+
+type GameAddonActionResult struct {
+	OK               bool             `json:"ok"`
+	Error            string           `json:"error,omitempty"`
+	Started          bool             `json:"started,omitempty"`
+	Cancelled        bool             `json:"cancelled,omitempty"`
+	AlreadyInstalled bool             `json:"already_installed,omitempty"`
+	NeedsInstall     bool             `json:"needs_install,omitempty"`
+	AddonID          string           `json:"addon_id"`
+	Message          string           `json:"message"`
+	Addon            GameAddonItem    `json:"addon"`
+	Status           GameAddonsStatus `json:"status"`
+}
+
+func normalizeGameAddonsStatus(st *GameAddonsStatus) {
+	if st.Addons == nil {
+		st.Addons = []GameAddonItem{}
+	}
+	for i := range st.Addons {
+		if st.Addons[i].Packages == nil {
+			st.Addons[i].Packages = []string{}
+		}
+		if st.Addons[i].Logs == nil {
+			st.Addons[i].Logs = []string{}
+		}
+	}
+}
+
+func (c *Client) GetGameAddonsStatus(ctx context.Context) (GameAddonsStatus, error) {
+	var res GameAddonsStatus
+	err := c.doJSON(ctx, http.MethodGet, "/admin/game/addons", nil, &res)
+	normalizeGameAddonsStatus(&res)
+	return res, err
+}
+
+func (c *Client) InstallGameAddon(ctx context.Context, addonID string, enableAfter bool, useChinaMirror bool) (GameAddonActionResult, error) {
+	var res GameAddonActionResult
+	body := map[string]interface{}{
+		"addon_id":         strings.TrimSpace(addonID),
+		"enable_after":     enableAfter,
+		"use_china_mirror": useChinaMirror,
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/game/addons/install", body, &res)
+	normalizeGameAddonsStatus(&res.Status)
+	if res.Addon.Packages == nil {
+		res.Addon.Packages = []string{}
+	}
+	if res.Addon.Logs == nil {
+		res.Addon.Logs = []string{}
+	}
+	return res, err
+}
+
+func (c *Client) ToggleGameAddon(ctx context.Context, addonID string, enabled bool) (GameAddonActionResult, error) {
+	var res GameAddonActionResult
+	body := map[string]interface{}{
+		"addon_id": strings.TrimSpace(addonID),
+		"enabled":  enabled,
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/game/addons/toggle", body, &res)
+	normalizeGameAddonsStatus(&res.Status)
+	if res.Addon.Packages == nil {
+		res.Addon.Packages = []string{}
+	}
+	if res.Addon.Logs == nil {
+		res.Addon.Logs = []string{}
+	}
+	return res, err
+}
+
+func (c *Client) CancelGameAddon(ctx context.Context, addonID string) (GameAddonActionResult, error) {
+	var res GameAddonActionResult
+	body := map[string]interface{}{
+		"addon_id": strings.TrimSpace(addonID),
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/game/addons/cancel", body, &res)
+	normalizeGameAddonsStatus(&res.Status)
+	if res.Addon.Packages == nil {
+		res.Addon.Packages = []string{}
+	}
+	if res.Addon.Logs == nil {
+		res.Addon.Logs = []string{}
+	}
+	return res, err
+}

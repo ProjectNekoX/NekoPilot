@@ -82,7 +82,7 @@ def test_g2_centroid_tracker_preserves_track_id_across_frames_and_pipeline_budge
 
     pipeline = GamePerceptionPipeline(
         ocr_detector=ocr_det,
-        vision_analyzer=VisionBridgeAnalyzer(max_calls=1, analyze_fn=_fake_vision),
+        vision_analyzer=VisionBridgeAnalyzer(max_calls=1, min_interval_sec=0.0, analyze_fn=_fake_vision),
         tracker=CentroidTracker(max_distance_px=80.0, max_missed_frames=2),
     )
 

@@ -96,12 +96,15 @@ def register_game_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             window_query: str = "",
             backend: Literal["auto", "window", "mss", "dxgi", "replay"] = "auto",
             prefer_background: bool = True,
+            reuse_last_frame: bool = False,
+            max_frame_age_sec: float = 5.0,
             include_ocr: bool = True,
             ocr_language: str = "",
             color_targets: list[dict[str, Any]] | None = None,
             templates: list[dict[str, Any]] | None = None,
             use_vision: bool = False,
             vision_prompt: str = "",
+            force_vision: bool = False,
             replay_dir: str = "",
         ) -> dict[str, Any]:
             return runtime.game_runtime.analyze_frame(
@@ -109,12 +112,15 @@ def register_game_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 window_query=window_query,
                 backend=backend,
                 prefer_background=prefer_background,
+                reuse_last_frame=reuse_last_frame,
+                max_frame_age_sec=max_frame_age_sec,
                 include_ocr=include_ocr,
                 ocr_language=ocr_language,
                 color_targets=color_targets,
                 templates=templates,
                 use_vision=use_vision,
                 vision_prompt=vision_prompt,
+                force_vision=force_vision,
                 replay_dir=replay_dir,
             )
 

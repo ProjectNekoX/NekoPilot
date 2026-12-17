@@ -1635,3 +1635,82 @@ func (a *App) ConfirmAutomationAction(taskID, stepID string, approve bool, reaso
 	defer cancel()
 	return a.admin.ConfirmAutomationAction(ctx, taskID, stepID, approve, reason)
 }
+
+// --- Optional Game Acceleration Add-ons (DXGI / OpenCV / ONNX Runtime) ---
+
+func (a *App) syncGameAccelConfigFromStatus(st adminclient.GameAddonsStatus) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, item := range st.Addons {
+		switch item.ID {
+		case "dxgi":
+			a.cfg.Modules.Gui.GameAcceleration.EnableDXGI = item.Enabled
+		case "opencv":
+			a.cfg.Modules.Gui.GameAcceleration.EnableOpenCV = item.Enabled
+		case "onnxruntime":
+			a.cfg.Modules.Gui.GameAcceleration.EnableONNXRuntime = item.Enabled
+		}
+	}
+}
+
+func (a *App) GetGameAddonsStatus() (adminclient.GameAddonsStatus, error) {
+	empty := adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}}
+	if a.admin == nil {
+		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再查看或安装加速组件")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := a.admin.GetGameAddonsStatus(ctx)
+	if err == nil {
+		a.syncGameAccelConfigFromStatus(st)
+	}
+	return st, err
+}
+
+func (a *App) InstallGameAddon(addonID string, enableAfter bool, useChinaMirror bool) (adminclient.GameAddonActionResult, error) {
+	empty := adminclient.GameAddonActionResult{
+		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
+	}
+	if a.admin == nil {
+		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再下载加速组件")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := a.admin.InstallGameAddon(ctx, addonID, enableAfter, useChinaMirror)
+	if err == nil {
+		a.syncGameAccelConfigFromStatus(res.Status)
+	}
+	return res, err
+}
+
+func (a *App) ToggleGameAddon(addonID string, enabled bool) (adminclient.GameAddonActionResult, error) {
+	empty := adminclient.GameAddonActionResult{
+		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
+	}
+	if a.admin == nil {
+		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再切换加速开关")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := a.admin.ToggleGameAddon(ctx, addonID, enabled)
+	if err == nil {
+		a.syncGameAccelConfigFromStatus(res.Status)
+	}
+	return res, err
+}
+
+func (a *App) CancelGameAddon(addonID string) (adminclient.GameAddonActionResult, error) {
+	empty := adminclient.GameAddonActionResult{
+		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
+	}
+	if a.admin == nil {
+		return empty, fmt.Errorf("本地 MCP 引擎未运行")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := a.admin.CancelGameAddon(ctx, addonID)
+	if err == nil {
+		a.syncGameAccelConfigFromStatus(res.Status)
+	}
+	return res, err
+}

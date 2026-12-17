@@ -105,16 +105,23 @@ type WindowRuleConfig struct {
 	TitleRegex  string `yaml:"title_regex" json:"title_regex"`
 }
 
+type GameAccelerationConfig struct {
+	EnableDXGI        bool `yaml:"enable_dxgi" json:"enable_dxgi"`
+	EnableOpenCV      bool `yaml:"enable_opencv" json:"enable_opencv"`
+	EnableONNXRuntime bool `yaml:"enable_onnxruntime" json:"enable_onnxruntime"`
+}
+
 type GuiModuleConfig struct {
-	Enabled                bool               `yaml:"enabled" json:"enabled"`
-	AllowFullscreenCapture bool               `yaml:"allow_fullscreen_capture" json:"allow_fullscreen_capture"`
-	AllowClipboard         bool               `yaml:"allow_clipboard" json:"allow_clipboard"`
-	DefaultBackgroundMode  bool               `yaml:"default_background_mode" json:"default_background_mode"`
-	ShowControlIndicator   *bool              `yaml:"show_control_indicator,omitempty" json:"show_control_indicator"`
-	MaxClipboardChars      int                `yaml:"max_clipboard_chars" json:"max_clipboard_chars"`
-	DisabledTools          []string           `yaml:"disabled_tools" json:"disabled_tools"`
-	AllowedWindows         []WindowRuleConfig `yaml:"allowed_windows" json:"allowed_windows"`
-	BlockedHotkeys         []string           `yaml:"blocked_hotkeys" json:"blocked_hotkeys"`
+	Enabled                bool                   `yaml:"enabled" json:"enabled"`
+	AllowFullscreenCapture bool                   `yaml:"allow_fullscreen_capture" json:"allow_fullscreen_capture"`
+	AllowClipboard         bool                   `yaml:"allow_clipboard" json:"allow_clipboard"`
+	DefaultBackgroundMode  bool                   `yaml:"default_background_mode" json:"default_background_mode"`
+	ShowControlIndicator   *bool                  `yaml:"show_control_indicator,omitempty" json:"show_control_indicator"`
+	MaxClipboardChars      int                    `yaml:"max_clipboard_chars" json:"max_clipboard_chars"`
+	DisabledTools          []string               `yaml:"disabled_tools" json:"disabled_tools"`
+	AllowedWindows         []WindowRuleConfig     `yaml:"allowed_windows" json:"allowed_windows"`
+	BlockedHotkeys         []string               `yaml:"blocked_hotkeys" json:"blocked_hotkeys"`
+	GameAcceleration       GameAccelerationConfig `yaml:"game_acceleration,omitempty" json:"game_acceleration"`
 }
 
 type AppAliasConfig struct {

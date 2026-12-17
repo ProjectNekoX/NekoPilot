@@ -140,7 +140,7 @@ class GuiResolver:
         # Check if vision bridge is configured before grabbing/spending budget
         try:
             vcfg = image_utils.resolve_vision_bridge_config()
-            if not vcfg.get("api_key"):
+            if not (vcfg.get("configured") or vcfg.get("api_key")):
                 return None
         except Exception:
             return None
@@ -159,7 +159,13 @@ class GuiResolver:
                 '"w": box_w, "h": box_h, "confidence": 0.0-1.0, "label": "..."}'
             )
             vres = self._vision_analyze(raw_bytes, f"image/{fmt}", prompt)
-            answer = str(vres.get("answer") or vres.get("text") or "")
+            if isinstance(vres, dict) and vres.get("ok") is False:
+                return None
+            answer = str(
+                (vres.get("analysis") or vres.get("answer") or vres.get("text") or "")
+                if isinstance(vres, dict)
+                else ""
+            )
             m = _JSON_BLOCK_RE.search(answer)
             if not m:
                 return None

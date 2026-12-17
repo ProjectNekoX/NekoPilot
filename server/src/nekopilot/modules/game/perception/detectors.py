@@ -14,20 +14,28 @@ from typing import Any, Callable
 from PIL import Image, ImageChops
 
 from nekopilot.modules import gui_capture, image_utils
-from nekopilot.modules.game.perception.models import ColorTargetSpec, Detection
+from nekopilot.modules.game.addons import is_addon_enabled
+from nekopilot.modules.game.perception.models import (
+    ColorTargetSpec,
+    Detection,
+    VisionAnalysisResult,
+)
 
 
-def available_perception_backends() -> dict[str, bool]:
-    """Report which local/optional vision backends are available in the active environment."""
+def available_perception_backends(config: Any | None = None) -> dict[str, bool]:
+    """Report which local/optional vision backends are installed and enabled in the active environment."""
     vision_ok = False
     try:
         vision_ok = bool(image_utils.resolve_vision_bridge_config().get("configured"))
     except Exception:
         vision_ok = False
+    has_numpy = importlib.util.find_spec("numpy") is not None
     return {
         "pillow": True,
-        "opencv": importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("numpy") is not None,
-        "onnxruntime": importlib.util.find_spec("onnxruntime") is not None and importlib.util.find_spec("numpy") is not None,
+        "opencv": is_addon_enabled("opencv", config=config) and importlib.util.find_spec("cv2") is not None and has_numpy,
+        "onnxruntime": is_addon_enabled("onnxruntime", config=config)
+        and importlib.util.find_spec("onnxruntime") is not None
+        and has_numpy,
         "winrt_ocr": True,
         "vision_bridge": vision_ok,
     }
@@ -40,6 +48,7 @@ class FrameDiffDetector:
         self.diff_threshold = max(1, int(diff_threshold))
         self.work_size = work_size
         self._prev_small: Image.Image | None = None
+        self._diff_lut: list[int] = [255 if i >= self.diff_threshold else 0 for i in range(256)]
 
     def reset(self) -> None:
         self._prev_small = None
@@ -53,37 +62,23 @@ class FrameDiffDetector:
         diff = ImageChops.difference(self._prev_small, gray_small)
         self._prev_small = gray_small
 
-        raw = diff.tobytes()
-        thresh = self.diff_threshold
         w_s, h_s = gray_small.size
-        changed = 0
-        min_x, min_y = w_s, h_s
-        max_x, max_y = -1, -1
+        mask = diff.point(self._diff_lut)
+        bbox = mask.getbbox()
+        if bbox is None:
+            return 0.0, None
 
-        for idx, val in enumerate(raw):
-            if val >= thresh:
-                changed += 1
-                y, x = divmod(idx, w_s)
-                if x < min_x:
-                    min_x = x
-                if x > max_x:
-                    max_x = x
-                if y < min_y:
-                    min_y = y
-                if y > max_y:
-                    max_y = y
-
+        changed = int(mask.histogram()[255])
         total = max(1, w_s * h_s)
         ratio = round(changed / float(total), 4)
-        if max_x < min_x or max_y < min_y:
-            return ratio, None
 
+        min_x, min_y, max_x_excl, max_y_excl = bbox
         sx = frame_img.width / float(w_s)
         sy = frame_img.height / float(h_s)
         bx = int(min_x * sx)
         by = int(min_y * sy)
-        bw = max(1, int((max_x - min_x + 1) * sx))
-        bh = max(1, int((max_y - min_y + 1) * sy))
+        bw = max(1, int((max_x_excl - min_x) * sx))
+        bh = max(1, int((max_y_excl - min_y) * sy))
         return ratio, (bx, by, bw, bh)
 
 
@@ -110,7 +105,7 @@ class ColorRegionDetector:
         sw = max(1, int(round(fw * scale)))
         sh = max(1, int(round(fh * scale)))
         work = rgb_img.resize((sw, sh), Image.Resampling.BILINEAR) if scale < 1.0 else rgb_img
-        buf = work.tobytes()
+        full_channels = work.split()
         out: list[Detection] = []
 
         for spec in specs:
@@ -123,38 +118,37 @@ class ColorRegionDetector:
                 y0 = max(0, int(ry * scale))
                 x1 = min(sw, int((rx + rw) * scale))
                 y1 = min(sh, int((ry + rh) * scale))
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                r_ch, g_ch, b_ch = (ch.crop((x0, y0, x1, y1)) for ch in full_channels)
             else:
-                x0, y0, x1, y1 = 0, 0, sw, sh
+                x0, y0 = 0, 0
+                r_ch, g_ch, b_ch = full_channels
 
-            count = 0
-            min_x, min_y = sw, sh
-            max_x, max_y = -1, -1
-            for y in range(y0, y1):
-                row_off = y * sw * 3
-                for x in range(x0, x1):
-                    p = row_off + x * 3
-                    if (
-                        abs(buf[p] - tr) <= tol
-                        and abs(buf[p + 1] - tg) <= tol
-                        and abs(buf[p + 2] - tb) <= tol
-                    ):
-                        count += 1
-                        if x < min_x:
-                            min_x = x
-                        if x > max_x:
-                            max_x = x
-                        if y < min_y:
-                            min_y = y
-                        if y > max_y:
-                            max_y = y
+            lut_r = [255 if abs(i - tr) <= tol else 0 for i in range(256)]
+            lut_g = [255 if abs(i - tg) <= tol else 0 for i in range(256)]
+            lut_b = [255 if abs(i - tb) <= tol else 0 for i in range(256)]
+            mask = ImageChops.darker(
+                ImageChops.darker(r_ch.point(lut_r), g_ch.point(lut_g)),
+                b_ch.point(lut_b),
+            )
+            bbox = mask.getbbox()
+            if bbox is None:
+                continue
 
-            if count >= min_px_scaled and max_x >= min_x and max_y >= min_y:
+            count = int(mask.histogram()[255])
+            if count >= min_px_scaled:
+                mx0, my0, mx1, my1 = bbox
+                min_x = mx0 + x0
+                min_y = my0 + y0
+                box_w = mx1 - mx0
+                box_h = my1 - my0
                 inv = 1.0 / scale
                 bx = int(round(min_x * inv))
                 by = int(round(min_y * inv))
-                bw = max(1, int(round((max_x - min_x + 1) * inv)))
-                bh = max(1, int(round((max_y - min_y + 1) * inv)))
-                box_area = max(1, (max_x - min_x + 1) * (max_y - min_y + 1))
+                bw = max(1, int(round(box_w * inv)))
+                bh = max(1, int(round(box_h * inv)))
+                box_area = max(1, box_w * box_h)
                 fill = min(1.0, count / float(box_area))
                 conf = round(min(0.99, 0.60 + 0.38 * fill), 3)
                 out.append(
@@ -172,11 +166,16 @@ class ColorRegionDetector:
 
 
 class TemplateMatcher:
-    """Template matching via OpenCV TM_CCOEFF_NORMED when installed, else pure-Pillow coarse-to-fine NCC."""
+    """Template matching via OpenCV TM_CCOEFF_NORMED when installed & enabled, else pure-Pillow coarse-to-fine NCC."""
 
     def __init__(self) -> None:
-        self._has_cv2 = (
-            importlib.util.find_spec("cv2") is not None
+        pass
+
+    @staticmethod
+    def _use_opencv() -> bool:
+        return (
+            is_addon_enabled("opencv")
+            and importlib.util.find_spec("cv2") is not None
             and importlib.util.find_spec("numpy") is not None
         )
 
@@ -204,7 +203,8 @@ class TemplateMatcher:
         if template_img.width > search_img.width or template_img.height > search_img.height:
             return None
 
-        if self._has_cv2:
+        use_cv2 = self._use_opencv()
+        if use_cv2:
             res = self._match_cv2(search_img, template_img)
         else:
             res = self._match_pillow_ncc(search_img, template_img)
@@ -226,7 +226,7 @@ class TemplateMatcher:
             center=(bx + bw // 2, by + bh // 2),
             source="template",
             timestamp=ts,
-            metadata={"engine": "opencv" if self._has_cv2 else "pillow_ncc"},
+            metadata={"engine": "opencv" if use_cv2 else "pillow_ncc"},
         )
 
     def _match_cv2(self, search_img: Image.Image, template_img: Image.Image) -> tuple[float, int, int] | None:
@@ -489,7 +489,8 @@ class OnnxObjectDetector:
     @staticmethod
     def is_available() -> bool:
         return (
-            importlib.util.find_spec("onnxruntime") is not None
+            is_addon_enabled("onnxruntime")
+            and importlib.util.find_spec("onnxruntime") is not None
             and importlib.util.find_spec("numpy") is not None
         )
 
@@ -509,31 +510,238 @@ class OnnxObjectDetector:
 
 
 class VisionBridgeAnalyzer:
-    """Budgeted Tier-3 complex scene analyzer delegating to NekoPilot Vision Bridge."""
+    """Budgeted Tier-3 complex scene analyzer delegating to NekoPilot Vision Bridge (G2.1)."""
 
     def __init__(
         self,
         *,
-        max_calls: int = 3,
+        max_calls: int = 5,
+        min_interval_sec: float = 1.5,
+        cache_ttl_sec: float = 3.0,
+        max_reuse_motion_ratio: float = 0.06,
         analyze_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self.max_calls = max(0, int(max_calls))
+        self.min_interval_sec = max(0.0, float(min_interval_sec))
+        self.cache_ttl_sec = max(0.0, float(cache_ttl_sec))
+        self.max_reuse_motion_ratio = max(0.0, float(max_reuse_motion_ratio))
         self.calls_used = 0
         self._analyze_fn = analyze_fn or image_utils.analyze_image_via_vision_bridge
+        self._last_call_mono: float = 0.0
+        self._last_ok_result: VisionAnalysisResult | None = None
+        self._last_ok_prompt: str = ""
+        self._last_ok_mono: float = 0.0
+        self._last_ok_window_id: int = 0
+        self._last_ok_frame_id: int = 0
+        self._last_ok_backend_frame_id: int = 0
+        self._last_ok_timestamp: float = 0.0
 
     def can_call(self) -> bool:
         return self.calls_used < self.max_calls
 
-    def analyze(self, frame_img: Image.Image, prompt: str) -> str:
-        if not self.can_call():
-            return ""
+    def reset_budget(self) -> None:
+        self.calls_used = 0
+        self._last_call_mono = 0.0
+        self._last_ok_result = None
+        self._last_ok_prompt = ""
+        self._last_ok_mono = 0.0
+        self._last_ok_window_id = 0
+        self._last_ok_frame_id = 0
+        self._last_ok_backend_frame_id = 0
+        self._last_ok_timestamp = 0.0
+
+    @staticmethod
+    def _extract_vision_text(res: Any) -> str:
+        """Read normalized text from Vision Bridge response supporting 'analysis', 'answer', and 'text'."""
+        if not isinstance(res, dict):
+            return str(res or "").strip()
+        for key in ("analysis", "answer", "text"):
+            val = res.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    def analyze_detailed(
+        self,
+        frame_img: Image.Image,
+        prompt: str,
+        *,
+        force: bool = False,
+        window_id: int = 0,
+        frame_id: int = 0,
+        backend_frame_id: int = 0,
+        frame_timestamp: float = 0.0,
+        motion_ratio: float = 0.0,
+    ) -> VisionAnalysisResult:
+        """Invoke Vision Bridge with unified contract, error handling, timing, and scene-aware cooldown cache."""
+        now_mono = time.monotonic()
+        norm_prompt = (prompt or "").strip()
+
+        # Check Vision Bridge configuration (supports API-key providers AND local key-less Ollama VLM)
         try:
             vcfg = image_utils.resolve_vision_bridge_config()
-            if not vcfg.get("api_key"):
-                return ""
-        except Exception:
-            return ""
-        raw_bytes, fmt, _, _ = image_utils.encode_pil_image(frame_img, "jpeg", 78, 1024, 240_000)
-        self.calls_used += 1
-        res = self._analyze_fn(raw_bytes, f"image/{fmt}", prompt)
-        return str(res.get("answer") or res.get("text") or "").strip()
+            is_configured = bool(vcfg.get("configured") or vcfg.get("api_key"))
+            provider = str(vcfg.get("provider") or "")
+            model = str(vcfg.get("model") or "")
+        except Exception as exc:
+            return VisionAnalysisResult(
+                status="ERROR",
+                ok=False,
+                error=f"Failed to resolve Vision Bridge config: {exc}",
+            )
+
+        if not is_configured:
+            return VisionAnalysisResult(
+                status="UNCONFIGURED",
+                ok=False,
+                provider=provider,
+                model=model,
+                error="Vision Bridge is not configured.",
+            )
+
+        # Cooldown guard prevents rapid consecutive frames from redundantly calling the VLM.
+        # Historical cache is ONLY reused as a reference when prompt matches, TTL is valid, and scene did not shift.
+        if (
+            not force
+            and self.min_interval_sec > 0.0
+            and self._last_call_mono > 0.0
+            and (now_mono - self._last_call_mono) < self.min_interval_sec
+        ):
+            cache_age_sec = (now_mono - self._last_ok_mono) if self._last_ok_mono > 0.0 else float("inf")
+            same_window = (int(window_id) == self._last_ok_window_id) or (
+                int(window_id) == 0 and self._last_ok_window_id == 0
+            )
+            can_reuse_cache = (
+                self._last_ok_result is not None
+                and same_window
+                and self._last_ok_prompt == norm_prompt
+                and cache_age_sec <= self.cache_ttl_sec
+                and float(motion_ratio) <= self.max_reuse_motion_ratio
+            )
+            if can_reuse_cache and self._last_ok_result is not None:
+                return self._last_ok_result.model_copy(
+                    update={
+                        "status": "SKIPPED_COOLDOWN",
+                        "ok": False,
+                        "cached": True,
+                        "cache_age_ms": round(cache_age_sec * 1000.0, 1),
+                        "source_window_id": self._last_ok_window_id,
+                        "source_frame_id": self._last_ok_frame_id,
+                        "source_backend_frame_id": self._last_ok_backend_frame_id,
+                        "source_timestamp": self._last_ok_timestamp,
+                        "elapsed_ms": 0.0,
+                    }
+                )
+            invalidation_reasons: list[str] = []
+            if self._last_ok_result is None:
+                invalidation_reasons.append("no_prior_result")
+            else:
+                if not same_window:
+                    invalidation_reasons.append("window_changed")
+                if self._last_ok_prompt != norm_prompt:
+                    invalidation_reasons.append("prompt_changed")
+                if cache_age_sec > self.cache_ttl_sec:
+                    invalidation_reasons.append("cache_expired")
+                if float(motion_ratio) > self.max_reuse_motion_ratio:
+                    invalidation_reasons.append(f"scene_changed(motion={motion_ratio:.3f})")
+            return VisionAnalysisResult(
+                status="SKIPPED_COOLDOWN",
+                ok=False,
+                text="",
+                cached=False,
+                provider=provider,
+                model=model,
+                error=(
+                    f"Vision cooldown active ({self.min_interval_sec:.1f}s); "
+                    f"stale cache not reused ({', '.join(invalidation_reasons) or 'invalidated'})."
+                ),
+            )
+
+        if not self.can_call():
+            return VisionAnalysisResult(
+                status="SKIPPED_BUDGET",
+                ok=False,
+                provider=provider,
+                model=model,
+                error=f"Vision call budget exhausted ({self.calls_used}/{self.max_calls}).",
+            )
+
+        t0 = time.monotonic()
+        try:
+            raw_bytes, fmt, _, _ = image_utils.encode_pil_image(frame_img, "jpeg", 78, 1280, 260_000)
+            self.calls_used += 1
+            self._last_call_mono = time.monotonic()
+            res = self._analyze_fn(raw_bytes, f"image/{fmt}", norm_prompt)
+        except Exception as exc:
+            return VisionAnalysisResult(
+                status="ERROR",
+                ok=False,
+                provider=provider,
+                model=model,
+                error=f"{type(exc).__name__}: {exc}",
+                elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
+            )
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        if not isinstance(res, dict):
+            return VisionAnalysisResult(
+                status="ERROR",
+                ok=False,
+                provider=provider,
+                model=model,
+                error=f"Unexpected Vision Bridge response type: {type(res).__name__}",
+                elapsed_ms=elapsed_ms,
+            )
+
+        resp_provider = str(res.get("provider") or provider)
+        resp_model = str(res.get("model") or model)
+
+        if res.get("ok") is False:
+            return VisionAnalysisResult(
+                status="ERROR",
+                ok=False,
+                provider=resp_provider,
+                model=resp_model,
+                error=str(res.get("error") or "Vision Bridge returned ok=False."),
+                elapsed_ms=elapsed_ms,
+            )
+
+        text = self._extract_vision_text(res)
+        if not text:
+            return VisionAnalysisResult(
+                status="EMPTY",
+                ok=False,
+                provider=resp_provider,
+                model=resp_model,
+                error="Vision Bridge succeeded but returned empty analysis text.",
+                elapsed_ms=elapsed_ms,
+            )
+
+        src_ts = float(frame_timestamp) if frame_timestamp else time.time()
+        result = VisionAnalysisResult(
+            status="OK",
+            ok=True,
+            text=text,
+            provider=resp_provider,
+            model=resp_model,
+            elapsed_ms=elapsed_ms,
+            cached=False,
+            cache_age_ms=0.0,
+            source_window_id=int(window_id),
+            source_frame_id=int(frame_id),
+            source_backend_frame_id=int(backend_frame_id),
+            source_timestamp=round(src_ts, 4),
+        )
+        self._last_ok_result = result
+        self._last_ok_prompt = norm_prompt
+        self._last_ok_mono = time.monotonic()
+        self._last_ok_window_id = int(window_id)
+        self._last_ok_frame_id = int(frame_id)
+        self._last_ok_backend_frame_id = int(backend_frame_id)
+        self._last_ok_timestamp = round(src_ts, 4)
+        return result
+
+    def analyze(self, frame_img: Image.Image, prompt: str, *, force: bool = False) -> str:
+        """Backward-compatible helper returning fresh analysis text (or empty string on failure/skip)."""
+        res = self.analyze_detailed(frame_img, prompt, force=force)
+        return res.text if res.ok else ""

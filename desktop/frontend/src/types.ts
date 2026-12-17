@@ -901,3 +901,50 @@ export interface AutomationTasksResponse {
   workflows: WorkflowTemplate[]
   automation: AutomationSafetySnapshot
 }
+
+export interface GameAccelerationConfig {
+  enable_dxgi: boolean
+  enable_opencv: boolean
+  enable_onnxruntime: boolean
+}
+
+export interface GameAddonItem {
+  id: 'dxgi' | 'opencv' | 'onnxruntime' | string
+  name: string
+  badge: string
+  category: 'capture' | 'perception' | string
+  description: string
+  packages: string[]
+  approx_size_hint: string
+  installed: boolean
+  enabled: boolean
+  active: boolean
+  version: string
+  status: 'idle' | 'queued' | 'installing' | 'installed' | 'cancelled' | 'error' | string
+  installing: boolean
+  can_cancel?: boolean
+  progress_message: string
+  last_error: string
+  logs: string[]
+  updated_at: number
+}
+
+export interface GameAddonsStatus {
+  addons: GameAddonItem[]
+  any_installing: boolean
+  python_exe: string
+  pip_cache_dir: string
+}
+
+export interface GameAddonActionResult {
+  ok: boolean
+  error?: string
+  started?: boolean
+  cancelled?: boolean
+  already_installed?: boolean
+  needs_install?: boolean
+  addon_id: string
+  message: string
+  addon: GameAddonItem
+  status: GameAddonsStatus
+}

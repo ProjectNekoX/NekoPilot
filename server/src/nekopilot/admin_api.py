@@ -877,6 +877,70 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             return JSONResponse({"error": "INVALID_ARGUMENT", "message": str(exc)}, status_code=400)
         return JSONResponse(res)
 
+    async def game_addons_status(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        return JSONResponse(runtime.game_addons.get_status())
+
+    async def game_addons_install(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        addon_id = str(body.get("addon_id") or "").strip()
+        enable_after = bool(body.get("enable_after", True))
+        use_china_mirror = bool(body.get("use_china_mirror", False))
+        timeout_sec = body.get("timeout_sec")
+        try:
+            res = runtime.game_addons.start_install(
+                addon_id,
+                enable_after=enable_after,
+                use_china_mirror=use_china_mirror,
+                timeout_sec=float(timeout_sec) if timeout_sec is not None else None,
+            )
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": "UNKNOWN_ADDON", "message": str(exc)}, status_code=400)
+        status_code = 500 if res.get("error") == "CONFIG_PERSIST_FAILED" else 200
+        return JSONResponse(res, status_code=status_code)
+
+    async def game_addons_cancel(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        addon_id = str(body.get("addon_id") or "").strip()
+        try:
+            res = runtime.game_addons.cancel_install(addon_id)
+        except ValueError as exc:
+            return JSONResponse({"error": "UNKNOWN_ADDON", "message": str(exc)}, status_code=400)
+        return JSONResponse(res)
+
+    async def game_addons_toggle(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        addon_id = str(body.get("addon_id") or "").strip()
+        enabled = bool(body.get("enabled", False))
+        try:
+            res = runtime.game_addons.toggle_addon(addon_id, enabled)
+        except ValueError as exc:
+            return JSONResponse({"error": "UNKNOWN_ADDON", "message": str(exc)}, status_code=400)
+        status_code = 500 if res.get("error") == "CONFIG_PERSIST_FAILED" else 200
+        return JSONResponse(res, status_code=status_code)
+
     routes = [
         Route("/admin/health", health, methods=["GET"]),
         Route("/admin/panic", panic, methods=["POST"]),
@@ -914,5 +978,9 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/tasks/{task_id}/trace", task_trace, methods=["GET"]),
         Route("/admin/tasks/{task_id}/confirm", task_confirm, methods=["POST"]),
         Route("/admin/workflows/run", workflow_run, methods=["POST"]),
+        Route("/admin/game/addons", game_addons_status, methods=["GET"]),
+        Route("/admin/game/addons/install", game_addons_install, methods=["POST"]),
+        Route("/admin/game/addons/cancel", game_addons_cancel, methods=["POST"]),
+        Route("/admin/game/addons/toggle", game_addons_toggle, methods=["POST"]),
     ]
     return Starlette(routes=routes)

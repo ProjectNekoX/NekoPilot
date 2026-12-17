@@ -10,19 +10,90 @@ from typing import Any, Callable, Sequence
 from PIL import Image
 
 from nekopilot.modules import gui_capture
+from nekopilot.modules.game.addons import is_addon_enabled
 from nekopilot.modules.game.capture.base import FrameCapture
-from nekopilot.modules.game.capture.models import CaptureBackendKind, CapturedFrame
-from nekopilot.security.gui_guard import GuiGuard, WindowInfo
+from nekopilot.modules.game.capture.models import CaptureBackendKind, CapturedFrame, FrameKind
+from nekopilot.security.gui_guard import GuiGuard, WindowInfo, get_virtual_screen_bounds
 
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp"})
+_MIN_VALID_FRAME_WIDTH = 160
+_MIN_VALID_FRAME_HEIGHT = 90
+_DWM_MINIMIZED_COORD_THRESHOLD = -10_000
 
 
-def available_capture_backends() -> dict[str, bool]:
-    """Probe which frame capture backends are available in the current Python runtime."""
+def validate_window_geometry(win: WindowInfo) -> tuple[bool, str]:
+    """Verify a target desktop/game window is not minimized, collapsed, or at DWM off-screen sentinel coords."""
+    if win.is_minimized:
+        return False, "window_minimized"
+    if win.left <= _DWM_MINIMIZED_COORD_THRESHOLD or win.top <= _DWM_MINIMIZED_COORD_THRESHOLD:
+        return False, f"dwm_offscreen_bounds({win.left},{win.top})"
+    if win.width < _MIN_VALID_FRAME_WIDTH or win.height < _MIN_VALID_FRAME_HEIGHT:
+        return False, f"window_too_small({win.width}x{win.height})"
+    return True, ""
+
+
+def classify_captured_frame(
+    pil_img: Any,
+    expected_window: WindowInfo | None = None,
+    *,
+    min_width: int = _MIN_VALID_FRAME_WIDTH,
+    min_height: int = _MIN_VALID_FRAME_HEIGHT,
+) -> tuple[bool, FrameKind, str]:
+    """Classify a captured PIL image into ('normal' | 'black_transition' | 'invalid').
+
+    Valid-geometry all-black frames (e.g. game loading or scene fade transitions) are preserved as
+    'black_transition' rather than rejected as capture errors, while empty/tiny/mismatched frames
+    are strictly marked 'invalid'.
+    """
+    if pil_img is None:
+        return False, "invalid", "empty_image"
+    w = int(getattr(pil_img, "width", 0) or 0)
+    h = int(getattr(pil_img, "height", 0) or 0)
+    if w < min_width or h < min_height:
+        return False, "invalid", f"frame_too_small({w}x{h})"
+    if expected_window is not None and expected_window.width >= min_width and expected_window.height >= min_height:
+        if w < int(expected_window.width * 0.4) or h < int(expected_window.height * 0.4):
+            return (
+                False,
+                "invalid",
+                f"frame_size_mismatch(got={w}x{h}, expected={expected_window.width}x{expected_window.height})",
+            )
+    try:
+        extrema = pil_img.convert("RGB").getextrema()
+        if all(hi <= 4 for _, hi in extrema):
+            return True, "black_transition", "black_transition_frame"
+    except Exception:
+        pass
+    return True, "normal", ""
+
+
+def validate_captured_frame(
+    pil_img: Any,
+    expected_window: WindowInfo | None = None,
+    *,
+    min_width: int = _MIN_VALID_FRAME_WIDTH,
+    min_height: int = _MIN_VALID_FRAME_HEIGHT,
+) -> tuple[bool, str]:
+    """Validate captured PIL image dimensions and window ratio consistency."""
+    valid_ok, frame_kind, reason = classify_captured_frame(
+        pil_img,
+        expected_window,
+        min_width=min_width,
+        min_height=min_height,
+    )
+    if not valid_ok:
+        return False, reason
+    return True, (reason if frame_kind == "black_transition" else "")
+
+
+def available_capture_backends(config: Any | None = None) -> dict[str, bool]:
+    """Probe which frame capture backends are installed and enabled in the current Python runtime."""
     return {
         "window": True,
         "mss": importlib.util.find_spec("mss") is not None,
-        "dxgi": importlib.util.find_spec("dxcam") is not None,
+        "dxgi": is_addon_enabled("dxgi", config=config)
+        and importlib.util.find_spec("dxcam") is not None
+        and importlib.util.find_spec("numpy") is not None,
         "replay": True,
     }
 
@@ -77,12 +148,21 @@ class WindowFrameCapture(FrameCapture):
         win = self.target_window
         if win is None or not self._initialized:
             raise RuntimeError("WindowFrameCapture is not initialized.")
+        geo_ok, geo_reason = validate_window_geometry(win)
+        if not geo_ok:
+            self._record_drop()
+            raise RuntimeError(f"Cannot capture invalid/minimized window hwnd={win.hwnd}: {geo_reason}")
+
         t0 = time.monotonic()
         try:
             pil_img, method, _ = self._grab_fn(win, prefer_background=self.prefer_background)
             if pil_img is None:
                 self._record_drop()
                 raise RuntimeError(f"Window capture returned empty image for hwnd={win.hwnd}.")
+            valid_ok, frame_kind, note_reason = classify_captured_frame(pil_img, win)
+            if not valid_ok:
+                self._record_drop()
+                raise RuntimeError(f"Window capture produced invalid frame for hwnd={win.hwnd}: {note_reason}")
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             ts = time.time()
             fid = self._next_frame_id()
@@ -98,6 +178,9 @@ class WindowFrameCapture(FrameCapture):
                 image=pil_img,
                 source_bounds={"left": win.left, "top": win.top, "width": win.width, "height": win.height},
                 source_label=win.title,
+                valid=True,
+                frame_kind=frame_kind,
+                invalid_reason="",
             )
         except Exception:
             self._record_drop()
@@ -130,22 +213,42 @@ class MssFrameCapture(FrameCapture):
         win = self.target_window
         if win is None or not self._initialized:
             raise RuntimeError("MssFrameCapture is not initialized.")
-        if win.width <= 0 or win.height <= 0 or win.is_minimized:
-            return self._fallback.capture()
+        geo_ok, geo_reason = validate_window_geometry(win)
+        if not geo_ok:
+            self._record_drop()
+            raise RuntimeError(f"Cannot capture invalid/minimized window hwnd={win.hwnd}: {geo_reason}")
 
         t0 = time.monotonic()
         try:
             import mss  # type: ignore
 
+            # Clamp target rect safely against virtual desktop bounds (handles maximized -8px DWM borders cleanly)
+            v_left, v_top, v_width, v_height = get_virtual_screen_bounds()
+            v_right = v_left + v_width
+            v_bottom = v_top + v_height
+            c_left = max(v_left, int(win.left))
+            c_top = max(v_top, int(win.top))
+            c_right = min(v_right, int(win.left + win.width))
+            c_bottom = min(v_bottom, int(win.top + win.height))
+            c_width = c_right - c_left
+            c_height = c_bottom - c_top
+            if c_width < _MIN_VALID_FRAME_WIDTH or c_height < _MIN_VALID_FRAME_HEIGHT:
+                raise RuntimeError(f"Clamped MSS capture region too small ({c_width}x{c_height}).")
+
             with mss.mss() as sct:
                 region = {
-                    "left": int(win.left),
-                    "top": int(win.top),
-                    "width": int(win.width),
-                    "height": int(win.height),
+                    "left": c_left,
+                    "top": c_top,
+                    "width": c_width,
+                    "height": c_height,
                 }
                 raw = sct.grab(region)
                 pil_img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+
+            valid_ok, frame_kind, note_reason = classify_captured_frame(pil_img, win)
+            if not valid_ok:
+                raise RuntimeError(f"MSS captured invalid frame: {note_reason}")
+
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             ts = time.time()
             fid = self._next_frame_id()
@@ -159,11 +262,14 @@ class MssFrameCapture(FrameCapture):
                 capture_ms=elapsed_ms,
                 backend="mss",
                 image=pil_img,
-                source_bounds={"left": win.left, "top": win.top, "width": win.width, "height": win.height},
+                source_bounds={"left": c_left, "top": c_top, "width": c_width, "height": c_height},
                 source_label=win.title,
+                valid=True,
+                frame_kind=frame_kind,
+                invalid_reason="",
             )
         except Exception:
-            # Automatic fallback to PrintWindow/DWM window capture
+            # Automatic fallback to PrintWindow/DWM window capture (which also validates frame)
             frame = self._fallback.capture()
             frame.backend = f"mss_fallback:{frame.backend}"
             self._record_frame_stats(frame.capture_ms)
@@ -193,6 +299,8 @@ class DxgiFrameCapture(FrameCapture):
             self._camera = None
             self._delegate = None
             try:
+                if not is_addon_enabled("dxgi"):
+                    raise RuntimeError("DXGI acceleration add-on is disabled in settings")
                 import dxcam  # type: ignore
 
                 self._camera = dxcam.create(output_color="RGB")
@@ -200,7 +308,7 @@ class DxgiFrameCapture(FrameCapture):
                     raise RuntimeError("dxcam.create returned None")
                 self.backend_name = "dxgi"
             except Exception:
-                # Graceful degradation to MSS or Window capture when dxcam is absent/unavailable
+                # Graceful degradation to MSS or Window capture when dxcam is disabled/absent/unavailable
                 avail = available_capture_backends()
                 if avail["mss"]:
                     self._delegate = MssFrameCapture()

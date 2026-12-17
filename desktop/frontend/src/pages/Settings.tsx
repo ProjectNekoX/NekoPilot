@@ -17,6 +17,7 @@ import type { CacheStats, DesktopSettings, ThemePalette, UpdateState } from '../
 import { backend } from '../wailsBridge'
 import ConfirmModal, { type ConfirmModalState } from '../components/ConfirmModal'
 import VisionBridgeCard from '../components/VisionBridgeCard'
+import GameAddonsCard from '../components/GameAddonsCard'
 import AppUpdateCard from '../components/AppUpdateCard'
 
 function formatBytes(bytes: number): string {
@@ -346,6 +347,9 @@ export default function Settings({
 
       {/* 2. Vision Bridge Model Configuration */}
       <VisionBridgeCard onNotify={onNotify} onRequestConfirm={setConfirmState} />
+
+      {/* 2.5 Optional Game Acceleration Add-ons (DXGI / OpenCV / ONNX Runtime) */}
+      <GameAddonsCard onNotify={onNotify} />
 
       {/* 3. Appearance & Unified Root Cache */}
       <section className="neko-card space-y-2.5">
