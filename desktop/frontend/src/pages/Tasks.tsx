@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -103,30 +103,47 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
   const [actionBusy, setActionBusy] = useState(false)
   const [showEvents, setShowEvents] = useState(true)
 
-  const loadList = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!backend.isAvailable()) return
-      if (!opts?.silent) setLoading(true)
-      try {
-        const res = await backend.getAutomationTasks('', 60)
-        const list = res.tasks || []
-        setTasks(list)
-        setWorkflows(res.workflows || [])
-        setSafety(res.automation || null)
-        const waitingCount = list.filter((t) => t.status === 'WAITING').length
-        onWaitingCountChange?.(waitingCount)
-        setSelectedId((prev) => {
-          if (prev && list.some((t) => t.task_id === prev)) return prev
-          return list[0]?.task_id ?? ''
-        })
-      } catch (e) {
-        if (!opts?.silent) onNotify('err', `加载任务列表失败: ${String(e)}`)
-      } finally {
-        if (!opts?.silent) setLoading(false)
+  const onNotifyRef = useRef(onNotify)
+  const onWaitingCountChangeRef = useRef(onWaitingCountChange)
+  const selectedIdRef = useRef(selectedId)
+  const lastWaitingCountRef = useRef<number>(-1)
+
+  useEffect(() => {
+    onNotifyRef.current = onNotify
+  }, [onNotify])
+
+  useEffect(() => {
+    onWaitingCountChangeRef.current = onWaitingCountChange
+  }, [onWaitingCountChange])
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId
+  }, [selectedId])
+
+  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!backend.isAvailable()) return
+    if (!opts?.silent) setLoading(true)
+    try {
+      const res = await backend.getAutomationTasks('', 60)
+      const list = res.tasks || []
+      setTasks(list)
+      setWorkflows(res.workflows || [])
+      setSafety(res.automation || null)
+      const waitingCount = list.filter((t) => t.status === 'WAITING').length
+      if (waitingCount !== lastWaitingCountRef.current) {
+        lastWaitingCountRef.current = waitingCount
+        onWaitingCountChangeRef.current?.(waitingCount)
       }
-    },
-    [onNotify, onWaitingCountChange],
-  )
+      setSelectedId((prev) => {
+        if (prev && list.some((t) => t.task_id === prev)) return prev
+        return list[0]?.task_id ?? ''
+      })
+    } catch (e) {
+      if (!opts?.silent) onNotifyRef.current('err', `加载任务列表失败: ${String(e)}`)
+    } finally {
+      if (!opts?.silent) setLoading(false)
+    }
+  }, [])
 
   const loadDetail = useCallback(async (taskId: string) => {
     if (!backend.isAvailable() || !taskId) {
@@ -142,7 +159,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
   }, [])
 
   useEffect(() => {
-    void loadList()
+    void loadList({ silent: true })
   }, [loadList])
 
   useEffect(() => {
@@ -157,10 +174,11 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
     if (!autoPoll) return
     const timer = window.setInterval(() => {
       void loadList({ silent: true })
-      if (selectedId) void loadDetail(selectedId)
+      const curId = selectedIdRef.current
+      if (curId) void loadDetail(curId)
     }, 2000)
     return () => window.clearInterval(timer)
-  }, [autoPoll, selectedId, loadList, loadDetail])
+  }, [autoPoll, loadList, loadDetail])
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {

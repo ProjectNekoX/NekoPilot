@@ -169,24 +169,68 @@ def _encode_pil_image(
     return encode_pil_image(pil_img, fmt=fmt, quality=quality, max_width=max_width, max_bytes=max_bytes)
 
 
-def _save_cache_screenshot(runtime: RuntimeState, window_id: int, data: bytes, fmt: str) -> str:
+def _prune_old_cache_screenshots(out_dir: Path, keep_latest: int = 24) -> None:
+    """Best-effort cleanup of old unique screenshot files to keep cache bounded."""
     try:
+        files = [p for p in out_dir.iterdir() if p.is_file() and p.name.startswith("win_")]
+        if len(files) <= keep_latest:
+            return
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in files[keep_latest:]:
+            try:
+                stale.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _save_cache_screenshot(
+    runtime: RuntimeState,
+    window_id: int,
+    data: bytes,
+    fmt: str,
+    *,
+    unique: bool = False,
+) -> str:
+    try:
+        import time as _time
+        import uuid as _uuid
+
         out_dir: Path = runtime.config.resolved_cache_dir() / "tmp" / "screenshots"
         out_dir.mkdir(parents=True, exist_ok=True)
         ext = "png" if fmt == "png" else "jpg"
+        nonce = _uuid.uuid4().hex[:8]
+        if unique:
+            out_path = out_dir / f"win_{window_id}_{int(_time.time() * 1000)}_{nonce}.{ext}"
+            tmp_path = out_dir / f".tmp_{nonce}.{ext}"
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, out_path)
+            _prune_old_cache_screenshots(out_dir, keep_latest=24)
+            return str(out_path)
+
         out_path = out_dir / f"latest_win_{window_id}.{ext}"
-        out_path.write_bytes(data)
-        return str(out_path)
+        tmp_path = out_dir / f".tmp_{window_id}_{nonce}.{ext}"
+        tmp_path.write_bytes(data)
+        try:
+            os.replace(tmp_path, out_path)
+            return str(out_path)
+        except OSError:
+            # Target file may be momentarily locked by a concurrent reader on Windows; fall back to unique path
+            fallback = out_dir / f"win_{window_id}_{int(_time.time() * 1000)}_{nonce}.{ext}"
+            os.replace(tmp_path, fallback)
+            _prune_old_cache_screenshots(out_dir, keep_latest=24)
+            return str(fallback)
     except Exception:
         return ""
 
 
 def _save_fast_png_to_cache(runtime: RuntimeState, window_id: int, pil_img: Any) -> str:
-    """Fast PNG cache write (compress_level=1) for internal OCR/snapshot pipelines."""
+    """Fast PNG cache write (compress_level=1) with unique atomic filename for concurrent OCR/snapshot safety."""
     try:
         buf = io.BytesIO()
         pil_img.save(buf, format="PNG", compress_level=1)
-        return _save_cache_screenshot(runtime, window_id, buf.getvalue(), "png")
+        return _save_cache_screenshot(runtime, window_id, buf.getvalue(), "png", unique=True)
     except Exception:
         return ""
 
