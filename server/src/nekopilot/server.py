@@ -23,6 +23,11 @@ from nekopilot.config import AppConfig
 from nekopilot.modules.agent import register_agent_module
 from nekopilot.modules.browser import register_browser_module
 from nekopilot.modules.filesystem import register_filesystem_module
+from nekopilot.modules.game import (
+    available_capture_backends,
+    available_perception_backends,
+    register_game_module,
+)
 from nekopilot.modules.gui import register_gui_module
 from nekopilot.modules.image_utils import resolve_vision_bridge_config
 from nekopilot.modules.system import register_system_module
@@ -247,6 +252,13 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "input_state_tracking": True,
             "exclusive_input_lock": True,
             "workflow_engine": True,
+            "gui_agent_1_0": True,
+            "game_automation": {
+                "enabled": cfg.modules.gui.enabled,
+                "capture_backends": available_capture_backends(),
+                "perception_backends": available_perception_backends(),
+                "modes": ["L1_UI", "L2_INTERACT"],
+            },
             "desktop_locked": bool(get_desktop_lock_status().get("locked")),
             "allowed_window_rules": [
                 {"process_name": r.process_name, "title_regex": r.title_regex}
@@ -354,6 +366,7 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
     register_terminal_module(mcp, runtime)
     register_gui_module(mcp, runtime)
     register_agent_module(mcp, runtime)
+    register_game_module(mcp, runtime)
     register_system_module(mcp, runtime)
     register_browser_module(mcp, runtime)
 
