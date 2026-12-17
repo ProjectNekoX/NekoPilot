@@ -226,6 +226,8 @@ async def test_m2_cancel_task_and_panic_abort_within_500ms(tmp_path: Path) -> No
 
     assert elapsed_ms < 500.0
     assert cancelled["status"] == "CANCELLED"
+    assert cancelled["steps"][0]["status"] == "CANCELLED"
+    assert cancelled["steps"][0]["finished_at"] is not None
     assert cancelled["steps"][1]["status"] == "PENDING"
 
     # 2. Global Panic Lockdown also aborts running workflow immediately
@@ -381,3 +383,131 @@ def test_m2_admin_api_tasks_list_detail_resume_and_cancel(tmp_path: Path, monkey
     )
     assert r_cancel.status_code == 200
     assert r_cancel.json()["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_m2_step_timeout_is_enforced_and_not_retried(tmp_path: Path) -> None:
+    runtime, _ = _make_server(tmp_path)
+    calls = {"count": 0}
+
+    def _slow_handler(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        calls["count"] += 1
+        token.sleep(1.2)
+        return {"ok": True}
+
+    runtime.task_manager.register_action_handler("slow_step", _slow_handler)
+    result = runtime.task_manager.create_task(
+        name="Step timeout enforcement",
+        timeout_sec=5,
+        steps=[{
+            "name": "Bounded wait",
+            "action": "slow_step",
+            "timeout_sec": 0.5,
+            "max_retries": 3,
+        }],
+        wait_for_completion=True,
+        wait_timeout_sec=3,
+    )
+
+    assert result["status"] == "FAILED"
+    assert result["steps"][0]["status"] == "FAILED"
+    assert result["steps"][0]["finished_at"] is not None
+    assert "deadline" in result["steps"][0]["error"].lower()
+    assert calls["count"] == 1
+    events = runtime.task_manager.get_task(result["task_id"], include_events=True)["events"]
+    assert any(e["event_type"] == "STEP_TIMEOUT" for e in events)
+
+
+def test_child_cancellation_token_inherits_parent_cancel() -> None:
+    from nekopilot.security.automation import CancellationToken, TaskCancelledError
+
+    parent = CancellationToken(task_id="parent-test", label="parent")
+    child = CancellationToken(task_id="parent-test", label="child", timeout_sec=5, parent_token=parent)
+    parent.cancel("cancel parent")
+    with pytest.raises(TaskCancelledError):
+        child.raise_if_cancelled()
+
+
+def test_m2_resume_renews_original_bounded_deadline(tmp_path: Path) -> None:
+    runtime, _ = _make_server(tmp_path)
+    created = runtime.task_manager.create_task(
+        name="Resume deadline budget",
+        timeout_sec=10,
+        steps=[{"name": "Wait", "action": "sleep", "params": {"ms": 10}}],
+        auto_start=False,
+    )
+    task_id = created["task_id"]
+    before = runtime.task_manager.store.get_task(task_id)
+    assert before is not None and before.deadline_at is not None
+    before.deadline_at = time.time() - 1
+    runtime.task_manager.store.save_task(before)
+
+    resumed = runtime.task_manager.resume_task(
+        task_id,
+        wait_for_completion=True,
+        wait_timeout_sec=3,
+    )
+    assert resumed["status"] == "COMPLETED"
+    after = runtime.task_manager.store.get_task(task_id)
+    assert after is not None
+    assert after.deadline_at is not None and after.deadline_at > time.time()
+    assert after.deadline_duration_sec == 10
+
+def test_m2_workflow_store_migrates_legacy_deadline_schema(tmp_path: Path) -> None:
+    import sqlite3
+
+    from nekopilot.modules.agent.models import WorkflowTask
+
+    db_path = tmp_path / "legacy-workflows.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY, name TEXT NOT NULL, task_type TEXT NOT NULL,
+            status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0.0,
+            message TEXT NOT NULL DEFAULT '', current_step_index INTEGER NOT NULL DEFAULT 0,
+            steps_json TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
+            error TEXT NOT NULL DEFAULT '', deadline_at REAL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )"""
+    )
+    conn.commit()
+    conn.close()
+
+    store = WorkflowStore(db_path)
+    task = WorkflowTask(
+        name="Migrated task",
+        deadline_at=time.time() + 30,
+        deadline_duration_sec=30,
+    )
+    store.save_task(task)
+    loaded = store.get_task(task.task_id)
+    assert loaded is not None
+    assert loaded.deadline_duration_sec == 30
+    store.close()
+
+
+def test_m2_gui_batch_receives_parent_token_and_indicator_callback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nekopilot.modules import gui_batch
+    from nekopilot.modules.agent.models import WorkflowStep, WorkflowTask
+    from nekopilot.security.automation import CancellationToken
+
+    runtime, _ = _make_server(tmp_path)
+    token = CancellationToken(task_id="workflow-gui-batch-test", label="workflow")
+    captured: dict[str, Any] = {}
+
+    def _fake_execute(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(gui_batch, "execute_gui_action_batch", _fake_execute)
+    task = WorkflowTask(name="GUI batch parent test")
+    step = WorkflowStep(
+        name="Batch",
+        action="gui_batch",
+        params={"window_id": 0, "steps": [{"type": "sleep", "ms": 1}]},
+    )
+
+    result = runtime.task_manager._handle_gui_batch(task, step, token)
+    assert result == {"ok": True}
+    assert captured["cancellation_token"] is token
+    assert callable(captured["notify_gui"])

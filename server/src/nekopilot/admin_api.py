@@ -760,10 +760,12 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if not task_id:
             return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
         confirm_irreversible = False
+        timeout_sec = None
         try:
             body = await request.json()
             if isinstance(body, dict):
                 confirm_irreversible = bool(body.get("confirm_irreversible", False))
+                timeout_sec = body.get("timeout_sec")
         except Exception:
             pass
         try:
@@ -771,14 +773,17 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                 task_id,
                 confirm_irreversible=confirm_irreversible,
                 wait_for_completion=False,
+                timeout_sec=timeout_sec,
             )
         except FileNotFoundError:
             return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        except (TypeError, ValueError) as exc:
+            return JSONResponse({"error": "INVALID_RESUME_OPTIONS", "message": str(exc)}, status_code=400)
         runtime.audit.record_sync(
             client_id="admin",
             module="gui",
             tool="admin_task_resume",
-            args={"task_id": task_id, "confirm_irreversible": confirm_irreversible},
+            args={"task_id": task_id, "confirm_irreversible": confirm_irreversible, "timeout_sec": timeout_sec},
             decision="ALLOW",
             status="OK",
             duration_ms=0.0,
@@ -786,6 +791,64 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                 f"Resumed task '{task_id}' from Desktop "
                 f"(confirm_irreversible={confirm_irreversible})."
             ),
+        )
+        return JSONResponse(res)
+
+    async def task_trace(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        task_id = str(request.path_params.get("task_id") or "").strip()
+        if not task_id:
+            return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
+        phase = request.query_params.get("phase", "").strip()
+        try:
+            limit = int(request.query_params.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        try:
+            trace = runtime.agent_runtime.get_trace(task_id, limit=limit, phase=phase)
+        except FileNotFoundError:
+            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        return JSONResponse(trace)
+
+    async def task_confirm(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        task_id = str(request.path_params.get("task_id") or "").strip()
+        if not task_id:
+            return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
+        step_id = ""
+        approve = True
+        reason = ""
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                step_id = str(body.get("step_id") or "").strip()
+                approve = bool(body.get("approve", True))
+                reason = str(body.get("reason") or "").strip()
+        except Exception:
+            pass
+        try:
+            res = runtime.agent_runtime.confirm_action(
+                task_id,
+                step_id=step_id,
+                approve=approve,
+                reason=reason,
+                wait_for_completion=False,
+            )
+        except FileNotFoundError:
+            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": "INVALID_CONFIRMATION", "message": str(exc)}, status_code=400)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="gui",
+            tool="admin_task_confirm",
+            args={"task_id": task_id, "step_id": step_id, "approve": approve, "reason": reason},
+            decision="ALLOW",
+            status="OK",
+            duration_ms=0.0,
+            message=f"{'Approved' if approve else 'Denied'} confirmation for task '{task_id}' step '{step_id or 'current'}' from Desktop.",
         )
         return JSONResponse(res)
 
@@ -848,6 +911,8 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/tasks/{task_id}", task_detail, methods=["GET"]),
         Route("/admin/tasks/{task_id}/cancel", task_cancel, methods=["POST"]),
         Route("/admin/tasks/{task_id}/resume", task_resume, methods=["POST"]),
+        Route("/admin/tasks/{task_id}/trace", task_trace, methods=["GET"]),
+        Route("/admin/tasks/{task_id}/confirm", task_confirm, methods=["POST"]),
         Route("/admin/workflows/run", workflow_run, methods=["POST"]),
     ]
     return Starlette(routes=routes)

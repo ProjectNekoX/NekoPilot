@@ -38,7 +38,9 @@ class CancellationToken:
         label: str = "",
         timeout_sec: float | None = None,
         is_locked_fn: Callable[[], bool] | None = None,
+        parent_token: "CancellationToken | None" = None,
     ) -> None:
+        self.parent_token = parent_token
         self.task_id: str = (task_id or "").strip() or f"task-{uuid.uuid4().hex[:10]}"
         self.label: str = (label or "automation").strip()
         self.created_at: float = time.time()
@@ -54,6 +56,13 @@ class CancellationToken:
         self._is_panic: bool = False
         self._cancelled_at: float | None = None
         self._callbacks: list[Callable[[], None]] = []
+        if parent_token is not None:
+            parent_token.on_cancel(
+                lambda: self.cancel(
+                    parent_token.reason or "Parent automation task cancelled",
+                    is_panic=parent_token.is_panic,
+                )
+            )
 
     @property
     def is_cancelled(self) -> bool:
@@ -120,7 +129,9 @@ class CancellationToken:
         return True
 
     def raise_if_cancelled(self) -> None:
-        """Raise TaskCancelledError if cancelled/panicked, or TimeoutError if deadline expired."""
+        """Raise for parent cancellation first, then this token's cancellation/deadline."""
+        if self.parent_token is not None:
+            self.parent_token.raise_if_cancelled()
         if self.is_cancelled:
             with self._lock:
                 reason = self._reason or "Cancelled"

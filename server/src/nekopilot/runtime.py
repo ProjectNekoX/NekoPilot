@@ -190,8 +190,10 @@ class RuntimeState:
         # M0 automation safety facade: task cancellation, held input state tracking, and exclusive desktop input lock
         self.automation = AutomationExecutionGuard(is_locked_fn=lambda: self.is_locked_down)
 
-        # M2 deterministic workflow task manager (lazily initialized on first access)
+        # M2 deterministic workflow task manager, GUI Agent 1.0, & Game Automation 1.0 runtimes (lazy)
         self._task_manager: Any = None
+        self._agent_runtime: Any = None
+        self._game_runtime: Any = None
 
     @property
     def task_manager(self) -> Any:
@@ -201,6 +203,24 @@ class RuntimeState:
 
                 self._task_manager = TaskManager(self)
             return self._task_manager
+
+    @property
+    def agent_runtime(self) -> Any:
+        with self._lock:
+            if self._agent_runtime is None:
+                from nekopilot.modules.agent.runtime import AgentRuntime
+
+                self._agent_runtime = AgentRuntime(self)
+            return self._agent_runtime
+
+    @property
+    def game_runtime(self) -> Any:
+        with self._lock:
+            if self._game_runtime is None:
+                from nekopilot.modules.game.runtime import GameRuntime
+
+                self._game_runtime = GameRuntime(self)
+            return self._game_runtime
 
     @property
     def is_locked_down(self) -> bool:

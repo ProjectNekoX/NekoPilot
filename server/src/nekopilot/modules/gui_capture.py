@@ -369,14 +369,63 @@ def _dump_uia_tree(win: WindowInfo, max_depth: int, max_nodes: int = 120) -> dic
         counter = {"count": 0}
         depth_cap = max(1, min(max_depth, 6))
 
-        def _serialize(elem: Any, depth: int) -> dict[str, Any]:
+        def _serialize(elem: Any, depth: int, parent_path: str = "") -> dict[str, Any]:
             counter["count"] += 1
             info = elem.element_info
+            ctrl_type = getattr(info, "control_type", "") or ""
+            ctrl_name = (getattr(info, "name", "") or "")[:120]
+            enabled = True
+            visible = True
+            offscreen = False
+            try:
+                raw_en = getattr(info, "enabled", None)
+                if raw_en is not None:
+                    enabled = bool(raw_en)
+            except Exception:
+                pass
+            try:
+                raw_vis = getattr(info, "visible", None)
+                if raw_vis is not None:
+                    visible = bool(raw_vis)
+            except Exception:
+                pass
+            try:
+                raw_el = getattr(info, "element", None)
+                if raw_el is not None and hasattr(raw_el, "CurrentIsOffscreen"):
+                    offscreen = bool(raw_el.CurrentIsOffscreen)
+                    if offscreen:
+                        visible = False
+            except Exception:
+                pass
+
             node: dict[str, Any] = {
-                "control_type": getattr(info, "control_type", "") or "",
-                "name": (getattr(info, "name", "") or "")[:120],
+                "control_type": ctrl_type,
+                "name": ctrl_name,
                 "automation_id": (getattr(info, "automation_id", "") or "")[:80],
+                "enabled": enabled,
+                "visible": visible,
+                "offscreen": offscreen,
             }
+            if parent_path:
+                node["parent_path"] = parent_path[:200]
+
+            if ctrl_type in ("Edit", "ComboBox", "Document"):
+                try:
+                    val_iface = getattr(elem, "iface_value", None)
+                    if val_iface is not None and hasattr(val_iface, "CurrentValue"):
+                        val = val_iface.CurrentValue
+                        if isinstance(val, str):
+                            node["value"] = val[:500]
+                except Exception:
+                    try:
+                        val_fn = getattr(elem, "get_value", None)
+                        if callable(val_fn):
+                            val = val_fn()
+                            if isinstance(val, str):
+                                node["value"] = val[:500]
+                    except Exception:
+                        pass
+
             try:
                 rect = elem.rectangle()
                 node["rel_rect"] = {
@@ -391,12 +440,14 @@ def _dump_uia_tree(win: WindowInfo, max_depth: int, max_nodes: int = 120) -> dic
                 pass
 
             if depth < depth_cap and counter["count"] < max_nodes:
+                seg = f"{ctrl_type}:{ctrl_name[:32]}" if ctrl_name else ctrl_type
+                next_parent = f"{parent_path} > {seg}" if (parent_path and seg) else (seg or parent_path)
                 children_nodes: list[dict[str, Any]] = []
                 try:
                     for child in elem.children():
                         if counter["count"] >= max_nodes:
                             break
-                        children_nodes.append(_serialize(child, depth + 1))
+                        children_nodes.append(_serialize(child, depth + 1, next_parent))
                 except Exception:
                     pass
                 if children_nodes:

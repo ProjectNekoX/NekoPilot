@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any, Callable, Literal
 
@@ -36,6 +37,7 @@ def execute_gui_action_batch(
     retry_foreground_on_no_change: bool = False,
     ocr_language: str = "",
     step_delay_ms: int = 80,
+    cancellation_token: Any | None = None,
     focus_hwnd_fn: Callable[[int], None] | None = None,
     grab_window_pil_fn: Callable[..., Any] | None = None,
     grab_fullscreen_pil_fn: Callable[..., Any] | None = None,
@@ -300,7 +302,12 @@ def execute_gui_action_batch(
     input_state = runtime.automation.input_state
     batch_label = f"gui_action_batch:{win.process_name if win is not None else 'desktop'}({len(normalized_steps)}steps)"
 
-    with runtime.automation.cancellations.scoped_token(batch_label) as cancel_token:
+    token_scope = (
+        contextlib.nullcontext(cancellation_token)
+        if cancellation_token is not None
+        else runtime.automation.cancellations.scoped_token(batch_label)
+    )
+    with token_scope as cancel_token:
         def _execute_batch_body() -> dict[str, Any]:
             nonlocal win, use_bg
             cancel_token.raise_if_cancelled()

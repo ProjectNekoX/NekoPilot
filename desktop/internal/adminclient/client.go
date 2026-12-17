@@ -730,21 +730,41 @@ type AutomationSafetySnapshot struct {
 }
 
 type WorkflowStep struct {
-	StepID         string                 `json:"step_id"`
-	Name           string                 `json:"name"`
-	Action         string                 `json:"action"`
-	Params         map[string]interface{} `json:"params"`
-	IdempotencyKey string                 `json:"idempotency_key"`
-	Irreversible   bool                   `json:"irreversible"`
-	MaxRetries     int                    `json:"max_retries"`
-	TimeoutSec     float64                `json:"timeout_sec"`
-	Verify         map[string]interface{} `json:"verify"`
-	Status         string                 `json:"status"`
-	Attempts       int                    `json:"attempts"`
-	Result         map[string]interface{} `json:"result,omitempty"`
-	Error          string                 `json:"error"`
-	StartedAt      string                 `json:"started_at,omitempty"`
-	FinishedAt     string                 `json:"finished_at,omitempty"`
+	StepID             string                 `json:"step_id"`
+	Name               string                 `json:"name"`
+	Action             string                 `json:"action"`
+	Params             map[string]interface{} `json:"params"`
+	IdempotencyKey     string                 `json:"idempotency_key"`
+	Irreversible       bool                   `json:"irreversible"`
+	RiskLevel          string                 `json:"risk_level,omitempty"`
+	ConfirmationReason string                 `json:"confirmation_reason,omitempty"`
+	Verification       map[string]interface{} `json:"verification,omitempty"`
+	MaxRetries         int                    `json:"max_retries"`
+	TimeoutSec         float64                `json:"timeout_sec"`
+	Verify             map[string]interface{} `json:"verify"`
+	Status             string                 `json:"status"`
+	Attempts           int                    `json:"attempts"`
+	Result             map[string]interface{} `json:"result,omitempty"`
+	Error              string                 `json:"error"`
+	StartedAt          string                 `json:"started_at,omitempty"`
+	FinishedAt         string                 `json:"finished_at,omitempty"`
+}
+
+type AgentPlanRecord struct {
+	PlanID    string                 `json:"plan_id"`
+	TaskID    string                 `json:"task_id"`
+	Version   int                    `json:"version"`
+	CreatedAt string                 `json:"created_at"`
+	Plan      map[string]interface{} `json:"plan"`
+}
+
+type AgentTaskTrace struct {
+	TaskID       string                 `json:"task_id"`
+	Task         WorkflowTask           `json:"task"`
+	Plans        []AgentPlanRecord      `json:"plans"`
+	EventCount   int                    `json:"event_count"`
+	Events       []WorkflowTaskEvent    `json:"events"`
+	AgentContext map[string]interface{} `json:"agent_context"`
 }
 
 type WorkflowTaskEvent struct {
@@ -863,6 +883,43 @@ func (c *Client) RunAutomationWorkflow(ctx context.Context, workflowID string, p
 		"params":      params,
 	}
 	err := c.doJSON(ctx, http.MethodPost, "/admin/workflows/run", body, &res)
+	if res.Steps == nil {
+		res.Steps = []WorkflowStep{}
+	}
+	return res, err
+}
+
+func (c *Client) GetAutomationTaskTrace(ctx context.Context, taskID string, limit int, phase string) (AgentTaskTrace, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := url.Values{}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+	if strings.TrimSpace(phase) != "" {
+		q.Set("phase", strings.TrimSpace(phase))
+	}
+	var res AgentTaskTrace
+	err := c.doJSON(ctx, http.MethodGet, "/admin/tasks/"+url.PathEscape(strings.TrimSpace(taskID))+"/trace?"+q.Encode(), nil, &res)
+	if res.Plans == nil {
+		res.Plans = []AgentPlanRecord{}
+	}
+	if res.Events == nil {
+		res.Events = []WorkflowTaskEvent{}
+	}
+	if res.Task.Steps == nil {
+		res.Task.Steps = []WorkflowStep{}
+	}
+	return res, err
+}
+
+func (c *Client) ConfirmAutomationAction(ctx context.Context, taskID, stepID string, approve bool, reason string) (WorkflowTask, error) {
+	var res WorkflowTask
+	body := map[string]interface{}{
+		"step_id": strings.TrimSpace(stepID),
+		"approve": approve,
+		"reason":  strings.TrimSpace(reason),
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/tasks/"+url.PathEscape(strings.TrimSpace(taskID))+"/confirm", body, &res)
 	if res.Steps == nil {
 		res.Steps = []WorkflowStep{}
 	}

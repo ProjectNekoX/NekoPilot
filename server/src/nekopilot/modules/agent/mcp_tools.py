@@ -101,7 +101,8 @@ def register_agent_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             name="agent_resume_task",
             description=(
                 "Resume an interrupted, failed, or waiting automation task from its last safe SQLite checkpoint. "
-                "Already-completed steps and idempotency keys are skipped; irreversible steps require confirm_irreversible=true."
+                "Already-completed steps and idempotency keys are skipped; irreversible steps require confirm_irreversible=true. "
+                "Resuming a task renews its original timeout budget; timeout_sec can override it."
             ),
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
@@ -113,12 +114,14 @@ def register_agent_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             confirm_irreversible: bool = False,
             wait_for_completion: bool = False,
             wait_timeout_sec: float = 15.0,
+            timeout_sec: float | None = None,
         ) -> dict[str, Any]:
             return runtime.task_manager.resume_task(
                 task_id,
                 confirm_irreversible=confirm_irreversible,
                 wait_for_completion=wait_for_completion,
                 wait_timeout_sec=wait_timeout_sec,
+                timeout_sec=timeout_sec,
             )
 
     if _enabled("agent_list_workflows"):
@@ -159,6 +162,114 @@ def register_agent_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             return runtime.task_manager.run_workflow(
                 workflow_id,
                 params=params,
+                wait_for_completion=wait_for_completion,
+                wait_timeout_sec=wait_timeout_sec,
+            )
+
+    if _enabled("agent_plan_task"):
+
+        @mcp.tool(
+            name="agent_plan_task",
+            description=(
+                "Plan a desktop GUI automation goal into a validated, risk-classified AgentPlan persisted as a READY task "
+                "(does NOT execute until agent_run_task is called). Supports natural-language goals or structured "
+                "'steps_override' dicts (validated by PlanValidator and ActionRiskEvaluator)."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "agent_plan_task")
+        def agent_plan_task(
+            goal: str,
+            window_query: str = "",
+            context_hints: dict[str, Any] | None = None,
+            steps_override: list[dict[str, Any]] | None = None,
+            task_type: Literal["GUI_WORKFLOW", "GAME_AUTOMATION", "BROWSER_AUTOMATION"] = "GUI_WORKFLOW",
+            timeout_sec: float | None = 180.0,
+        ) -> dict[str, Any]:
+            return runtime.agent_runtime.plan_task(
+                goal,
+                window_query=window_query,
+                context_hints=context_hints,
+                steps_override=steps_override,
+                task_type=task_type,
+                timeout_sec=timeout_sec,
+            )
+
+    if _enabled("agent_run_task"):
+
+        @mcp.tool(
+            name="agent_run_task",
+            description=(
+                "Execute a planned GUI Agent 1.0 task through the closed loop: "
+                "Resolver -> Executor -> Verifier -> bounded Recovery. Automatically pauses in WAITING / "
+                "NEEDS_CONFIRMATION before irreversible, high-risk, or ambiguous steps."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "agent_run_task")
+        def agent_run_task(
+            task_id: str,
+            wait_for_completion: bool = False,
+            wait_timeout_sec: float = 20.0,
+            timeout_sec: float | None = None,
+        ) -> dict[str, Any]:
+            return runtime.agent_runtime.run_task(
+                task_id,
+                wait_for_completion=wait_for_completion,
+                wait_timeout_sec=wait_timeout_sec,
+                timeout_sec=timeout_sec,
+            )
+
+    if _enabled("agent_get_trace"):
+
+        @mcp.tool(
+            name="agent_get_trace",
+            description=(
+                "Inspect the structured execution trace of a GUI Agent task, including plan versions, "
+                "budget counters, candidate resolutions, four-state verification evidence, and recovery actions."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "agent_get_trace")
+        def agent_get_trace(
+            task_id: str,
+            limit: int = 100,
+            phase: str = "",
+        ) -> dict[str, Any]:
+            return runtime.agent_runtime.get_trace(task_id, limit=limit, phase=phase)
+
+    if _enabled("agent_confirm_action"):
+
+        @mcp.tool(
+            name="agent_confirm_action",
+            description=(
+                "Explicitly approve (approve=true) or deny (approve=false) a paused NEEDS_CONFIRMATION step "
+                "on a GUI Agent task. Approving resumes execution once for that step; denying safely cancels the task."
+            ),
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+            ),
+        )
+        @guarded_tool(runtime, "gui", "agent_confirm_action")
+        def agent_confirm_action(
+            task_id: str,
+            step_id: str = "",
+            approve: bool = True,
+            reason: str = "",
+            wait_for_completion: bool = False,
+            wait_timeout_sec: float = 20.0,
+        ) -> dict[str, Any]:
+            return runtime.agent_runtime.confirm_action(
+                task_id,
+                step_id=step_id,
+                approve=approve,
+                reason=reason,
                 wait_for_completion=wait_for_completion,
                 wait_timeout_sec=wait_timeout_sec,
             )

@@ -67,8 +67,24 @@ class WorkflowStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_task_events_tid ON task_events(task_id, id DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_plans (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    goal TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'rule',
+                    plan_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_agent_plans_tid ON agent_plans(task_id, version DESC);
                 """
             )
+            task_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "deadline_duration_sec" not in task_columns:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN deadline_duration_sec REAL")
             self._conn.commit()
 
     def close(self) -> None:
@@ -87,8 +103,8 @@ class WorkflowStore:
                 INSERT INTO tasks (
                     task_id, name, task_type, status, progress, message,
                     current_step_index, steps_json, metadata_json, error,
-                    deadline_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    deadline_at, deadline_duration_sec, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(task_id) DO UPDATE SET
                     name=excluded.name,
                     task_type=excluded.task_type,
@@ -100,6 +116,7 @@ class WorkflowStore:
                     metadata_json=excluded.metadata_json,
                     error=excluded.error,
                     deadline_at=excluded.deadline_at,
+                    deadline_duration_sec=excluded.deadline_duration_sec,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -114,6 +131,7 @@ class WorkflowStore:
                     meta_json,
                     task.error,
                     task.deadline_at,
+                    task.deadline_duration_sec,
                     task.created_at,
                     task.updated_at,
                 ),
@@ -136,6 +154,7 @@ class WorkflowStore:
             metadata=metadata if isinstance(metadata, dict) else {},
             error=row["error"] or "",
             deadline_at=row["deadline_at"],
+            deadline_duration_sec=row["deadline_duration_sec"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -266,3 +285,83 @@ class WorkflowStore:
                     }
                 )
             return out
+
+    def save_plan(
+        self,
+        *,
+        plan_id: str,
+        task_id: str,
+        version: int,
+        goal: str,
+        source: str,
+        plan_dict: dict[str, Any],
+        created_at: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO agent_plans (plan_id, task_id, version, goal, source, plan_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    plan_id,
+                    task_id,
+                    int(version),
+                    goal,
+                    source,
+                    json.dumps(plan_dict, ensure_ascii=False),
+                    created_at or utc_iso_now(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_latest_plan(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM agent_plans WHERE task_id = ? ORDER BY version DESC, id DESC LIMIT 1",
+                (task_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return json.loads(row["plan_json"] or "{}")
+
+    def list_plans(self, task_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM agent_plans WHERE task_id = ? ORDER BY version ASC, id ASC",
+                (task_id,),
+            )
+            rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "plan_id": r["plan_id"],
+                        "task_id": r["task_id"],
+                        "version": int(r["version"]),
+                        "goal": r["goal"],
+                        "source": r["source"],
+                        "created_at": r["created_at"],
+                        "plan": json.loads(r["plan_json"] or "{}"),
+                    }
+                )
+            return out
+
+    def list_trace_events(
+        self,
+        task_id: str,
+        *,
+        limit: int = 100,
+        phase: str = "",
+    ) -> list[dict[str, Any]]:
+        events = self.list_events(task_id, limit=max(1, min(int(limit), 200)))
+        p = (phase or "").strip().upper()
+        if not p:
+            return events
+        return [
+            ev
+            for ev in events
+            if str(ev.get("event_type") or "").upper().startswith(p)
+            or str((ev.get("payload") or {}).get("phase") or "").upper() == p
+        ]

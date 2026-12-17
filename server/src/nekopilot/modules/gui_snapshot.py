@@ -48,6 +48,12 @@ _SNAPSHOT_CACHE_LOCK = threading.Lock()
 _SNAPSHOT_CACHE: dict[int, dict[str, Any]] = {}
 
 
+def clear_gui_snapshot_cache() -> None:
+    """Clear all cached semantic UI snapshots (primarily for recovery/tests)."""
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE.clear()
+
+
 def normalize_gui_ref(ref: str) -> str:
     """Normalize a GUI element ref such as '@u5' or 'u5' to '@u5'."""
     cleaned = (ref or "").strip().lower()
@@ -316,9 +322,16 @@ def _flatten_uia_tree(
                         "bbox": {"x": rx, "y": ry, "w": w, "h": h},
                         "clickable": is_interactive or bool(name),
                         "editable": is_editable,
+                        "enabled": bool(node.get("enabled", True)),
+                        "visible": bool(node.get("visible", True)) and not bool(node.get("offscreen", False)),
+                        "offscreen": bool(node.get("offscreen", False)),
                     }
                     if auto_id:
                         item["automation_id"] = auto_id[:80]
+                    if node.get("parent_path"):
+                        item["parent_path"] = str(node["parent_path"])[:200]
+                    if "value" in node and node["value"] is not None:
+                        item["value"] = str(node["value"])[:500]
                     out.append(item)
 
         for child in node.get("children") or []:
@@ -575,6 +588,15 @@ def build_gui_snapshot(
 
     compact_text = format_compact_snapshot(elements)
     elapsed_ms = round((time.monotonic() - started) * 1000.0, 1)
+    quality_score = round(
+        min(
+            1.0,
+            (0.45 if uia_elements else 0.0)
+            + (0.40 if ocr_lines else 0.0)
+            + min(0.15, len(elements) / 100.0),
+        ),
+        3,
+    )
 
     res: dict[str, Any] = {
         "window_id": wid,
@@ -585,6 +607,13 @@ def build_gui_snapshot(
         "ocr_count": len(ocr_lines),
         "truncated": truncated,
         "elapsed_ms": elapsed_ms,
+        "quality": {
+            "score": quality_score,
+            "has_uia": bool(uia_elements),
+            "has_ocr": bool(ocr_lines),
+            "captured_at": time.time(),
+            "fresh_ttl_sec": 5.0,
+        },
         "compact_text": compact_text,
         "elements": elements,
     }

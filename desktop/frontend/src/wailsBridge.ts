@@ -40,6 +40,7 @@ import type {
   BootstrapOptions,
   BootstrapState,
   AutomationTasksResponse,
+  AgentTaskTrace,
   WorkflowTask,
 } from './types'
 
@@ -150,6 +151,13 @@ interface WailsAppBinding {
   CancelAutomationTask(taskID: string, reason: string): Promise<WorkflowTask>
   ResumeAutomationTask(taskID: string, confirmIrreversible: boolean): Promise<WorkflowTask>
   RunAutomationWorkflow(workflowID: string, params: Record<string, unknown>): Promise<WorkflowTask>
+  GetAutomationTaskTrace(taskID: string, limit: number, phase: string): Promise<AgentTaskTrace>
+  ConfirmAutomationAction(
+    taskID: string,
+    stepID: string,
+    approve: boolean,
+    reason: string,
+  ): Promise<WorkflowTask>
 }
 
 interface WailsRuntime {
@@ -292,6 +300,14 @@ export const backend = {
     getApp().ResumeAutomationTask(taskID, confirmIrreversible),
   runAutomationWorkflow: (workflowID: string, params: Record<string, unknown> = {}) =>
     getApp().RunAutomationWorkflow(workflowID, params),
+  getAutomationTaskTrace: (taskID: string, limit = 100, phase = '') =>
+    getApp().GetAutomationTaskTrace(taskID, limit, phase),
+  confirmAutomationAction: (
+    taskID: string,
+    stepID = '',
+    approve = true,
+    reason = '',
+  ) => getApp().ConfirmAutomationAction(taskID, stepID, approve, reason),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

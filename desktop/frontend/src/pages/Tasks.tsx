@@ -63,6 +63,35 @@ function statusStyle(status: string): { label: string; bg: string; fg: string } 
   }
 }
 
+function verificationBadgeStyle(status?: string): { label: string; bg: string; fg: string } | null {
+  switch (status) {
+    case 'SUCCESS':
+      return { label: '核验通过', bg: 'var(--good-soft)', fg: 'var(--good)' }
+    case 'FAILED':
+      return { label: '核验失败', bg: 'var(--bad-soft)', fg: 'var(--bad)' }
+    case 'UNCERTAIN':
+      return { label: '证据不足', bg: 'var(--warn-soft)', fg: 'var(--warn)' }
+    case 'NEEDS_CONFIRMATION':
+      return { label: '核验待确认', bg: 'var(--warn-soft)', fg: 'var(--warn)' }
+    default:
+      return null
+  }
+}
+
+function riskBadgeStyle(risk?: string): { label: string; bg: string; fg: string } | null {
+  switch (risk) {
+    case 'IRREVERSIBLE':
+    case 'CRITICAL':
+      return { label: '不可逆高危', bg: 'var(--bad-soft)', fg: 'var(--bad)' }
+    case 'HIGH':
+      return { label: '高风险 HIGH', bg: 'var(--bad-soft)', fg: 'var(--bad)' }
+    case 'MEDIUM':
+      return { label: '中风险', bg: 'var(--warn-soft)', fg: 'var(--warn)' }
+    default:
+      return null
+  }
+}
+
 function formatIsoShort(iso?: string | null): string {
   if (!iso) return '--'
   try {
@@ -86,6 +115,8 @@ function StepIcon({ status }: { status: string }) {
       return <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--warn)' }} />
     case 'FAILED':
       return <XCircle className="h-4 w-4 shrink-0" style={{ color: 'var(--bad)' }} />
+    case 'CANCELLED':
+      return <XCircle className="h-4 w-4 shrink-0" style={{ color: 'var(--muted)' }} />
     default:
       return <Clock className="h-4 w-4 shrink-0" style={{ color: 'var(--muted)' }} />
   }
@@ -212,6 +243,33 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
       window.setTimeout(() => void loadDetail(taskId), 250)
     } catch (e) {
       onNotify('err', `恢复任务失败: ${String(e)}`)
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleConfirmAction = async (
+    taskId: string,
+    stepId: string,
+    approve: boolean,
+  ) => {
+    setActionBusy(true)
+    try {
+      const updated = await backend.confirmAutomationAction(
+        taskId,
+        stepId,
+        approve,
+        approve ? 'Confirmed from NekoPilot Desktop' : 'Denied from NekoPilot Desktop',
+      )
+      setDetail(updated)
+      onNotify(
+        'ok',
+        approve ? '已确认步骤并继续执行任务' : '已拒绝确认并安全中止任务',
+      )
+      await loadList({ silent: true })
+      window.setTimeout(() => void loadDetail(taskId), 250)
+    } catch (e) {
+      onNotify('err', `${approve ? '确认继续' : '拒绝取消'}失败: ${String(e)}`)
     } finally {
       setActionBusy(false)
     }
@@ -464,7 +522,15 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                   <div className="mono mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
                     {detail.task_id} · 创建于 {formatIsoShort(detail.created_at)} · 更新于{' '}
                     {formatIsoShort(detail.updated_at)}
+                    {Boolean(detail.metadata?.agent_mode) && (
+                      <> · Plan v{String(detail.metadata?.plan_version ?? 1)}</>
+                    )}
                   </div>
+                  {Boolean(detail.metadata?.goal) && (
+                    <p className="m-0 mt-1 text-xs font-semibold" style={{ color: 'var(--ink)' }}>
+                      目标：{String(detail.metadata?.goal)}
+                    </p>
+                  )}
                   {detail.message && (
                     <p className="m-0 mt-1 text-xs" style={{ color: 'var(--muted)' }}>
                       {detail.message}
@@ -518,28 +584,38 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                       不可逆步骤待人工确认：{pendingIrreversibleStep.name || pendingIrreversibleStep.action}
                     </div>
                     <p className="m-0 mt-1 text-[11.5px] leading-relaxed" style={{ color: 'var(--ink)' }}>
-                      该步骤已标记为不可逆操作（如发送消息、删除或外部提交）且上次执行未完成。为防止重复执行副作用，系统已暂停，请确认当前界面状态后再决定放行或取消。
+                      {pendingIrreversibleStep.confirmation_reason ||
+                        '该步骤已标记为不可逆操作（如发送消息、删除或外部提交）或存在目标歧义。为防止误操作，系统已暂停，请确认当前界面状态后再决定放行或取消。'}
                     </p>
-                    {pendingIrreversibleStep.error && (
-                      <div className="mono mt-1 text-[11px]" style={{ color: 'var(--bad)' }}>
-                        上次原因: {pendingIrreversibleStep.error}
-                      </div>
-                    )}
+                    {pendingIrreversibleStep.error &&
+                      pendingIrreversibleStep.error !== pendingIrreversibleStep.confirmation_reason && (
+                        <div className="mono mt-1 text-[11px]" style={{ color: 'var(--bad)' }}>
+                          原因详情: {pendingIrreversibleStep.error}
+                        </div>
+                      )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
                       disabled={actionBusy}
-                      onClick={() => handleCancel(detail.task_id)}
+                      onClick={() =>
+                        detail.metadata?.agent_mode
+                          ? handleConfirmAction(detail.task_id, pendingIrreversibleStep.step_id, false)
+                          : handleCancel(detail.task_id)
+                      }
                       className="neko-btn neko-btn-soft text-xs"
                       style={{ color: 'var(--bad)' }}
                     >
-                      取消任务
+                      拒绝并取消
                     </button>
                     <button
                       type="button"
                       disabled={actionBusy}
-                      onClick={() => handleResume(detail.task_id, true)}
+                      onClick={() =>
+                        detail.metadata?.agent_mode
+                          ? handleConfirmAction(detail.task_id, pendingIrreversibleStep.step_id, true)
+                          : handleResume(detail.task_id, true)
+                      }
                       className="neko-btn neko-btn-primary text-xs"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
@@ -557,6 +633,8 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                 <div className="flex flex-col gap-2 overflow-y-auto pr-0.5" style={{ maxHeight: 310 }}>
                   {(detail.steps ?? []).map((step, idx) => {
                     const st = statusStyle(step.status)
+                    const vBadge = verificationBadgeStyle(step.verification?.status)
+                    const rBadge = riskBadgeStyle(step.risk_level)
                     return (
                       <div
                         key={step.step_id || idx}
@@ -568,7 +646,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                         }
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <StepIcon status={step.status} />
                             <span className="font-extrabold">
                               #{idx + 1} {step.name || step.action}
@@ -579,12 +657,28 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                             >
                               {step.action}
                             </code>
+                            {rBadge && (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                style={{ background: rBadge.bg, color: rBadge.fg }}
+                              >
+                                {rBadge.label}
+                              </span>
+                            )}
                             {step.irreversible && (
                               <span
                                 className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
                                 style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
                               >
                                 不可逆
+                              </span>
+                            )}
+                            {vBadge && (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                style={{ background: vBadge.bg, color: vBadge.fg }}
+                              >
+                                {vBadge.label}
                               </span>
                             )}
                             {step.idempotency_key && (
@@ -611,6 +705,12 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                             </span>
                           </div>
                         </div>
+
+                        {step.verification?.summary && (
+                          <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                            核验依据：{step.verification.summary}
+                          </div>
+                        )}
 
                         {step.error && (
                           <div

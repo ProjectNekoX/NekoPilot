@@ -35,6 +35,7 @@ StepStatus = Literal[
     "FAILED",
     "SKIPPED",
     "NEEDS_CONFIRMATION",
+    "CANCELLED",
 ]
 
 TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
@@ -53,6 +54,8 @@ class WorkflowStep(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str = ""
     irreversible: bool = False
+    risk_level: str = "LOW"
+    confirmation_reason: str = ""
     max_retries: int = Field(default=0, ge=0, le=5)
     timeout_sec: float = Field(default=30.0, ge=0.5, le=300.0)
     verify: dict[str, Any] = Field(default_factory=dict)
@@ -60,6 +63,7 @@ class WorkflowStep(BaseModel):
     status: StepStatus = "PENDING"
     attempts: int = 0
     result: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
     error: str = ""
     started_at: str | None = None
     finished_at: str | None = None
@@ -82,6 +86,7 @@ class WorkflowTask(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     error: str = ""
     deadline_at: float | None = None
+    deadline_duration_sec: float | None = None
     created_at: str = Field(default_factory=utc_iso_now)
     updated_at: str = Field(default_factory=utc_iso_now)
 

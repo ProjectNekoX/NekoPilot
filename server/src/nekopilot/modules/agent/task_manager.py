@@ -182,7 +182,24 @@ class TaskManager:
     ) -> dict[str, Any]:
         token.raise_if_cancelled()
         from nekopilot.modules import gui_batch
+        from nekopilot.modules.gui_indicator import notify_gui_control_activity
         from nekopilot.security.gui_guard import GuiGuard
+
+        def _notify_gui(
+            action_label: str,
+            *,
+            target_hwnd: int = 0,
+            fullscreen: bool = False,
+            click_point: tuple[int, int] | None = None,
+        ) -> None:
+            notify_gui_control_activity(
+                enabled=bool(self.runtime.config.modules.gui.show_control_indicator),
+                action_label=action_label,
+                panic_hotkey=self.runtime.config.server.panic_hotkey or "Ctrl+Alt+Shift+K",
+                target_hwnd=target_hwnd,
+                fullscreen=fullscreen,
+                click_point=click_point,
+            )
 
         p = step.params
         wid = int(p.get("window_id") or 0)
@@ -195,6 +212,7 @@ class TaskManager:
             guard=guard,
             cfg=self.runtime.config.modules.gui,
             turbo=self.runtime.config.server.turbo_mode,
+            notify_gui=_notify_gui,
             window_id=wid,
             steps=steps_list,
             background=p.get("background"),
@@ -205,6 +223,7 @@ class TaskManager:
             observe_delay_ms=int(p.get("observe_delay_ms", 150)),
             ocr_language=str(p.get("ocr_language") or ""),
             retry_foreground_on_no_change=bool(p.get("retry_foreground_on_no_change", False)),
+            cancellation_token=token,
         )
 
     def _handle_gui_wait_for(
@@ -305,6 +324,10 @@ class TaskManager:
                 raise ValueError(f"Step #{idx + 1} must be a dict.")
             step = WorkflowStep.model_validate(raw)
             action_key = step.action.strip().lower()
+            if action_key == "agent_step" and action_key not in self._handlers and hasattr(self.runtime, "agent_runtime"):
+                _ = self.runtime.agent_runtime
+            elif action_key == "game_loop" and action_key not in self._handlers and hasattr(self.runtime, "game_runtime"):
+                _ = self.runtime.game_runtime
             with self._lock:
                 if action_key not in self._handlers:
                     avail = ", ".join(sorted(self._handlers.keys()))
@@ -326,6 +349,7 @@ class TaskManager:
             steps=parsed_steps,
             metadata=dict(metadata or {}),
             deadline_at=deadline_at,
+            deadline_duration_sec=(max(1.0, float(timeout_sec)) if timeout_sec is not None and float(timeout_sec) > 0 else None),
         )
         self.store.save_task(task)
         self.store.append_event(task.task_id, "TASK_CREATED", f"Created task '{task.name}' ({len(parsed_steps)} steps).")
@@ -399,9 +423,32 @@ class TaskManager:
         self._wait_worker(task_id, timeout_sec=1.5)
 
         latest = self.store.get_task(task_id) or task
+        with self._lock:
+            worker = self._threads.get(task_id)
+            worker_alive = worker is not None and worker.is_alive()
+        if worker_alive:
+            latest.message = "Cancellation requested; waiting for the active operation to stop."
+            latest.touch()
+            self.store.save_task(latest)
+            payload = latest.to_api_dict()
+            payload["cancellation_pending"] = True
+            return payload
         if latest.status not in TERMINAL_TASK_STATUSES:
             latest.status = "CANCELLED"
             latest.error = reason
+            if 0 <= latest.current_step_index < len(latest.steps):
+                active_step = latest.steps[latest.current_step_index]
+                if active_step.status == "RUNNING":
+                    active_step.status = "NEEDS_CONFIRMATION" if active_step.irreversible else "CANCELLED"
+                    active_step.error = reason
+                    active_step.finished_at = utc_iso_now()
+                    self.store.append_event(
+                        task_id,
+                        "STEP_INTERRUPTED",
+                        f"Step '{active_step.normalized_label(latest.current_step_index)}' interrupted: {reason}",
+                        level="WARNING",
+                    )
+            latest.recompute_progress()
             latest.touch(f"Task cancelled: {reason}")
             self.store.save_task(latest)
             self.store.append_event(task_id, "TASK_CANCELLED", reason, level="WARNING")
@@ -414,6 +461,7 @@ class TaskManager:
         confirm_irreversible: bool = False,
         wait_for_completion: bool = False,
         wait_timeout_sec: float = 15.0,
+        timeout_sec: float | None = None,
     ) -> dict[str, Any]:
         task = self.store.get_task(task_id)
         if task is None:
@@ -452,9 +500,26 @@ class TaskManager:
                 )
                 return task.to_api_dict()
 
+        # Resume starts a new bounded execution window, using the original budget
+        # unless the caller explicitly supplies a replacement.
+        resume_budget = (
+            max(1.0, float(timeout_sec))
+            if timeout_sec is not None and float(timeout_sec) > 0
+            else task.deadline_duration_sec
+        )
+        if resume_budget is None and task.deadline_at is not None and task.deadline_at > time.time():
+            # Backward compatibility for tasks persisted before duration was stored.
+            resume_budget = max(1.0, task.deadline_at - time.time())
+        if task.deadline_at is not None and resume_budget is None:
+            raise ValueError("This task has an expired deadline; supply timeout_sec to resume it safely.")
+        if resume_budget is not None:
+            task.deadline_duration_sec = resume_budget
+            task.deadline_at = time.time() + resume_budget
         task.status = "READY"
         task.error = ""
-        task.touch(f"Resuming from step #{next_idx + 1}")
+        if confirm_irreversible and next_idx < len(task.steps):
+            task.metadata["_resume_confirm_step_id"] = task.steps[next_idx].step_id
+        task.touch(f"Resuming from step #{next_idx + 1} (timeout_sec={resume_budget or 'unlimited'})")
         self.store.save_task(task)
         self.store.append_event(
             task_id,
@@ -517,7 +582,8 @@ class TaskManager:
                 if start_idx > 0 and task.steps[start_idx - 1].result:
                     prev_result = task.steps[start_idx - 1].result
 
-                for idx in range(start_idx, len(task.steps)):
+                idx = start_idx
+                while idx < len(task.steps):
                     token.raise_if_cancelled()
                     step = task.steps[idx]
                     task.current_step_index = idx
@@ -543,11 +609,13 @@ class TaskManager:
                                 "STEP_SKIPPED_IDEMPOTENT",
                                 f"Step '{label}' skipped via idempotency key '{step.idempotency_key}'.",
                             )
+                            idx += 1
                             continue
 
                     # 2. Execute with retry + verification loop
                     max_attempts = 1 if step.irreversible else (1 + int(step.max_retries))
                     step_succeeded = False
+                    step_replanned = False
                     last_err = ""
 
                     for attempt in range(1, max_attempts + 1):
@@ -560,6 +628,10 @@ class TaskManager:
                         task.touch(f"Running step {idx + 1}/{len(task.steps)}: {label} (attempt {attempt}/{max_attempts})")
                         self.store.save_task(task)
 
+                        if step.action == "agent_step" and step.action not in self._handlers and hasattr(self.runtime, "agent_runtime"):
+                            _ = self.runtime.agent_runtime
+                        elif step.action == "game_loop" and step.action not in self._handlers and hasattr(self.runtime, "game_runtime"):
+                            _ = self.runtime.game_runtime
                         with self._lock:
                             handler = self._handlers.get(step.action)
                         if handler is None:
@@ -568,8 +640,15 @@ class TaskManager:
                         resolved_params = self._resolve_param_refs(step.params, prev_result)
                         exec_step = step.model_copy(update={"params": resolved_params})
 
+                        step_token = CancellationToken(
+                            task_id=task.task_id,
+                            label=f"step:{label}",
+                            timeout_sec=step.timeout_sec,
+                            parent_token=token,
+                        )
                         try:
-                            res = handler(task, exec_step, token)
+                            res = handler(task, exec_step, step_token)
+                            step_token.raise_if_cancelled()
                             if not isinstance(res, dict):
                                 res = {"value": res}
                         except TaskCancelledError:
@@ -578,17 +657,43 @@ class TaskManager:
                             last_err = f"{type(exc).__name__}: {exc}"
                             step.error = last_err
                             step.status = "FAILED"
+                            step.finished_at = utc_iso_now()
                             self.store.save_task(task)
+                            event_name = "STEP_TIMEOUT" if isinstance(exc, TimeoutError) else "STEP_ATTEMPT_FAILED"
                             self.store.append_event(
                                 task_id,
-                                "STEP_ATTEMPT_FAILED",
+                                event_name,
                                 f"Step '{label}' attempt {attempt} failed: {last_err}",
                                 level="WARNING",
                             )
-                            if attempt < max_attempts:
+                            # Timed-out actions may have partially executed; never blindly replay.
+                            if attempt < max_attempts and not isinstance(exc, TimeoutError):
                                 token.sleep(min(0.25 * attempt, 1.0))
                                 continue
                             break
+
+                        # Handle Agent 1.0 bounded local replan (re-execute updated step at same idx)
+                        if res.get("_agent_replanned") is True:
+                            step_replanned = True
+                            task.status = "RECOVERING"
+                            self.store.save_task(task)
+                            break
+
+                        # Handle Agent 1.0 explicit pause for user confirmation (before side effects or on ambiguity)
+                        if res.get("_agent_pause_confirmation") is True:
+                            confirm_reason = str(res.get("confirmation_reason") or step.confirmation_reason or "Confirmation required")
+                            step.status = "NEEDS_CONFIRMATION"
+                            step.confirmation_reason = confirm_reason
+                            if isinstance(res.get("verification"), dict):
+                                step.verification = res["verification"]
+                            step.result = res
+                            step.error = confirm_reason
+                            step.finished_at = utc_iso_now()
+                            task.status = "WAITING"
+                            task.error = ""
+                            task.touch(f"Awaiting confirmation on step '{label}': {confirm_reason}")
+                            self.store.save_task(task)
+                            return
 
                         # 3. Verify step output
                         task.status = "VERIFYING"
@@ -599,6 +704,8 @@ class TaskManager:
                         if ok_verify:
                             step.status = "COMPLETED"
                             step.result = res
+                            if isinstance(res.get("verification"), dict):
+                                step.verification = res["verification"]
                             step.error = ""
                             step.finished_at = utc_iso_now()
                             prev_result = res
@@ -635,6 +742,9 @@ class TaskManager:
                         if attempt < max_attempts:
                             token.sleep(min(0.25 * attempt, 1.0))
 
+                    if step_replanned:
+                        continue
+
                     if not step_succeeded:
                         if step.irreversible:
                             step.status = "NEEDS_CONFIRMATION"
@@ -648,6 +758,8 @@ class TaskManager:
                         self.store.save_task(task)
                         return
 
+                    idx += 1
+
                 task.current_step_index = len(task.steps)
                 task.status = "COMPLETED"
                 task.recompute_progress()
@@ -658,6 +770,19 @@ class TaskManager:
         except TaskCancelledError as exc:
             task.status = "CANCELLED"
             task.error = exc.reason or str(exc)
+            if 0 <= task.current_step_index < len(task.steps):
+                active_step = task.steps[task.current_step_index]
+                if active_step.status == "RUNNING":
+                    active_step.status = "NEEDS_CONFIRMATION" if active_step.irreversible else "CANCELLED"
+                    active_step.error = task.error
+                    active_step.finished_at = utc_iso_now()
+                    self.store.append_event(
+                        task_id,
+                        "STEP_CANCELLED",
+                        f"Step '{active_step.normalized_label(task.current_step_index)}' cancelled: {task.error}",
+                        level="WARNING",
+                    )
+            task.recompute_progress()
             task.touch(f"Cancelled: {task.error}")
             self.store.save_task(task)
             self.store.append_event(task_id, "TASK_CANCELLED", task.error, level="WARNING")

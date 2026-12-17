@@ -1614,3 +1614,24 @@ func (a *App) RunAutomationWorkflow(workflowID string, params map[string]interfa
 	defer cancel()
 	return a.admin.RunAutomationWorkflow(ctx, workflowID, params)
 }
+
+func (a *App) GetAutomationTaskTrace(taskID string, limit int, phase string) (adminclient.AgentTaskTrace, error) {
+	if a.admin == nil {
+		return adminclient.AgentTaskTrace{
+			Plans:  []adminclient.AgentPlanRecord{},
+			Events: []adminclient.WorkflowTaskEvent{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.GetAutomationTaskTrace(ctx, taskID, limit, phase)
+}
+
+func (a *App) ConfirmAutomationAction(taskID, stepID string, approve bool, reason string) (adminclient.WorkflowTask, error) {
+	if a.admin == nil {
+		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.ConfirmAutomationAction(ctx, taskID, stepID, approve, reason)
+}

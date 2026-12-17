@@ -813,6 +813,15 @@ export type WorkflowTaskStatus =
   | 'CANCELLED'
   | string
 
+export interface StepVerificationResult {
+  status: 'SUCCESS' | 'FAILED' | 'UNCERTAIN' | 'NEEDS_CONFIRMATION' | string
+  condition_kind?: string
+  confidence?: number
+  summary?: string
+  evidence?: Array<Record<string, unknown>>
+  elapsed_ms?: number
+}
+
 export interface WorkflowStep {
   step_id: string
   name: string
@@ -820,6 +829,9 @@ export interface WorkflowStep {
   params: Record<string, unknown>
   idempotency_key: string
   irreversible: boolean
+  risk_level?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string
+  confirmation_reason?: string
+  verification?: StepVerificationResult | null
   max_retries: number
   timeout_sec: number
   verify: Record<string, unknown>
@@ -829,6 +841,23 @@ export interface WorkflowStep {
   error: string
   started_at?: string | null
   finished_at?: string | null
+}
+
+export interface AgentPlanRecord {
+  plan_id: string
+  task_id: string
+  version: number
+  created_at: string
+  plan: Record<string, unknown>
+}
+
+export interface AgentTaskTrace {
+  task_id: string
+  task: WorkflowTask
+  plans: AgentPlanRecord[]
+  event_count: number
+  events: WorkflowTaskEvent[]
+  agent_context: Record<string, unknown>
 }
 
 export interface WorkflowTaskEvent {
