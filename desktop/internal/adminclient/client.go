@@ -706,3 +706,165 @@ func (c *Client) StreamAudit(
 	}
 	return scanner.Err()
 }
+
+
+// --- M2 Automation Workflow Tasks ---
+
+type AutomationInputState struct {
+	HeldKeys         []string `json:"held_keys"`
+	HeldMouseButtons []string `json:"held_mouse_buttons"`
+}
+
+type AutomationInputLock struct {
+	Locked      bool    `json:"locked"`
+	OwnerTaskID string  `json:"owner_task_id"`
+	OwnerLabel  string  `json:"owner_label"`
+	AcquiredAt  float64 `json:"acquired_at"`
+	WaiterCount int     `json:"waiter_count"`
+}
+
+type AutomationSafetySnapshot struct {
+	ActiveTaskCount int                  `json:"active_task_count"`
+	InputState      AutomationInputState `json:"input_state"`
+	InputLock       AutomationInputLock  `json:"input_lock"`
+}
+
+type WorkflowStep struct {
+	StepID         string                 `json:"step_id"`
+	Name           string                 `json:"name"`
+	Action         string                 `json:"action"`
+	Params         map[string]interface{} `json:"params"`
+	IdempotencyKey string                 `json:"idempotency_key"`
+	Irreversible   bool                   `json:"irreversible"`
+	MaxRetries     int                    `json:"max_retries"`
+	TimeoutSec     float64                `json:"timeout_sec"`
+	Verify         map[string]interface{} `json:"verify"`
+	Status         string                 `json:"status"`
+	Attempts       int                    `json:"attempts"`
+	Result         map[string]interface{} `json:"result,omitempty"`
+	Error          string                 `json:"error"`
+	StartedAt      string                 `json:"started_at,omitempty"`
+	FinishedAt     string                 `json:"finished_at,omitempty"`
+}
+
+type WorkflowTaskEvent struct {
+	ID        int                    `json:"id"`
+	TaskID    string                 `json:"task_id"`
+	Timestamp string                 `json:"timestamp"`
+	Level     string                 `json:"level"`
+	EventType string                 `json:"event_type"`
+	Message   string                 `json:"message"`
+	Payload   map[string]interface{} `json:"payload"`
+}
+
+type WorkflowTask struct {
+	TaskID           string                 `json:"task_id"`
+	Name             string                 `json:"name"`
+	TaskType         string                 `json:"task_type"`
+	Status           string                 `json:"status"`
+	Progress         float64                `json:"progress"`
+	Message          string                 `json:"message"`
+	CurrentStepIndex int                    `json:"current_step_index"`
+	StepCount        int                    `json:"step_count"`
+	CreatedAt        string                 `json:"created_at"`
+	UpdatedAt        string                 `json:"updated_at"`
+	Error            string                 `json:"error,omitempty"`
+	Metadata         map[string]interface{} `json:"metadata,omitempty"`
+	Steps            []WorkflowStep         `json:"steps,omitempty"`
+	Events           []WorkflowTaskEvent    `json:"events,omitempty"`
+}
+
+type WorkflowTemplate struct {
+	WorkflowID  string            `json:"workflow_id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	TaskType    string            `json:"task_type"`
+	ParamSchema map[string]string `json:"param_schema"`
+}
+
+type AutomationTasksResponse struct {
+	Count      int                      `json:"count"`
+	Tasks      []WorkflowTask           `json:"tasks"`
+	Workflows  []WorkflowTemplate       `json:"workflows"`
+	Automation AutomationSafetySnapshot `json:"automation"`
+}
+
+func (c *Client) ListAutomationTasks(ctx context.Context, status string, limit int) (AutomationTasksResponse, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := url.Values{}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+	if strings.TrimSpace(status) != "" {
+		q.Set("status", strings.TrimSpace(status))
+	}
+	var res AutomationTasksResponse
+	err := c.doJSON(ctx, http.MethodGet, "/admin/tasks?"+q.Encode(), nil, &res)
+	if res.Tasks == nil {
+		res.Tasks = []WorkflowTask{}
+	}
+	if res.Workflows == nil {
+		res.Workflows = []WorkflowTemplate{}
+	}
+	if res.Automation.InputState.HeldKeys == nil {
+		res.Automation.InputState.HeldKeys = []string{}
+	}
+	if res.Automation.InputState.HeldMouseButtons == nil {
+		res.Automation.InputState.HeldMouseButtons = []string{}
+	}
+	return res, err
+}
+
+func (c *Client) GetAutomationTaskDetail(ctx context.Context, taskID string, includeEvents bool) (WorkflowTask, error) {
+	q := url.Values{}
+	if includeEvents {
+		q.Set("include_events", "true")
+	} else {
+		q.Set("include_events", "false")
+	}
+	var res WorkflowTask
+	err := c.doJSON(ctx, http.MethodGet, "/admin/tasks/"+url.PathEscape(strings.TrimSpace(taskID))+"?"+q.Encode(), nil, &res)
+	if res.Steps == nil {
+		res.Steps = []WorkflowStep{}
+	}
+	if res.Events == nil {
+		res.Events = []WorkflowTaskEvent{}
+	}
+	return res, err
+}
+
+func (c *Client) CancelAutomationTask(ctx context.Context, taskID, reason string) (WorkflowTask, error) {
+	var res WorkflowTask
+	body := map[string]interface{}{"reason": strings.TrimSpace(reason)}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/tasks/"+url.PathEscape(strings.TrimSpace(taskID))+"/cancel", body, &res)
+	if res.Steps == nil {
+		res.Steps = []WorkflowStep{}
+	}
+	return res, err
+}
+
+func (c *Client) ResumeAutomationTask(ctx context.Context, taskID string, confirmIrreversible bool) (WorkflowTask, error) {
+	var res WorkflowTask
+	body := map[string]interface{}{"confirm_irreversible": confirmIrreversible}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/tasks/"+url.PathEscape(strings.TrimSpace(taskID))+"/resume", body, &res)
+	if res.Steps == nil {
+		res.Steps = []WorkflowStep{}
+	}
+	return res, err
+}
+
+func (c *Client) RunAutomationWorkflow(ctx context.Context, workflowID string, params map[string]interface{}) (WorkflowTask, error) {
+	var res WorkflowTask
+	if params == nil {
+		params = map[string]interface{}{}
+	}
+	body := map[string]interface{}{
+		"workflow_id": strings.TrimSpace(workflowID),
+		"params":      params,
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/admin/workflows/run", body, &res)
+	if res.Steps == nil {
+		res.Steps = []WorkflowStep{}
+	}
+	return res, err
+}

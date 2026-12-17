@@ -39,6 +39,8 @@ import type {
   RuntimeEnvStatus,
   BootstrapOptions,
   BootstrapState,
+  AutomationTasksResponse,
+  WorkflowTask,
 } from './types'
 
 interface WailsAppBinding {
@@ -143,6 +145,11 @@ interface WailsAppBinding {
   GetBootstrapState(): Promise<BootstrapState>
   StartEnvBootstrap(opts: BootstrapOptions): Promise<BootstrapState>
   CancelEnvBootstrap(): Promise<BootstrapState>
+  GetAutomationTasks(status: string, limit: number): Promise<AutomationTasksResponse>
+  GetAutomationTaskDetail(taskID: string, includeEvents: boolean): Promise<WorkflowTask>
+  CancelAutomationTask(taskID: string, reason: string): Promise<WorkflowTask>
+  ResumeAutomationTask(taskID: string, confirmIrreversible: boolean): Promise<WorkflowTask>
+  RunAutomationWorkflow(workflowID: string, params: Record<string, unknown>): Promise<WorkflowTask>
 }
 
 interface WailsRuntime {
@@ -276,6 +283,15 @@ export const backend = {
   getBootstrapState: () => getApp().GetBootstrapState(),
   startEnvBootstrap: (opts: BootstrapOptions) => getApp().StartEnvBootstrap(opts),
   cancelEnvBootstrap: () => getApp().CancelEnvBootstrap(),
+  getAutomationTasks: (status = '', limit = 50) => getApp().GetAutomationTasks(status, limit),
+  getAutomationTaskDetail: (taskID: string, includeEvents = true) =>
+    getApp().GetAutomationTaskDetail(taskID, includeEvents),
+  cancelAutomationTask: (taskID: string, reason = 'Cancelled from Desktop') =>
+    getApp().CancelAutomationTask(taskID, reason),
+  resumeAutomationTask: (taskID: string, confirmIrreversible = false) =>
+    getApp().ResumeAutomationTask(taskID, confirmIrreversible),
+  runAutomationWorkflow: (workflowID: string, params: Record<string, unknown> = {}) =>
+    getApp().RunAutomationWorkflow(workflowID, params),
   onEvent: (eventName: string, handler: (...args: unknown[]) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn(eventName, handler)

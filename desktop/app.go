@@ -1549,3 +1549,68 @@ func (a *App) StartEnvBootstrap(opts bootstrap.Options) (bootstrap.State, error)
 func (a *App) CancelEnvBootstrap() bootstrap.State {
 	return a.ensureBootstrap().Cancel()
 }
+
+
+// --- M2 Automation Workflow Tasks (Wails Bindings) ---
+
+func (a *App) GetAutomationTasks(status string, limit int) (adminclient.AutomationTasksResponse, error) {
+	empty := adminclient.AutomationTasksResponse{
+		Tasks:     []adminclient.WorkflowTask{},
+		Workflows: []adminclient.WorkflowTemplate{},
+		Automation: adminclient.AutomationSafetySnapshot{
+			InputState: adminclient.AutomationInputState{
+				HeldKeys:         []string{},
+				HeldMouseButtons: []string{},
+			},
+		},
+	}
+	if a.admin == nil {
+		return empty, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	res, err := a.admin.ListAutomationTasks(ctx, status, limit)
+	if err != nil {
+		return empty, err
+	}
+	return res, nil
+}
+
+func (a *App) GetAutomationTaskDetail(taskID string, includeEvents bool) (adminclient.WorkflowTask, error) {
+	if a.admin == nil {
+		return adminclient.WorkflowTask{
+			Steps:  []adminclient.WorkflowStep{},
+			Events: []adminclient.WorkflowTaskEvent{},
+		}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return a.admin.GetAutomationTaskDetail(ctx, taskID, includeEvents)
+}
+
+func (a *App) CancelAutomationTask(taskID, reason string) (adminclient.WorkflowTask, error) {
+	if a.admin == nil {
+		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.CancelAutomationTask(ctx, taskID, reason)
+}
+
+func (a *App) ResumeAutomationTask(taskID string, confirmIrreversible bool) (adminclient.WorkflowTask, error) {
+	if a.admin == nil {
+		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.ResumeAutomationTask(ctx, taskID, confirmIrreversible)
+}
+
+func (a *App) RunAutomationWorkflow(workflowID string, params map[string]interface{}) (adminclient.WorkflowTask, error) {
+	if a.admin == nil {
+		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.admin.RunAutomationWorkflow(ctx, workflowID, params)
+}

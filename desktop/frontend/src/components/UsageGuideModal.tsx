@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import type { AppConfig, EngineState, HealthSnapshot, TunnelStatus } from '../types'
 
-export type GuideTabKey = 'dashboard' | 'sandbox' | 'audit' | 'logs' | 'tunnel' | 'settings'
+export type GuideTabKey = 'dashboard' | 'sandbox' | 'tasks' | 'audit' | 'logs' | 'tunnel' | 'settings'
 
 interface Props {
   open: boolean

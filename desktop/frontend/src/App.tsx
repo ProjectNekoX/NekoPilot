@@ -14,6 +14,7 @@ import {
   History,
   House,
   Laptop,
+  ListChecks,
   Loader2,
   Minus,
   Moon,
@@ -52,6 +53,7 @@ import Dashboard from './pages/Dashboard'
 import NekoTooltipLayer from './components/NekoTooltipLayer'
 
 const SandboxConfig = lazy(() => import('./pages/SandboxConfig'))
+const Tasks = lazy(() => import('./pages/Tasks'))
 const AuditLogs = lazy(() => import('./pages/AuditLogs'))
 const EngineLogs = lazy(() => import('./pages/EngineLogs'))
 const Tunnel = lazy(() => import('./pages/Tunnel'))
@@ -63,7 +65,7 @@ const EnvBootstrapModal = lazy(() => import('./components/EnvBootstrapModal'))
 
 const GUIDE_SEEN_KEY = 'nekopilot_guide_seen_v1'
 
-type TabKey = 'dashboard' | 'sandbox' | 'audit' | 'logs' | 'tunnel' | 'settings'
+type TabKey = 'dashboard' | 'sandbox' | 'tasks' | 'audit' | 'logs' | 'tunnel' | 'settings'
 type AlertTabKey = 'audit' | 'logs' | 'tunnel'
 
 interface ToastMessage {
@@ -89,6 +91,7 @@ const EMPTY_ALERTS: Record<AlertTabKey, UnreadAlertBucket> = {
 const TAB_LABELS: Record<TabKey, string> = {
   dashboard: '总览',
   sandbox: '沙箱策略',
+  tasks: '任务中心',
   audit: '实时审计',
   logs: '引擎日志',
   tunnel: '公网隧道',
@@ -129,6 +132,7 @@ export default function App() {
   const [health, setHealth] = useState<HealthSnapshot | null>(null)
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([])
   const [todayAuditTotal, setTodayAuditTotal] = useState<number>(0)
+  const [waitingTaskCount, setWaitingTaskCount] = useState<number>(0)
   const [engineLogs, setEngineLogs] = useState<string[]>([])
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus>({
     running: false,
@@ -641,6 +645,23 @@ export default function App() {
     syncRuntimeData()
   }, [isHealthy, engineState.pid])
 
+  // Poll waiting automation tasks lightly so the sidebar badge alerts on irreversible confirmations
+  useEffect(() => {
+    if (!isHealthy || !backend.isAvailable()) {
+      setWaitingTaskCount(0)
+      return
+    }
+    const pollWaiting = () => {
+      backend
+        .getAutomationTasks('WAITING', 20)
+        .then((res) => setWaitingTaskCount(res?.count ?? res?.tasks?.length ?? 0))
+        .catch(() => {})
+    }
+    pollWaiting()
+    const timer = window.setInterval(pollWaiting, 5000)
+    return () => window.clearInterval(timer)
+  }, [isHealthy])
+
   useEffect(() => {
     if (deviceTrust.pending.length === 0) return
     setNowSec(Math.floor(Date.now() / 1000))
@@ -719,6 +740,7 @@ export default function App() {
   const navItems: { key: TabKey; label: string; icon: typeof House }[] = [
     { key: 'dashboard', label: '总览', icon: House },
     { key: 'sandbox', label: '沙箱策略', icon: Sliders },
+    { key: 'tasks', label: '任务中心', icon: ListChecks },
     { key: 'audit', label: '实时审计', icon: Activity },
     { key: 'logs', label: '引擎日志', icon: Terminal },
     { key: 'tunnel', label: '公网隧道', icon: Globe },
@@ -783,7 +805,9 @@ export default function App() {
                 data-tooltip={
                   hasAlert && alertBucket?.lastText
                     ? `未读异常 (${alertBucket.count})：${alertBucket.lastText}`
-                    : key === 'audit' && todayAuditTotal > 0
+                    : key === 'tasks' && waitingTaskCount > 0
+                      ? `${waitingTaskCount} 个自动化任务等待人工确认不可逆步骤`
+                      : key === 'audit' && todayAuditTotal > 0
                       ? `今日审计总计 ${todayAuditTotal} 条${todayAuditTotal > auditEvents.length ? `（列表展示最近 ${auditEvents.length} 条）` : ''}`
                       : undefined
                 }
@@ -802,6 +826,15 @@ export default function App() {
                   >
                     <span className="neko-nav-badge-dot" aria-hidden="true" />
                     {alertBucket.count >= 99 ? '99+' : alertBucket.count}
+                  </span>
+                ) : key === 'tasks' && waitingTaskCount > 0 ? (
+                  <span
+                    className={`neko-nav-badge ${
+                      tab === key ? 'is-active' : 'is-warn is-pulse'
+                    }`}
+                  >
+                    <span className="neko-nav-badge-dot" aria-hidden="true" />
+                    {waitingTaskCount >= 99 ? '99+' : waitingTaskCount}
                   </span>
                 ) : (
                   key === 'audit' &&
@@ -1118,6 +1151,12 @@ export default function App() {
                     window.setTimeout(refreshAll, 1200)
                   }}
                   onNotify={notify}
+                />
+              )}
+              {tab === 'tasks' && (
+                <Tasks
+                  onNotify={notify}
+                  onWaitingCountChange={setWaitingTaskCount}
                 />
               )}
               {tab === 'audit' && (

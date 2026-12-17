@@ -770,3 +770,105 @@ export interface BootstrapState {
   logs: string[]
   env: RuntimeEnvStatus
 }
+
+
+export interface AutomationInputState {
+  held_keys: string[]
+  held_mouse_buttons: string[]
+}
+
+export interface AutomationInputLock {
+  locked: boolean
+  owner_task_id: string
+  owner_label: string
+  acquired_at?: number
+  waiter_count: number
+}
+
+export interface AutomationSafetySnapshot {
+  active_task_count: number
+  input_state: AutomationInputState
+  input_lock: AutomationInputLock
+}
+
+export type WorkflowStepStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'NEEDS_CONFIRMATION'
+  | string
+
+export type WorkflowTaskStatus =
+  | 'CREATED'
+  | 'PLANNING'
+  | 'READY'
+  | 'RUNNING'
+  | 'WAITING'
+  | 'VERIFYING'
+  | 'RECOVERING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | string
+
+export interface WorkflowStep {
+  step_id: string
+  name: string
+  action: string
+  params: Record<string, unknown>
+  idempotency_key: string
+  irreversible: boolean
+  max_retries: number
+  timeout_sec: number
+  verify: Record<string, unknown>
+  status: WorkflowStepStatus
+  attempts: number
+  result?: Record<string, unknown> | null
+  error: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface WorkflowTaskEvent {
+  id: number
+  task_id: string
+  timestamp: string
+  level: string
+  event_type: string
+  message: string
+  payload: Record<string, unknown>
+}
+
+export interface WorkflowTask {
+  task_id: string
+  name: string
+  task_type: string
+  status: WorkflowTaskStatus
+  progress: number
+  message: string
+  current_step_index: number
+  step_count: number
+  created_at: string
+  updated_at: string
+  error?: string
+  metadata?: Record<string, unknown>
+  steps?: WorkflowStep[]
+  events?: WorkflowTaskEvent[]
+}
+
+export interface WorkflowTemplate {
+  workflow_id: string
+  name: string
+  description: string
+  task_type: string
+  param_schema: Record<string, string>
+}
+
+export interface AutomationTasksResponse {
+  count: number
+  tasks: WorkflowTask[]
+  workflows: WorkflowTemplate[]
+  automation: AutomationSafetySnapshot
+}

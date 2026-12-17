@@ -297,3 +297,87 @@ async def test_m2_list_workflows_and_run_workflow_template(tmp_path: Path) -> No
     assert run_data["status"] == "COMPLETED"
     assert run_data["progress"] == 1.0
     assert run_data["metadata"]["workflow_id"] == "demo_ping"
+
+
+def test_m2_admin_api_tasks_list_detail_resume_and_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from starlette.testclient import TestClient
+
+    from nekopilot import admin_api as admin_api_mod
+
+    runtime, _ = _make_server(tmp_path)
+    monkeypatch.setattr(admin_api_mod, "verify_admin_secret", lambda s: s == "test-secret")
+    app = admin_api_mod.create_admin_app(runtime)
+    client = TestClient(app)
+    headers = {"x-admin-secret": "test-secret"}
+
+    # Auth guard blocks missing secret
+    r_unauth = client.get("/admin/tasks")
+    assert r_unauth.status_code == 401
+
+    # Register an irreversible step that fails once, then succeeds on confirmed resume
+    state = {"fail_once": True}
+
+    def _danger(task: Any, step: Any, token: Any) -> dict[str, Any]:
+        if state["fail_once"]:
+            state["fail_once"] = False
+            raise RuntimeError("transient network error")
+        return {"ok": True, "confirmed": True}
+
+    runtime.task_manager.register_action_handler("danger_op", _danger)
+    created = runtime.task_manager.create_task(
+        name="Desktop Approval Demo",
+        steps=[
+            {"name": "Prep", "action": "noop"},
+            {"name": "Danger Step", "action": "danger_op", "irreversible": True},
+        ],
+        wait_for_completion=True,
+    )
+    tid = created["task_id"]
+    assert created["status"] == "WAITING"
+
+    # List endpoint returns task, workflows, and M0 automation snapshot
+    r_list = client.get("/admin/tasks", headers=headers)
+    assert r_list.status_code == 200
+    body_list = r_list.json()
+    assert body_list["count"] >= 1
+    assert any(t["task_id"] == tid for t in body_list["tasks"])
+    assert "automation" in body_list
+
+    # Detail endpoint returns steps and events
+    r_detail = client.get(f"/admin/tasks/{tid}", headers=headers)
+    assert r_detail.status_code == 200
+    detail = r_detail.json()
+    assert detail["task_id"] == tid
+    assert len(detail["steps"]) == 2
+    assert detail["steps"][1]["status"] == "NEEDS_CONFIRMATION"
+    assert isinstance(detail.get("events"), list)
+
+    # Confirm & resume via Admin API
+    r_resume = client.post(
+        f"/admin/tasks/{tid}/resume",
+        headers=headers,
+        json={"confirm_irreversible": True},
+    )
+    assert r_resume.status_code == 200
+    for _ in range(50):
+        d = client.get(f"/admin/tasks/{tid}", headers=headers).json()
+        if d["status"] == "COMPLETED":
+            break
+        time.sleep(0.02)
+    assert client.get(f"/admin/tasks/{tid}", headers=headers).json()["status"] == "COMPLETED"
+
+    # Cancel a sleeping task via Admin API
+    sleeping = runtime.task_manager.create_task(
+        name="Cancelable Sleep",
+        steps=[{"name": "Sleep", "action": "sleep", "params": {"ms": 10000}}],
+        wait_for_completion=False,
+    )
+    sid = sleeping["task_id"]
+    time.sleep(0.05)
+    r_cancel = client.post(
+        f"/admin/tasks/{sid}/cancel",
+        headers=headers,
+        json={"reason": "Stopped by user in Desktop"},
+    )
+    assert r_cancel.status_code == 200
+    assert r_cancel.json()["status"] == "CANCELLED"

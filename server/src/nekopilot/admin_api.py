@@ -692,6 +692,128 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             },
         )
 
+    async def tasks_list(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        status = request.query_params.get("status", "").strip()
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            limit = 50
+        data = runtime.task_manager.list_tasks(status=status, limit=limit)
+        wf_data = runtime.task_manager.list_workflows()
+        return JSONResponse(
+            {
+                "count": data["count"],
+                "tasks": data["tasks"],
+                "workflows": wf_data["workflows"],
+                "automation": runtime.automation.snapshot(),
+            }
+        )
+
+    async def task_detail(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        task_id = str(request.path_params.get("task_id") or "").strip()
+        if not task_id:
+            return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
+        include_events = request.query_params.get("include_events", "true").lower() not in ("0", "false", "no")
+        try:
+            detail = runtime.task_manager.get_task(task_id, include_events=include_events)
+        except FileNotFoundError:
+            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        return JSONResponse(detail)
+
+    async def task_cancel(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        task_id = str(request.path_params.get("task_id") or "").strip()
+        if not task_id:
+            return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
+        reason = "Cancelled from NekoPilot Desktop"
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("reason"):
+                reason = str(body["reason"]).strip()
+        except Exception:
+            pass
+        try:
+            res = runtime.task_manager.cancel_task(task_id, reason=reason)
+        except FileNotFoundError:
+            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="gui",
+            tool="admin_task_cancel",
+            args={"task_id": task_id, "reason": reason},
+            decision="ALLOW",
+            status="OK",
+            duration_ms=0.0,
+            message=f"Cancelled task '{task_id}' from Desktop ({reason}).",
+        )
+        return JSONResponse(res)
+
+    async def task_resume(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        task_id = str(request.path_params.get("task_id") or "").strip()
+        if not task_id:
+            return JSONResponse({"error": "MISSING_TASK_ID"}, status_code=400)
+        confirm_irreversible = False
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                confirm_irreversible = bool(body.get("confirm_irreversible", False))
+        except Exception:
+            pass
+        try:
+            res = runtime.task_manager.resume_task(
+                task_id,
+                confirm_irreversible=confirm_irreversible,
+                wait_for_completion=False,
+            )
+        except FileNotFoundError:
+            return JSONResponse({"error": "TASK_NOT_FOUND"}, status_code=404)
+        runtime.audit.record_sync(
+            client_id="admin",
+            module="gui",
+            tool="admin_task_resume",
+            args={"task_id": task_id, "confirm_irreversible": confirm_irreversible},
+            decision="ALLOW",
+            status="OK",
+            duration_ms=0.0,
+            message=(
+                f"Resumed task '{task_id}' from Desktop "
+                f"(confirm_irreversible={confirm_irreversible})."
+            ),
+        )
+        return JSONResponse(res)
+
+    async def workflow_run(request: Request) -> JSONResponse:
+        if err := _auth_guard(request):
+            return err
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
+        workflow_id = str(body.get("workflow_id") or "").strip()
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if not workflow_id:
+            return JSONResponse({"error": "MISSING_WORKFLOW_ID"}, status_code=400)
+        try:
+            res = runtime.task_manager.run_workflow(
+                workflow_id,
+                params=params,
+                wait_for_completion=False,
+            )
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": "WORKFLOW_NOT_FOUND", "message": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": "INVALID_ARGUMENT", "message": str(exc)}, status_code=400)
+        return JSONResponse(res)
+
     routes = [
         Route("/admin/health", health, methods=["GET"]),
         Route("/admin/panic", panic, methods=["POST"]),
@@ -722,5 +844,10 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         Route("/admin/trash/restore", trash_restore, methods=["POST"]),
         Route("/admin/trash/delete", trash_delete, methods=["POST"]),
         Route("/admin/trash/empty", trash_empty, methods=["POST"]),
+        Route("/admin/tasks", tasks_list, methods=["GET"]),
+        Route("/admin/tasks/{task_id}", task_detail, methods=["GET"]),
+        Route("/admin/tasks/{task_id}/cancel", task_cancel, methods=["POST"]),
+        Route("/admin/tasks/{task_id}/resume", task_resume, methods=["POST"]),
+        Route("/admin/workflows/run", workflow_run, methods=["POST"]),
     ]
     return Starlette(routes=routes)
