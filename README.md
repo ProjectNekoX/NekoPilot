@@ -43,8 +43,8 @@
   - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell`、全屏截屏/OCR 与全桌面坐标/全局热键操控，同时依旧保留急停锁定、统一软删除、8766 管理面隔离与敏感信息脱敏防线。
 - **零依赖 Windows 原生视觉、OCR 与视觉桥接**：
   - `gui_screenshot` 与 `gui_ocr_window` 自动感知窗口遮挡状态，后台或被遮挡窗口优先通过 Win32 `PrintWindow` 后台采集，前台窗口走高速 `mss` 抓取；支持 `copy_to_clipboard=true` 直接写入系统图像剪贴板。
-  - 内置零外部依赖的 **WinRT 本地 OCR 引擎**（内置深色主题自适应 2× 放大反色与对比度增强），直接返回文字内容与窗口相对点击坐标 `(rel_x, rel_y)`。
-  - 新增 `fs_read_image`（本地图片读取）、`gui_analyze_image`（支持 `.env` 配置 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容接口 / 本地 Ollama VLM 的纯文本视觉桥接，未配置时自动回退本地 OCR）、全链路 Windows 锁屏 `[DESKTOP_LOCKED]` 前置拦截与 `gui_action_batch` 微动作批处理（内置前后像素变化检测），兼容过滤 `ImageContent` 的 Web 端 MCP 宿主。
+  - 内置零外部依赖的 **常驻热复用 WinRT 本地 OCR 引擎**（预热 Worker 消除冷启动，深色主题自适应 2× 放大反色与对比度增强），配合 **`gui_snapshot`** 融合 UIA 控件树与 OCR 输出去重编号的 `@u1/@u2` 语义元素表。
+  - 支持 `fs_read_image`、`gui_analyze_image`（`.env` 视觉桥接 + OCR 自动回退）、全链路 `[DESKTOP_LOCKED]` 锁屏拦截、单次往返 **`act + observe`（`observe_after`）**、后台无响应自动切前台重试，以及最多 **25 步条件驱动 `gui_action_batch`**（`wait_until` / `click_text` / `if_exists_click` / `@uN` 引用），大幅压缩云端 Agent 操控往返耗时。
 - **原生 CDP 浏览器自动化（`browser` 模块）**：
   - 零 Playwright/Selenium 重依赖，直接通过原生 Chrome DevTools Protocol 托管或附着本机 Edge/Chrome，提供 `@e1/@e2` 纯文本语义快照、精确点击/输入/下拉/滚动/上传/JS 执行与控制台网络日志诊断，并永久禁止访问 `127.0.0.1:8766` 本地管理面。
 - **全链路安全与密钥隔离**：
@@ -87,7 +87,7 @@
 
 ---
 
-## 内置 MCP 工具一览（共 43 个）
+## 内置 MCP 工具一览（共 44 个）
 
 所有模块均可在 `config.yaml` 或桌面端「沙箱策略」页按模块或单工具粒度动态开关。
 
@@ -120,11 +120,12 @@
 | `gui_focus_window` | 还原并聚焦指定窗口，返回 `is_foreground_after` 真实置前校验 | 校验窗口白名单与桌面未锁屏（`[DESKTOP_LOCKED]`） |
 | `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR 或写入图像剪贴板 | 遮挡窗口自动切换 `PrintWindow` 后台截屏；写入剪贴板校验锁屏状态 |
 | `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（默认 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容 / 本地 Ollama VLM），未配置时回退 WinRT OCR |
-| `gui_ocr_window` | 调用本地 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，深色界面自动 2× 放大反色与对比度增强，返回相对坐标 `(rel_x, rel_y)` |
+| `gui_ocr_window` | 调用常驻热复用 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，常驻预热 Worker 消除冷启动，深色界面自动 2× 放大反色增强，返回相对坐标 `(rel_x, rel_y)` |
 | `gui_inspect_ui_tree` | 读取 Windows UI Automation 控件树及相对坐标 | 校验窗口白名单与最大深度 |
-| `gui_mouse_action` | 执行点击、双击、右键、中键、移动、纵横滚轮、拖拽与修饰键点击（支持 `background=true` 后台静默操控及 Turbo `window_id=0` 全桌面坐标） | 窗口/虚拟桌面坐标安全裁剪 + 前台锁屏拦截 |
-| `gui_keyboard_input` | 输入文本、Unicode 直发、剪贴板粘贴或发送组合键（支持 `background=true` 与 Turbo `window_id=0` 全局热键） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 + 前台锁屏拦截 |
-| `gui_action_batch` | 单次 RPC 串行执行 1–15 步 GUI 微动作（点击/延时/输入/粘贴/热键/聚焦），可选前后像素变化检测与末尾 OCR | 执行前全量预校验所有坐标与热键，无像素变化时自动告警 |
+| `gui_snapshot` | 统一桌面语义快照：融合 UIA 控件树与热 WinRT OCR，输出去重编号的 `@u1/@u2/...` 精简元素表并按窗口缓存 | 遵循窗口白名单与全屏限制，支持纯 UIA 极速模式与关键词过滤 |
+| `gui_mouse_action` | 执行点击、双击、右键、中键、移动、纵横滚轮、拖拽与修饰键点击（支持坐标或 `@uN` 语义引用、`observe_after` 单轮回传与 `retry_foreground_on_no_change` 自动前台重试） | 窗口/虚拟桌面坐标安全裁剪 + 前台锁屏拦截 |
+| `gui_keyboard_input` | 输入文本、Unicode 直发、剪贴板粘贴或发送组合键（支持 `ref='@uN'` 自动先聚焦输入、`observe_after` 与 Turbo 全局热键） | 严格模式下拦截 `alt+f4`、`win+r`、`ctrl+alt+del` 等高危热键 + 前台锁屏拦截 |
+| `gui_action_batch` | 单次 RPC 串行执行 1–25 步条件驱动 GUI 微动作（`@uN` 引用 / `wait_until` / `click_text` / `if_exists_click` / 键鼠 / 延时），支持 `observe_after` 与后台无响应自动前台重试 | 执行前全量预校验所有步骤、坐标与热键，无像素变化时告警或自动自愈 |
 | `gui_manage_window` | 管理窗口状态与几何位置（最小化、最大化、还原、关闭、移动、缩放、置顶/取消置顶） | 永久禁止关闭系统关键窗口与 NekoPilot 自身窗口 |
 | `gui_wait_for` | 轮询等待目标窗口、OCR 文本或 UIA 控件出现（上限 30s） | 减少多轮盲等与重复截屏，遵循窗口与全屏权限边界 |
 | `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式，并校验桌面未锁屏 |
@@ -338,7 +339,7 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（95 passed, 2 skipped）
+# 运行 Python 后端单元测试（97 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
 # 运行 Go 桌面端单元测试与静态检查

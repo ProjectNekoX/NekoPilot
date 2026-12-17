@@ -181,6 +181,16 @@ def _save_cache_screenshot(runtime: RuntimeState, window_id: int, data: bytes, f
         return ""
 
 
+def _save_fast_png_to_cache(runtime: RuntimeState, window_id: int, pil_img: Any) -> str:
+    """Fast PNG cache write (compress_level=1) for internal OCR/snapshot pipelines."""
+    try:
+        buf = io.BytesIO()
+        pil_img.save(buf, format="PNG", compress_level=1)
+        return _save_cache_screenshot(runtime, window_id, buf.getvalue(), "png")
+    except Exception:
+        return ""
+
+
 def _is_window_foreground(hwnd: int) -> bool:
     if os.name != "nt" or not hwnd:
         return False

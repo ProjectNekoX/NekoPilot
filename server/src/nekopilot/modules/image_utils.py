@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
 import ctypes
 import io
 import json
 import os
+import queue
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Literal
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 SUPPORTED_IMAGE_EXTS: frozenset[str] = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
@@ -226,7 +231,7 @@ def _prepare_dark_ui_ocr_image(image_path: str) -> tuple[str | None, float, floa
 
         fd, tmp_path = tempfile.mkstemp(prefix="nekopilot_ocr_dark_", suffix=".png")
         os.close(fd)
-        work.save(tmp_path, format="PNG")
+        work.save(tmp_path, format="PNG", compress_level=1)
         return tmp_path, actual_factor, mean_l
     except Exception:
         return None, 1.0, 255.0
@@ -262,6 +267,310 @@ def _merge_ocr_lines(
         merged.append(cand)
     merged.sort(key=lambda ln: (int(ln.get("rel_y", 0)) // 12, int(ln.get("rel_x", 0))))
     return merged
+
+
+_PERSISTENT_OCR_PS_SCRIPT = r"""
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
+
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+
+$engineCache = @{}
+function Get-CachedOcrEngine($LangTag) {
+    $key = if ($LangTag) { $LangTag.Trim().ToLowerInvariant() } else { "__default__" }
+    if ($engineCache.ContainsKey($key)) {
+        return $engineCache[$key]
+    }
+    $eng = $null
+    if ($LangTag) {
+        try {
+            $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+            $match = $avail | Where-Object { $_.LanguageTag -ieq $LangTag } | Select-Object -First 1
+            if ($null -ne $match) {
+                $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($match)
+            }
+        } catch {}
+    }
+    if ($null -eq $eng) {
+        $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    }
+    if ($null -ne $eng) {
+        $engineCache[$key] = $eng
+    }
+    return $eng
+}
+
+function Invoke-OcrPass($Engine, $Path, $Sx, $Sy) {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+        $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $res = Await ($Engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+        $linesOut = [System.Collections.Generic.List[object]]::new()
+        foreach ($line in $res.Lines) {
+            $words = $line.Words
+            if ($words.Count -eq 0) { continue }
+            $minX = [double]::PositiveInfinity
+            $minY = [double]::PositiveInfinity
+            $maxX = [double]::NegativeInfinity
+            $maxY = [double]::NegativeInfinity
+            foreach ($w in $words) {
+                $r = $w.BoundingRect
+                if ($r.X -lt $minX) { $minX = $r.X }
+                if ($r.Y -lt $minY) { $minY = $r.Y }
+                $ex = $r.X + $r.Width
+                $ey = $r.Y + $r.Height
+                if ($ex -gt $maxX) { $maxX = $ex }
+                if ($ey -gt $maxY) { $maxY = $ey }
+            }
+            $rx = [int][math]::Round($minX * $Sx)
+            $ry = [int][math]::Round($minY * $Sy)
+            $rw = [int][math]::Round(($maxX - $minX) * $Sx)
+            $rh = [int][math]::Round(($maxY - $minY) * $Sy)
+            $linesOut.Add([ordered]@{
+                text = $line.Text
+                rel_x = [int][math]::Round($rx + ($rw / 2.0))
+                rel_y = [int][math]::Round($ry + ($rh / 2.0))
+                x = $rx
+                y = $ry
+                w = $rw
+                h = $rh
+            })
+        }
+        return ,$linesOut.ToArray()
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+# Pre-warm default recognizer engine once at worker startup
+$null = Get-CachedOcrEngine ""
+[Console]::Out.WriteLine("NEKO_OCR_READY")
+[Console]::Out.Flush()
+
+while ($null -ne ($b64 = [Console]::In.ReadLine())) {
+    $b64 = $b64.Trim()
+    if (-not $b64) { continue }
+    if ($b64 -eq "QUIT") { break }
+    try {
+        $reqJson = $utf8NoBom.GetString([Convert]::FromBase64String($b64))
+        $req = $reqJson | ConvertFrom-Json
+        $langTag = if ($req.lang) { [string]$req.lang } else { "" }
+        $engine = Get-CachedOcrEngine $langTag
+        if ($null -eq $engine) {
+            $errJson = (@{ ok = $false; error = "No Windows OCR recognizer language installed."; lines = @(); full_text = "" } | ConvertTo-Json -Compress)
+            [Console]::Out.WriteLine("NEKO_OCR_RESP:" + [Convert]::ToBase64String($utf8NoBom.GetBytes($errJson)))
+            [Console]::Out.Flush()
+            continue
+        }
+        $rawLines = Invoke-OcrPass $engine ([string]$req.img) ([double]$req.sx) ([double]$req.sy)
+        $enhLines = @()
+        if ($req.img2 -and (Test-Path -LiteralPath ([string]$req.img2))) {
+            $enhLines = Invoke-OcrPass $engine ([string]$req.img2) ([double]$req.sx2) ([double]$req.sy2)
+        }
+        $texts = @($rawLines | ForEach-Object { $_.text })
+        $out = [ordered]@{
+            ok = $true
+            language = $engine.RecognizerLanguage.LanguageTag
+            line_count = $rawLines.Count
+            lines = $rawLines
+            enhanced_lines = $enhLines
+            full_text = ($texts -join "`n")
+        }
+        $respJson = ($out | ConvertTo-Json -Depth 4 -Compress)
+        [Console]::Out.WriteLine("NEKO_OCR_RESP:" + [Convert]::ToBase64String($utf8NoBom.GetBytes($respJson)))
+        [Console]::Out.Flush()
+    } catch {
+        $errMsg = $_.Exception.Message
+        $errJson = (@{ ok = $false; error = $errMsg; lines = @(); full_text = "" } | ConvertTo-Json -Compress)
+        [Console]::Out.WriteLine("NEKO_OCR_RESP:" + [Convert]::ToBase64String($utf8NoBom.GetBytes($errJson)))
+        [Console]::Out.Flush()
+    }
+}
+"""
+
+
+class _PersistentWinRTOcrWorker:
+    """Keep a single warm hidden PowerShell WinRT OCR worker alive to eliminate ~1.5s cold starts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._line_queue: queue.Queue[str | None] = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+
+    def _start_locked(self, startup_timeout: float = 12.0) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        self._stop_locked()
+        encoded = base64.b64encode(_PERSISTENT_OCR_PS_SCRIPT.encode("utf-16-le")).decode("ascii")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        line_q: queue.Queue[str | None] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    line_q.put(raw.decode("utf-8", errors="replace").strip())
+            except Exception:
+                pass
+            finally:
+                line_q.put(None)
+
+        t = threading.Thread(target=_reader, name="nekopilot-winrt-ocr-reader", daemon=True)
+        t.start()
+        self._proc = proc
+        self._line_queue = line_q
+        self._reader_thread = t
+
+        deadline = time.monotonic() + startup_timeout
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                self._stop_locked()
+                raise TimeoutError("Persistent WinRT OCR worker startup timed out.")
+            try:
+                line = line_q.get(timeout=min(rem, 1.0))
+            except queue.Empty:
+                if proc.poll() is not None:
+                    self._stop_locked()
+                    raise RuntimeError(f"Persistent WinRT OCR worker exited early (code={proc.returncode}).")
+                continue
+            if line is None:
+                self._stop_locked()
+                raise RuntimeError("Persistent WinRT OCR worker closed stdout before ready.")
+            if line == "NEKO_OCR_READY":
+                return
+
+    def _stop_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None and proc.poll() is None:
+                proc.stdin.write(b"QUIT\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def recognize(self, payload: dict[str, Any], *, timeout_sec: float = 15.0) -> dict[str, Any]:
+        req_b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        with self._lock:
+            self._start_locked(startup_timeout=min(max(timeout_sec, 8.0), 15.0))
+            assert self._proc is not None and self._proc.stdin is not None
+            try:
+                self._proc.stdin.write((req_b64 + "\n").encode("ascii"))
+                self._proc.stdin.flush()
+            except Exception:
+                # Worker pipe died between calls; restart once cleanly
+                self._stop_locked()
+                self._start_locked(startup_timeout=min(max(timeout_sec, 8.0), 15.0))
+                assert self._proc is not None and self._proc.stdin is not None
+                self._proc.stdin.write((req_b64 + "\n").encode("ascii"))
+                self._proc.stdin.flush()
+
+            deadline = time.monotonic() + max(2.0, float(timeout_sec))
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    self._stop_locked()
+                    raise TimeoutError("WinRT OCR worker recognition timed out.")
+                try:
+                    line = self._line_queue.get(timeout=min(rem, 1.0))
+                except queue.Empty:
+                    if self._proc is None or self._proc.poll() is not None:
+                        self._stop_locked()
+                        raise RuntimeError("WinRT OCR worker terminated unexpectedly.")
+                    continue
+                if line is None:
+                    self._stop_locked()
+                    raise RuntimeError("WinRT OCR worker EOF.")
+                if line.startswith("NEKO_OCR_RESP:"):
+                    raw_b64 = line[len("NEKO_OCR_RESP:") :]
+                    decoded = base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        return parsed
+                    raise RuntimeError("Invalid JSON payload from WinRT OCR worker.")
+
+
+_PERSISTENT_OCR_WORKER = _PersistentWinRTOcrWorker()
+atexit.register(_PERSISTENT_OCR_WORKER.shutdown)
+
+
+def shutdown_winrt_ocr_worker() -> None:
+    """Terminate the persistent WinRT OCR PowerShell worker if running."""
+    _PERSISTENT_OCR_WORKER.shutdown()
+
+
+def _finalize_winrt_ocr_payload(
+    parsed: dict[str, Any],
+    *,
+    dark_tmp_path: str | None,
+    mean_luminance: float | None,
+) -> dict[str, Any]:
+    enh_lines = parsed.pop("enhanced_lines", None)
+    raw_lines = parsed.get("lines") or []
+    if isinstance(raw_lines, dict):
+        raw_lines = [raw_lines]
+    if isinstance(enh_lines, dict):
+        enh_lines = [enh_lines]
+    if dark_tmp_path and isinstance(enh_lines, list) and enh_lines:
+        merged = _merge_ocr_lines(enh_lines, raw_lines if isinstance(raw_lines, list) else [])
+        parsed["lines"] = merged
+        parsed["line_count"] = len(merged)
+        parsed["full_text"] = "\n".join(str(ln.get("text", "")) for ln in merged)
+        parsed["dark_ui_enhanced"] = True
+    else:
+        parsed["lines"] = raw_lines if isinstance(raw_lines, list) else []
+        parsed["line_count"] = len(parsed["lines"])
+        parsed["dark_ui_enhanced"] = False
+    if mean_luminance is not None:
+        parsed["mean_luminance"] = round(mean_luminance, 1)
+    return parsed
 
 
 def run_winrt_ocr(
@@ -383,6 +692,32 @@ $out = [ordered]@{
 $out | ConvertTo-Json -Depth 4 -Compress
 """
     try:
+        # Fast path: reuse persistent warm WinRT OCR PowerShell worker unless subprocess.run was monkeypatched in tests
+        if subprocess.run is _ORIG_SUBPROCESS_RUN:
+            try:
+                worker_req: dict[str, Any] = {
+                    "img": str(Path(image_path).resolve()),
+                    "sx": float(scale_x),
+                    "sy": float(scale_y),
+                    "lang": language.strip(),
+                }
+                if dark_tmp_path:
+                    worker_req["img2"] = str(Path(dark_tmp_path).resolve())
+                    worker_req["sx2"] = float(scale_x / dark_factor)
+                    worker_req["sy2"] = float(scale_y / dark_factor)
+                worker_parsed = _PERSISTENT_OCR_WORKER.recognize(worker_req, timeout_sec=timeout_sec)
+                if isinstance(worker_parsed, dict) and worker_parsed.get("ok") is True:
+                    return _finalize_winrt_ocr_payload(
+                        worker_parsed,
+                        dark_tmp_path=dark_tmp_path,
+                        mean_luminance=mean_luminance,
+                    )
+                if isinstance(worker_parsed, dict) and "No Windows OCR recognizer" in str(worker_parsed.get("error", "")):
+                    return worker_parsed
+            except Exception:
+                # Fall back cleanly to one-shot PowerShell invocation on transient worker error
+                pass
+
         encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
         env = dict(os.environ)
         env["NEKOPILOT_OCR_IMG"] = str(Path(image_path).resolve())

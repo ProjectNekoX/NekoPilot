@@ -324,9 +324,9 @@ async def test_gui_action_batch_executes_diff_and_ocr(
         )
     assert events == []
 
-    # Rejects > 15 steps
-    with pytest.raises(Exception, match="at most 15"):
+    # Rejects > 25 steps
+    with pytest.raises(Exception, match="at most 25"):
         await mcp.call_tool(
             "gui_action_batch",
-            {"window_id": 223344, "steps": [{"type": "sleep", "ms": 1}] * 16},
+            {"window_id": 223344, "steps": [{"type": "sleep", "ms": 1}] * 26},
         )

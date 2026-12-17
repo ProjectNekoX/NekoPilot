@@ -163,10 +163,13 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
                     if vision_configured
                     else "优先调用 gui_analyze_image（自动回退本地 WinRT OCR；用户可在桌面端「设置 → 视觉桥接模型」配置并热生效）、"
                 )
-                + "gui_ocr_window 或 gui_inspect_ui_tree 获取文字与窗口相对点击坐标 (rel_x, rel_y)。"
+                + "gui_snapshot（融合 UIA 控件与常驻热复用 WinRT OCR，返回带 @u1/@u2 编号的精简元素表）、gui_ocr_window 或 gui_inspect_ui_tree 获取目标。"
+                "后续操作可直接向 gui_mouse_action / gui_keyboard_input / gui_action_batch 传入 ref='@uN' 避免盲猜像素坐标，"
+                "并传 observe_after='diff'|'ocr'|'snapshot' 在同一次调用内拿回操作后状态，减少往返耗时。"
                 "执行鼠标/键盘操作时默认优先使用 background=true 后台静默派发（不抢用户鼠标和前台焦点）；"
-                "gui_ocr_window 已内置深色主题自适应反色增强。多步连续操作（如点击→输入/粘贴→回车→OCR 核验）"
-                "优先使用 gui_action_batch 合并为单次调用，并可开启 verify_visual_change 自动检测窗口是否真有像素响应。"
+                "gui_ocr_window 与 gui_snapshot 均内置常驻热 OCR Worker 与深色主题自适应反色增强。多步连续操作"
+                "（如点击 @u5 → wait_until 等待文字/像素变化 → 输入/粘贴 → 回车 → observe_after 核验）"
+                "优先使用 gui_action_batch（最多 25 步，支持 click_text / if_exists_click / retry_foreground_on_no_change=true 后台无响应自动切前台重试）合并为单次调用。"
                 "Turbo 模式下可传 window_id=0 进行全桌面坐标/全局热键操作，亦可使用 gui_manage_window、gui_wait_for，"
                 "以及 gui_list_tray_icons / gui_tray_action 原生唤醒最小化到系统托盘的 Electron 应用（如 QQ/微信）。"
                 "若遇到 [DESKTOP_LOCKED] 说明系统处于锁屏或 UAC 安全桌面，请先提示用户解锁屏幕再继续。"
@@ -235,6 +238,8 @@ def build_capabilities_payload(runtime: RuntimeState) -> dict[str, Any]:
             "show_control_indicator": cfg.modules.gui.show_control_indicator,
             "vision_bridge_configured": vision_configured,
             "dark_ui_ocr_enhanced": True,
+            "semantic_snapshot": True,
+            "persistent_ocr_worker": True,
             "desktop_locked": bool(get_desktop_lock_status().get("locked")),
             "allowed_window_rules": [
                 {"process_name": r.process_name, "title_regex": r.title_regex}
@@ -270,7 +275,7 @@ def build_mcp_server(runtime: RuntimeState) -> MCPServer:
         "(1) Call 'sys_get_capabilities' (or read 'sandbox://capabilities') first to inspect active permissions, today's date, and rules. "
         "(2) Do NOT create files directly in the 'workspace' root; always create a dated subfolder 'workspace/YYYY-MM-DD/<task>' first and work inside it. "
         "(3) 'term_exec' and 'term_run_shell' run inside an ephemeral Windows Job Object that kills all spawned child processes when the command exits — NEVER use shell commands (Start-Process, cmd /c start, etc.) to launch persistent GUI/background apps; ALWAYS use 'sys_launch_app' instead. "
-        "(4) In Web MCP hosts that strip binary images, prefer 'gui_analyze_image', 'gui_ocr_window', or 'gui_inspect_ui_tree', and default to 'background=true' for non-intrusive GUI actions. "
+        "(4) In Web MCP hosts that strip binary images, prefer 'gui_snapshot' (@uN semantic controls+OCR), 'gui_analyze_image', 'gui_ocr_window', or 'gui_inspect_ui_tree'; use 'ref=@uN', 'gui_action_batch' (with wait_until/click_text), and 'observe_after' to minimize round-trips, and default to 'background=true' for non-intrusive GUI actions. "
         "(5) Always show the user the executed command, modified paths, and key stdout/stderr output clearly in your response."
     )
     if turbo:
@@ -557,4 +562,10 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
     finally:
         for t in restart_watchdog:
             t.cancel()
+        try:
+            from nekopilot.modules.image_utils import shutdown_winrt_ocr_worker
+
+            shutdown_winrt_ocr_worker()
+        except Exception:
+            pass
     return RESTART_EXIT_CODE if runtime.restart_requested else 0
