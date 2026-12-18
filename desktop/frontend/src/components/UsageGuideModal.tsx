@@ -180,7 +180,7 @@ export default function UsageGuideModal({
                   className="rounded-full px-2 py-0.5 text-[11px] font-bold"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  v0.9.5
+                  v0.9.6
                 </span>
                 <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                   · 右上角图标可随时重开

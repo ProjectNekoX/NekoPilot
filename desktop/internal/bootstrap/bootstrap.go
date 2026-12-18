@@ -529,7 +529,7 @@ func (m *Manager) downloadStandaloneUv(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "NekoPilot-Bootstrap/0.9.5")
+	req.Header.Set("User-Agent", "NekoPilot-Bootstrap/0.9.6")
 	client := &http.Client{Timeout: 3 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {

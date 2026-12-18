@@ -144,7 +144,7 @@ func TestDownloadRejectsTamperedSHA256(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/ProjectNekoX/NekoPilot/releases/latest":
 			_ = json.NewEncoder(w).Encode(githubRelease{
-				TagName: "v0.9.6",
+				TagName: "v9.9.9",
 				Assets: []githubAsset{
 					{
 						Name:               "NekoPilot.exe",
@@ -336,7 +336,7 @@ func TestDownloadRejectsMissingSHA256Asset(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/ProjectNekoX/NekoPilot/releases/latest":
 			_ = json.NewEncoder(w).Encode(githubRelease{
-				TagName: "v0.9.6",
+				TagName: "v9.9.9",
 				Assets: []githubAsset{
 					{
 						Name:               "NekoPilot.exe",

@@ -884,7 +884,7 @@ export default function App() {
             }
           >
             <History className="h-3 w-3 opacity-80" />
-            <span>NekoPilot {updateState?.current_version || '0.9.5'}</span>
+            <span>NekoPilot {updateState?.current_version || '0.9.6'}</span>
             {updateState?.has_update && !updateState.is_ignored && (
               <span
                 className="h-2 w-2 rounded-full"

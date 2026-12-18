@@ -544,6 +544,18 @@ func GetWorkingFileDiff(dir string, relPath string) GitDiffResult {
 func CuratedReleases() []ReleaseEntry {
 	return []ReleaseEntry{
 		{
+			Version: "0.9.6",
+			Date:    "2026-12",
+			Title:   "GUI Agent 1.0、Game Automation 1.0、零拷贝 DXGI 加速与全系统安全纵深加固",
+			Highlights: []string{
+				"上线 GUI Agent 1.0（任务中心、SQLite 持久化工作流、规划/多源元素解析/执行后核验/异常弹窗恢复与不可逆操作人工二次确认防重放）",
+				"上线 Game Automation 1.0：支持独立子进程零拷贝 SharedMemory DXGI 高速捕获（~25ms）、帧序列与去抖状态机、结构化 HUD/场景感知、Win32 ScanCode 硬件按键与前台焦点安全校验，并完成《原神》大世界实测验证",
+				"设置页新增游戏感知加速组件管理（DXGI / OpenCV / ONNX Runtime 一键下载、独立开关、超时与取消回收），内置 Windows System32 VC++ 运行时预加载彻底修复 Anaconda 环境下 ONNX Runtime 崩溃",
+				"完成全模块两轮安全与稳定性深度审查与加固：OAuth 2.1 强制 PKCE S256、限权 Token 确认码防提权、待审批状态设备 Proof 校验、Legacy SSE 会话归属绑定、跨模块文件权限与 SSRF 环回/3xx 重定向防护、子进程密钥脱敏与 CmdGuard/PathGuard 边界收口",
+				"桌面端与工程优化：全量 Go Admin Client 并发加锁与配置保存防覆盖、Supervisor 1MB 日志缓冲与隐藏 taskkill 黑窗、任务中心/实时审计/Diff 视图满高与窄屏响应式布局优化",
+			},
+		},
+		{
 			Version: "0.9.5",
 			Date:    "2026-12",
 			Title:   "一键引擎初始化、便携完整包、双配色四主题、Ed25519 发布签名与安全性能加固",
@@ -681,7 +693,7 @@ func GetRepoCommits(dir string, limit int) []GitCommitSummary {
 func GetAppChangelog(repoDir string, limit int) AppChangelog {
 	cleanDir := filepath.Clean(strings.TrimSpace(repoDir))
 	res := AppChangelog{
-		CurrentVersion: "0.9.5",
+		CurrentVersion: "0.9.6",
 		RepoDir:        cleanDir,
 		Releases:       CuratedReleases(),
 		Commits:        []GitCommitSummary{},

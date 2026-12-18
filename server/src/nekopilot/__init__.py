@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.5"
+__version__ = "0.9.6"
 
 
 from nekopilot._win_vc_runtime import ensure_windows_vc_runtime_loaded

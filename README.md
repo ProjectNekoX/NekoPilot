@@ -6,7 +6,7 @@
 
 **安全可控的本地电脑操控 MCP 服务器与 Windows 原生桌面控制端**
 
-[![Version](https://img.shields.io/badge/VERSION-v0.9.5-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
+[![Version](https://img.shields.io/badge/VERSION-v0.9.6-C4B5FD?style=for-the-badge&labelColor=555555)](server/pyproject.toml)
 [![Platform](https://img.shields.io/badge/PLATFORM-WINDOWS-8EC5FC?style=for-the-badge&labelColor=555555)](#环境要求)
 [![Python](https://img.shields.io/badge/PYTHON-3.11%2B-A7F3D0?style=for-the-badge&logo=python&logoColor=white&labelColor=555555)](server/pyproject.toml)
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
@@ -285,7 +285,7 @@ cd desktop
 ### 第 4 步：日常监控、急停与故障排查
 - **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
 - **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交后按文件清单 + Diff 行分片双层懒加载，支持路径搜索与图片对比）。
-- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.5`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
+- **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.6`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
   - 权限被拦截或 401 鉴权失败：查看「**实时审计**」中的 `DENY` 记录与 `auth_reason`。
   - 服务启动异常或请求耗时定位：查看「**引擎日志**」（实时区分 `[stdout]` / `[stderr]`），历史日志自动落盘在 `logs/server.log`（5MB 轮转）。
@@ -310,7 +310,7 @@ cd desktop
 NekoPilot/
 ├── config.example.yaml          # 严格沙箱默认配置模板
 ├── server/                      # Python MCP 核心引擎
-│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.5)
+│   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.6)
 │   ├── src/nekopilot/
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
@@ -356,6 +356,13 @@ npm test
 ---
 
 ## 版本记录
+
+### v0.9.6
+- **GUI Agent 1.0 闭环自动化与任务中心**：新增 SQLite 持久化任务管理器与桌面端「任务中心」页面，支持计划生成/校验、多源目标解析（UIA/OCR/Vision）、执行后验证、异常弹窗恢复与不可逆操作一次性人工确认防重放。
+- **Game Automation 1.0 与零拷贝 DXGI 加速**：上线独立隔离捕获子进程零拷贝 SharedMemory DXGI 高速捕获（~25ms）、跨请求连续帧序列与去抖状态机、结构化 HUD/场景语义感知、Win32 ScanCode 硬件按键注入与前台焦点安全校验，并完成《原神》大世界与邮箱领取实测。
+- **游戏感知加速组件一键管理与 VC++ 运行时自愈**：设置页新增 DXGI / OpenCV / ONNX Runtime 可选组件的一键安装、独立开关、超时与取消回收机制；内置 Windows System32 VC++ 运行时预加载修复 Anaconda 环境下 ONNX Runtime 崩溃问题。
+- **全系统两轮安全纵深加固**：强制 OAuth 2.1 PKCE `S256`、静态限权 Token 确认码防提权、待审批状态设备 Proof 校验、Legacy SSE 会话归属绑定、跨模块文件权限与 SSRF 环回/3xx 重定向防护、子进程环境变量密钥脱敏、Admin Plane Host/Origin 校验、主事件循环同步阻塞卸载以及 `CmdGuard`/`PathGuard` 边界收口。
+- **桌面端稳定性与布局优化**：全量修复 Go 桌面桥接并发锁与配置保存防覆盖、`ClearCache` 保护 `trusted_devices.json`、`Supervisor` 1MB 日志缓冲与隐藏 `taskkill` 窗口，并优化任务中心、实时审计、文件/Git 改动与图片 Diff 在满高和窄屏下的滚动布局。
 
 ### v0.9.5
 - **一键本地 Python 引擎初始化与便携完整包**：新增 `internal/bootstrap` 运行时检测与前端 `EnvBootstrapModal` 一键初始化向导，支持便携内置运行时、`server/.venv`（`uv`/`pip`）与独立 `uv` 自动拉取 Python 3.11 三种策略（支持国内 PyPI 镜像加速与 `.cache` 统一目录）；`desktop/build.ps1` 与 GitHub Actions 新增 `-Portable` 便携完整包构建与导入冒烟校验，仓库补充 MIT `LICENSE`。

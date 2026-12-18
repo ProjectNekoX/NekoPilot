@@ -61,7 +61,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = "0.9.5"
+        $Version = "0.9.6"
     }
 }
 $normVersion = $Version.Trim().TrimStart("v", "V")

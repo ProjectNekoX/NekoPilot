@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nekopilot"
-version = "0.9.5"
+version = "0.9.6"
 description = "Strict-sandboxed Local PC Control MCP Server for Web Agents"
 requires-python = ">=3.11"
 dependencies = [

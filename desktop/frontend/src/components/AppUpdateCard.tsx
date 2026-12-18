@@ -295,7 +295,7 @@ export default function AppUpdateCard({
                 className="mono rounded-full px-2 py-0.5 text-[10.5px] font-bold"
                 style={{ background: 'var(--surface-soft)', color: 'var(--ink)', border: '1px solid var(--line)' }}
               >
-                当前 v{updateState?.current_version || '0.9.5'}
+                当前 v{updateState?.current_version || '0.9.6'}
               </span>
               <span
                 className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-bold"
