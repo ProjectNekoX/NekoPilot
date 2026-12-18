@@ -684,6 +684,7 @@ class GameRuntime:
                     task_id=task.task_id,
                     token=token,
                     dry_run=spec.dry_run,
+                    source_bounds=frame.source_bounds or None,
                 )
                 if act_res.executed and act_res.kind not in ("wait", "noop"):
                     actions_executed += 1

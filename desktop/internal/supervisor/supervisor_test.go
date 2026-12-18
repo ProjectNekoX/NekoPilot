@@ -248,3 +248,24 @@ func TestPipeLogsKeepsFramedBannerAtomicAcrossConcurrentStreams(t *testing.T) {
 	mu.Unlock()
 	checkContiguous("emitted events", emittedCopy)
 }
+
+func TestPipeLogsHandlesLinesOver64KB(t *testing.T) {
+	repoRoot := t.TempDir()
+	var received []string
+	sup := New(repoRoot, filepath.Join(repoRoot, "config.yaml"), "secret", func(line string) {
+		received = append(received, line)
+	}, nil)
+
+	bigLine := strings.Repeat("X", 96*1024)
+	sup.pipeLogs(strings.NewReader(bigLine+"\nafter-big\n"), "[stdout] ")
+	sup.mu.Lock()
+	sup.closeLogFileLocked()
+	sup.mu.Unlock()
+
+	if len(received) != 2 {
+		t.Fatalf("expected 2 lines (96KB line + trailing line), got %d", len(received))
+	}
+	if received[1] != "[stdout] after-big" {
+		t.Fatalf("expected trailing line after 96KB line, got %q", received[1])
+	}
+}

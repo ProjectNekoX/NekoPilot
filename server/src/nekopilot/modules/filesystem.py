@@ -110,11 +110,32 @@ def _final_path_from_fd(fd: int, fallback: Path) -> Path:
     return Path(os.path.realpath(fallback))
 
 
+def _is_windows_junction(target: Path) -> bool:
+    if os.name != "nt":
+        return False
+    is_junc = getattr(target, "is_junction", None)
+    if callable(is_junc):
+        try:
+            if is_junc():
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(str(target))
+        attrs = int(getattr(st, "st_file_attributes", 0) or 0)
+        # FILE_ATTRIBUTE_REPARSE_POINT (0x0400) on a directory indicates junction/mount point/symlink
+        if (attrs & 0x0400) != 0 and stat.S_ISDIR(st.st_mode):
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _reject_symlink_in_strict(target: Path, turbo: bool) -> None:
-    if not turbo and target.is_symlink():
+    if not turbo and (target.is_symlink() or _is_windows_junction(target)):
         raise SandboxViolationError(
             "SYMLINK_TARGET_BLOCKED",
-            "Refusing destructive filesystem operation on a symbolic link in strict sandbox mode.",
+            "Refusing destructive filesystem operation on a symbolic link or NTFS junction in strict sandbox mode.",
         )
 
 

@@ -506,6 +506,7 @@ var protectedCacheEntries = map[string]bool{
 	"webquota_cache.json":  true,
 	"oauth_store.json":     true,
 	"device_trust.json":    true,
+	"trusted_devices.json": true,
 }
 
 func isProtectedCacheEntry(name string) bool {
@@ -723,21 +724,9 @@ func (a *App) SaveConfigAndRestart(cfg configstore.AppConfig) error {
 
 	a.mu.Lock()
 	// Desktop preferences (close action, autostart, admin elevation, updater prefs)
-	// are managed by SaveDesktopSettings / SaveUpdatePreferences, not the generic config save.
-	if strings.TrimSpace(cfg.Desktop.CloseAction) == "" {
-		cfg.Desktop = a.cfg.Desktop
-	} else if cfg.Desktop.AutoCheckUpdates == nil {
-		cfg.Desktop.AutoCheckUpdates = a.cfg.Desktop.AutoCheckUpdates
-		if !cfg.Desktop.AutoDownloadUpdates {
-			cfg.Desktop.AutoDownloadUpdates = a.cfg.Desktop.AutoDownloadUpdates
-		}
-		if !cfg.Desktop.IncludePrerelease {
-			cfg.Desktop.IncludePrerelease = a.cfg.Desktop.IncludePrerelease
-		}
-		if strings.TrimSpace(cfg.Desktop.IgnoredVersion) == "" {
-			cfg.Desktop.IgnoredVersion = a.cfg.Desktop.IgnoredVersion
-		}
-	}
+	// are exclusively managed by SaveDesktopSettings / SaveUpdatePreferences / SetAutoStart,
+	// never by SandboxConfig / Tunnel SaveConfigAndRestart. Always preserve the live Desktop config.
+	cfg.Desktop = a.cfg.Desktop
 
 	// Preserve game_acceleration flags managed via GameAddonsCard / Python Admin API.
 	if diskErr == nil {
@@ -745,14 +734,18 @@ func (a *App) SaveConfigAndRestart(cfg configstore.AppConfig) error {
 	} else {
 		cfg.Modules.Gui.GameAcceleration = a.cfg.Modules.Gui.GameAcceleration
 	}
+	a.mu.Unlock()
 
+	// Persist to disk BEFORE mutating in-memory a.cfg / a.admin so failed writes never desync memory.
+	if err := configstore.Save(a.configPath, cfg); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
 	a.cfg = cfg
 	a.admin = adminclient.New(cfg.Server.AdminHost, cfg.Server.AdminPort, a.adminSecret)
 	a.mu.Unlock()
 
-	if err := configstore.Save(a.configPath, cfg); err != nil {
-		return err
-	}
 	if a.sup != nil {
 		return a.sup.Restart()
 	}
@@ -838,57 +831,62 @@ func (a *App) RestartEngine() error {
 }
 
 func (a *App) GetHealth() (adminclient.HealthSnapshot, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.HealthSnapshot{}, fmt.Errorf("admin client not ready")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.Health(ctx)
+	return admin.Health(ctx)
 }
 
 func (a *App) TriggerPanic(reason string) error {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return fmt.Errorf("admin client not ready")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := a.admin.TriggerPanic(ctx, reason); err != nil {
+	if err := admin.TriggerPanic(ctx, reason); err != nil {
 		return err
 	}
 	a.updateTrayLockState(true)
-	if snap, err := a.admin.Health(ctx); err == nil {
+	if snap, err := admin.Health(ctx); err == nil {
 		wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
 	}
 	return nil
 }
 
 func (a *App) ResumeFromPanic() error {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return fmt.Errorf("admin client not ready")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := a.admin.Resume(ctx); err != nil {
+	if err := admin.Resume(ctx); err != nil {
 		return err
 	}
 	a.updateTrayLockState(false)
-	if snap, err := a.admin.Health(ctx); err == nil {
+	if snap, err := admin.Health(ctx); err == nil {
 		wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
 	}
 	return nil
 }
 
 func (a *App) GetRecentAudit(limit int, module, decision string) ([]adminclient.AuditEvent, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return []adminclient.AuditEvent{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RecentAudit(ctx, limit, module, decision)
+	return admin.RecentAudit(ctx, limit, module, decision)
 }
 
 func (a *App) GetAuditDates() (adminclient.AuditDatesResponse, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.AuditDatesResponse{
 			Today: time.Now().Format("2006-01-02"),
 			Dates: []adminclient.AuditDateEntry{},
@@ -896,47 +894,52 @@ func (a *App) GetAuditDates() (adminclient.AuditDatesResponse, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.GetAuditDates(ctx)
+	return admin.GetAuditDates(ctx)
 }
 
 func (a *App) GetAuditByDate(date string, limit int, module, decision string) ([]adminclient.AuditEvent, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return []adminclient.AuditEvent{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RecentAuditByDate(ctx, date, limit, module, decision)
+	return admin.RecentAuditByDate(ctx, date, limit, module, decision)
 }
 
 func (a *App) DiscoverWindows() ([]adminclient.DiscoveredWindow, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return []adminclient.DiscoveredWindow{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.DiscoverWindows(ctx)
+	return admin.DiscoverWindows(ctx)
 }
 
 func (a *App) GetOAuthState() (adminclient.OAuthState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.OAuthState{Sessions: []adminclient.OAuthSession{}}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.GetOAuthState(ctx)
+	return admin.GetOAuthState(ctx)
 }
 
 func (a *App) RevokeOAuthSession(tokenID string) error {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RevokeOAuthSession(ctx, tokenID)
+	return admin.RevokeOAuthSession(ctx, tokenID)
 }
 
 func (a *App) GetDeviceTrustState() (adminclient.DeviceTrustState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.DeviceTrustState{
 			Pending: []adminclient.PendingApproval{},
 			Trusted: []adminclient.TrustedDevice{},
@@ -944,11 +947,12 @@ func (a *App) GetDeviceTrustState() (adminclient.DeviceTrustState, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.GetDeviceTrustState(ctx)
+	return admin.GetDeviceTrustState(ctx)
 }
 
 func (a *App) ApproveDevice(approvalID string) (adminclient.DeviceTrustState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.DeviceTrustState{
 			Pending: []adminclient.PendingApproval{},
 			Trusted: []adminclient.TrustedDevice{},
@@ -956,11 +960,12 @@ func (a *App) ApproveDevice(approvalID string) (adminclient.DeviceTrustState, er
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.ApproveDevice(ctx, approvalID)
+	return admin.ApproveDevice(ctx, approvalID)
 }
 
 func (a *App) DenyDevice(approvalID string) (adminclient.DeviceTrustState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.DeviceTrustState{
 			Pending: []adminclient.PendingApproval{},
 			Trusted: []adminclient.TrustedDevice{},
@@ -968,11 +973,12 @@ func (a *App) DenyDevice(approvalID string) (adminclient.DeviceTrustState, error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.DenyDevice(ctx, approvalID)
+	return admin.DenyDevice(ctx, approvalID)
 }
 
 func (a *App) RemoveTrustedDevice(deviceKey string) (adminclient.DeviceTrustState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.DeviceTrustState{
 			Pending: []adminclient.PendingApproval{},
 			Trusted: []adminclient.TrustedDevice{},
@@ -980,11 +986,12 @@ func (a *App) RemoveTrustedDevice(deviceKey string) (adminclient.DeviceTrustStat
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RemoveTrustedDevice(ctx, deviceKey)
+	return admin.RemoveTrustedDevice(ctx, deviceKey)
 }
 
 func (a *App) RenameTrustedDevice(deviceKey, alias string) (adminclient.DeviceTrustState, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.DeviceTrustState{
 			Pending: []adminclient.PendingApproval{},
 			Trusted: []adminclient.TrustedDevice{},
@@ -992,14 +999,15 @@ func (a *App) RenameTrustedDevice(deviceKey, alias string) (adminclient.DeviceTr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RenameTrustedDevice(ctx, deviceKey, alias)
+	return admin.RenameTrustedDevice(ctx, deviceKey, alias)
 }
 
 func (a *App) RotateOAuthPasscode() (string, error) {
-	if a.admin != nil && a.sup != nil && a.sup.State().Running {
+	admin := a.getAdmin()
+	if admin != nil && a.sup != nil && a.sup.State().Running {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if st, err := a.admin.RotateOAuthPasscode(ctx); err == nil && strings.TrimSpace(st.ApprovalPasscode) != "" {
+		if st, err := admin.RotateOAuthPasscode(ctx); err == nil && strings.TrimSpace(st.ApprovalPasscode) != "" {
 			a.mu.Lock()
 			a.cfg.Auth.OAuth.ApprovalPasscode = st.ApprovalPasscode
 			a.mu.Unlock()
@@ -1099,9 +1107,9 @@ func (a *App) DiscoverExternalTunnels() tunnelmgr.TunnelDiscoveryResult {
 	}
 
 	// Include passively captured external public URLs observed by the MCP server
-	if a.admin != nil {
+	if admin := a.getAdmin(); admin != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		snap, err := a.admin.Health(ctx)
+		snap, err := admin.Health(ctx)
 		cancel()
 		if err == nil {
 			for _, obs := range snap.ObservedPublicURLs {
@@ -1242,84 +1250,93 @@ func (a *App) GetConnectionSnippets() map[string]string {
 }
 
 func (a *App) GetRecentFileChanges(limit int) ([]adminclient.FileChangeRecord, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return []adminclient.FileChangeRecord{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return a.admin.RecentChanges(ctx, limit)
+	return admin.RecentChanges(ctx, limit)
 }
 
 func (a *App) GetFileChangeDiff(changeID string) (adminclient.FileChangeDiff, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.FileChangeDiff{Lines: []adminclient.DiffLine{}}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.GetChangeDiff(ctx, changeID)
+	return admin.GetChangeDiff(ctx, changeID)
 }
 
 func (a *App) RollbackFileChange(changeID string) (adminclient.RollbackResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.RollbackResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.RollbackChange(ctx, changeID)
+	return admin.RollbackChange(ctx, changeID)
 }
 
 func (a *App) ReviewFileChange(changeID string, reviewed bool) (adminclient.ReviewResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.ReviewResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.ReviewChange(ctx, changeID, reviewed)
+	return admin.ReviewChange(ctx, changeID, reviewed)
 }
 
 func (a *App) ReviewAllFileChanges() (adminclient.ReviewAllResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.ReviewAllResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.ReviewAllChanges(ctx)
+	return admin.ReviewAllChanges(ctx)
 }
 
 func (a *App) ListTrashItems() ([]adminclient.TrashItem, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return []adminclient.TrashItem{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.ListTrash(ctx)
+	return admin.ListTrash(ctx)
 }
 
 func (a *App) RestoreTrashItem(trashPath string) (adminclient.TrashRestoreResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.TrashRestoreResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.RestoreTrash(ctx, trashPath)
+	return admin.RestoreTrash(ctx, trashPath)
 }
 
 func (a *App) DeleteTrashItem(trashPath string) (adminclient.TrashDeleteResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.TrashDeleteResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	return a.admin.DeleteTrash(ctx, trashPath)
+	return admin.DeleteTrash(ctx, trashPath)
 }
 
 func (a *App) EmptyTrash() (adminclient.TrashEmptyResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.TrashEmptyResult{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return a.admin.EmptyTrash(ctx)
+	return admin.EmptyTrash(ctx)
 }
 
 func (a *App) GetRepoRoot() string {
@@ -1432,9 +1449,9 @@ func (a *App) SaveVisionBridgeSettings(upd configstore.VisionBridgeUpdate) (conf
 	if err != nil {
 		return st, err
 	}
-	if a.admin != nil {
+	if admin := a.getAdmin(); admin != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = a.admin.ReloadVisionBridge(ctx)
+		_, _ = admin.ReloadVisionBridge(ctx)
 		cancel()
 	}
 	return st, nil
@@ -1445,21 +1462,22 @@ func (a *App) ClearVisionBridgeSettings() (configstore.VisionBridgeSettings, err
 	if err != nil {
 		return st, err
 	}
-	if a.admin != nil {
+	if admin := a.getAdmin(); admin != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = a.admin.ReloadVisionBridge(ctx)
+		_, _ = admin.ReloadVisionBridge(ctx)
 		cancel()
 	}
 	return st, nil
 }
 
 func (a *App) TestVisionBridge(upd configstore.VisionBridgeUpdate) (adminclient.VisionTestResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.VisionTestResult{}, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再测试连通性")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	return a.admin.TestVisionBridge(ctx, adminclient.VisionTestRequest{
+	return admin.TestVisionBridge(ctx, adminclient.VisionTestRequest{
 		Provider: strings.TrimSpace(upd.Provider),
 		BaseURL:  strings.TrimSpace(upd.BaseURL),
 		APIKey:   strings.TrimSpace(upd.APIKey),
@@ -1468,12 +1486,13 @@ func (a *App) TestVisionBridge(upd configstore.VisionBridgeUpdate) (adminclient.
 }
 
 func (a *App) ListVisionBridgeModels(upd configstore.VisionBridgeUpdate) (adminclient.VisionModelsResult, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.VisionModelsResult{Models: []adminclient.VisionModelItem{}}, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再获取模型列表")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
-	return a.admin.ListVisionModels(ctx, adminclient.VisionTestRequest{
+	return admin.ListVisionModels(ctx, adminclient.VisionTestRequest{
 		Provider: strings.TrimSpace(upd.Provider),
 		BaseURL:  strings.TrimSpace(upd.BaseURL),
 		APIKey:   strings.TrimSpace(upd.APIKey),
@@ -1645,12 +1664,13 @@ func (a *App) GetAutomationTasks(status string, limit int) (adminclient.Automati
 			},
 		},
 	}
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return empty, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	res, err := a.admin.ListAutomationTasks(ctx, status, limit)
+	res, err := admin.ListAutomationTasks(ctx, status, limit)
 	if err != nil {
 		return empty, err
 	}
@@ -1658,7 +1678,8 @@ func (a *App) GetAutomationTasks(status string, limit int) (adminclient.Automati
 }
 
 func (a *App) GetAutomationTaskDetail(taskID string, includeEvents bool) (adminclient.WorkflowTask, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.WorkflowTask{
 			Steps:  []adminclient.WorkflowStep{},
 			Events: []adminclient.WorkflowTaskEvent{},
@@ -1666,38 +1687,42 @@ func (a *App) GetAutomationTaskDetail(taskID string, includeEvents bool) (adminc
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.GetAutomationTaskDetail(ctx, taskID, includeEvents)
+	return admin.GetAutomationTaskDetail(ctx, taskID, includeEvents)
 }
 
 func (a *App) CancelAutomationTask(taskID, reason string) (adminclient.WorkflowTask, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.CancelAutomationTask(ctx, taskID, reason)
+	return admin.CancelAutomationTask(ctx, taskID, reason)
 }
 
 func (a *App) ResumeAutomationTask(taskID string, confirmIrreversible bool) (adminclient.WorkflowTask, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.ResumeAutomationTask(ctx, taskID, confirmIrreversible)
+	return admin.ResumeAutomationTask(ctx, taskID, confirmIrreversible)
 }
 
 func (a *App) RunAutomationWorkflow(workflowID string, params map[string]interface{}) (adminclient.WorkflowTask, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.RunAutomationWorkflow(ctx, workflowID, params)
+	return admin.RunAutomationWorkflow(ctx, workflowID, params)
 }
 
 func (a *App) GetAutomationTaskTrace(taskID string, limit int, phase string) (adminclient.AgentTaskTrace, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.AgentTaskTrace{
 			Plans:  []adminclient.AgentPlanRecord{},
 			Events: []adminclient.WorkflowTaskEvent{},
@@ -1705,16 +1730,17 @@ func (a *App) GetAutomationTaskTrace(taskID string, limit int, phase string) (ad
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return a.admin.GetAutomationTaskTrace(ctx, taskID, limit, phase)
+	return admin.GetAutomationTaskTrace(ctx, taskID, limit, phase)
 }
 
 func (a *App) ConfirmAutomationAction(taskID, stepID string, approve bool, reason string) (adminclient.WorkflowTask, error) {
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return adminclient.WorkflowTask{}, fmt.Errorf("engine not running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return a.admin.ConfirmAutomationAction(ctx, taskID, stepID, approve, reason)
+	return admin.ConfirmAutomationAction(ctx, taskID, stepID, approve, reason)
 }
 
 // --- Optional Game Acceleration Add-ons (DXGI / OpenCV / ONNX Runtime) ---
@@ -1736,12 +1762,13 @@ func (a *App) syncGameAccelConfigFromStatus(st adminclient.GameAddonsStatus) {
 
 func (a *App) GetGameAddonsStatus() (adminclient.GameAddonsStatus, error) {
 	empty := adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}}
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再查看或安装加速组件")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	st, err := a.admin.GetGameAddonsStatus(ctx)
+	st, err := admin.GetGameAddonsStatus(ctx)
 	if err == nil {
 		a.syncGameAccelConfigFromStatus(st)
 	}
@@ -1752,12 +1779,13 @@ func (a *App) InstallGameAddon(addonID string, enableAfter bool, useChinaMirror 
 	empty := adminclient.GameAddonActionResult{
 		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
 	}
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再下载加速组件")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := a.admin.InstallGameAddon(ctx, addonID, enableAfter, useChinaMirror)
+	res, err := admin.InstallGameAddon(ctx, addonID, enableAfter, useChinaMirror)
 	if err == nil {
 		a.syncGameAccelConfigFromStatus(res.Status)
 	}
@@ -1768,12 +1796,13 @@ func (a *App) ToggleGameAddon(addonID string, enabled bool) (adminclient.GameAdd
 	empty := adminclient.GameAddonActionResult{
 		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
 	}
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return empty, fmt.Errorf("本地 MCP 引擎未运行，请先启动引擎后再切换加速开关")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := a.admin.ToggleGameAddon(ctx, addonID, enabled)
+	res, err := admin.ToggleGameAddon(ctx, addonID, enabled)
 	if err == nil {
 		a.syncGameAccelConfigFromStatus(res.Status)
 	}
@@ -1784,12 +1813,13 @@ func (a *App) CancelGameAddon(addonID string) (adminclient.GameAddonActionResult
 	empty := adminclient.GameAddonActionResult{
 		Status: adminclient.GameAddonsStatus{Addons: []adminclient.GameAddonItem{}},
 	}
-	if a.admin == nil {
+	admin := a.getAdmin()
+	if admin == nil {
 		return empty, fmt.Errorf("本地 MCP 引擎未运行")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := a.admin.CancelGameAddon(ctx, addonID)
+	res, err := admin.CancelGameAddon(ctx, addonID)
 	if err == nil {
 		a.syncGameAccelConfigFromStatus(res.Status)
 	}

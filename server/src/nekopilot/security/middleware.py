@@ -102,6 +102,9 @@ class SlidingWindowRateLimiter:
             return True
 
 
+_SSE_SESSION_ID_RE = re.compile(rb"session_id=([A-Za-z0-9_-]{8,128})")
+
+
 class McpSecurityMiddleware:
     """Defense-in-depth ASGI middleware protecting the MCP Data Plane (8765)."""
 
@@ -109,6 +112,8 @@ class McpSecurityMiddleware:
         self.app = app
         self.runtime = runtime
         self.limiter = SlidingWindowRateLimiter(runtime.config.server.rate_limit_per_minute)
+        self._sse_lock = threading.Lock()
+        self._sse_session_owners: dict[str, str] = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -225,7 +230,8 @@ class McpSecurityMiddleware:
         # 4. OAuth 2.1 public endpoints (including /oauth/pending status polling)
         if is_self_authed:
             _record_obs("oauth-web", True)
-            if not path.startswith("/oauth/pending/") and not self.limiter.allow(f"public:{path}"):
+            public_bucket = f"public:{obs_ip or 'unknown'}:{path}"
+            if not path.startswith("/oauth/pending/") and not self.limiter.allow(public_bucket):
                 logger.warning("%s %s -> 429 RATE_LIMITED (public)", method, path)
                 resp = JSONResponse(
                     {"error": "RATE_LIMITED", "detail": "Rate limit exceeded."},
@@ -440,11 +446,63 @@ class McpSecurityMiddleware:
             await resp(scope, receive, send)
             return
 
+        # 6b. Legacy SSE cross-token session binding (S6): bind each /sse session_id to its originating token_id
+        if method == "POST" and path.rstrip("/") == "/messages":
+            from urllib.parse import parse_qs as _parse_qs
+
+            qs_raw = (scope.get("query_string") or b"").decode("latin-1", errors="ignore")
+            sid_vals = _parse_qs(qs_raw).get("session_id") or []
+            req_sid = sid_vals[0].strip() if sid_vals else ""
+            if req_sid:
+                with self._sse_lock:
+                    owner_token_id = self._sse_session_owners.get(req_sid)
+                if owner_token_id is not None and owner_token_id != principal.token_id:
+                    self.runtime.record_decision(False)
+                    logger.warning(
+                        "POST %s -> 403 SSE_SESSION_OWNER_MISMATCH (caller=%s, owner=%s)",
+                        path,
+                        principal.token_id,
+                        owner_token_id,
+                    )
+                    resp = JSONResponse(
+                        {
+                            "error": "SSE_SESSION_OWNER_MISMATCH",
+                            "detail": "Legacy SSE session belongs to a different authenticated token.",
+                        },
+                        status_code=403,
+                        headers=cors_headers,
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        bound_sse_sid: list[str] = []
+        is_sse_open = method == "GET" and path.rstrip("/") == "/sse"
+
+        async def send_wrapped(message: dict[str, Any]) -> None:
+            if is_sse_open and not bound_sse_sid and message.get("type") == "http.response.body":
+                body_chunk = message.get("body") or b""
+                if isinstance(body_chunk, (bytes, bytearray)) and b"session_id=" in body_chunk:
+                    m_sid = _SSE_SESSION_ID_RE.search(body_chunk)
+                    if m_sid:
+                        sid_str = m_sid.group(1).decode("ascii", errors="ignore")
+                        if sid_str:
+                            bound_sse_sid.append(sid_str)
+                            with self._sse_lock:
+                                if len(self._sse_session_owners) >= 512:
+                                    oldest = next(iter(self._sse_session_owners))
+                                    self._sse_session_owners.pop(oldest, None)
+                                self._sse_session_owners[sid_str] = principal.token_id
+            await send_with_cors(message)
+
         ctx_token = set_current_principal(principal)
         self.runtime.inc_active_requests()
         try:
-            await self.app(scope, receive, send_with_cors)
+            await self.app(scope, receive, send_wrapped)
         finally:
+            if bound_sse_sid:
+                with self._sse_lock:
+                    for sid_str in bound_sse_sid:
+                        self._sse_session_owners.pop(sid_str, None)
             self.runtime.dec_active_requests()
             reset_current_principal(ctx_token)
             elapsed_ms = (time.perf_counter() - req_started) * 1000.0

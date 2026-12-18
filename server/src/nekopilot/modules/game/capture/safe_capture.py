@@ -365,7 +365,18 @@ class IsolatedCaptureWorker:
                             shm_img = Image.frombytes("RGB", (w, h), raw)
                         elif mode == "BGRX" and nbytes >= w * h * 4:
                             shm_img = Image.frombuffer("RGB", (w, h), raw, "raw", "BGRX", 0, 1).copy()
+                    if shm_img is None:
+                        logger.warning(
+                            "SHM capture frame had invalid metadata/buffer (w=%s, h=%s, nbytes=%s, shm_size=%s, mode=%s).",
+                            w,
+                            h,
+                            nbytes,
+                            shm.size,
+                            mode,
+                        )
+                        return None, f"shm_invalid_metadata(w={w},h={h},nbytes={nbytes},mode={mode})", None
                 except Exception as exc:
+                    logger.warning("SHM capture decode failed: %s: %s", type(exc).__name__, exc)
                     return None, f"shm_decode_failed:{type(exc).__name__}:{exc}", None
 
             return resp, "", shm_img
@@ -449,6 +460,7 @@ def safe_dxgi_grab(
     *,
     timeout_sec: float = _DEFAULT_DXGI_TIMEOUT_SEC,
     worker: IsolatedCaptureWorker | None = None,
+    fresh: bool = False,
 ) -> tuple[Image.Image | None, str]:
     """Execute DXGI Desktop Duplication grab via dxcam inside the isolated worker with hard timeout."""
     if os.name != "nt":
@@ -466,6 +478,7 @@ def safe_dxgi_grab(
                 "op": "dxgi_grab",
                 "region": list(region) if region is not None else None,
                 "out_path": str(out_path),
+                "fresh": bool(fresh),
             },
             timeout_sec=timeout_sec,
             shm_min_bytes=needed_bytes,
@@ -474,13 +487,20 @@ def safe_dxgi_grab(
             return None, err
         if not resp or not resp.get("ok"):
             return None, str((resp or {}).get("reason") or "dxgi_failed")
+        reused_flag = bool(resp.get("reused_unchanged", False))
+        cache_age_ms = float(resp.get("cache_age_ms", 0.0) or 0.0)
         if shm_img is not None:
+            shm_img.info["dxgi_reused_unchanged"] = reused_flag
+            shm_img.info["dxgi_cache_age_ms"] = cache_age_ms
             return shm_img, ""
         if not out_path.exists():
             return None, "dxgi_missing_output"
         with Image.open(out_path) as opened:
             opened.load()
-            return opened.convert("RGB"), ""
+            rgb = opened.convert("RGB")
+            rgb.info["dxgi_reused_unchanged"] = reused_flag
+            rgb.info["dxgi_cache_age_ms"] = cache_age_ms
+            return rgb, ""
     except Exception as exc:
         return None, f"{type(exc).__name__}:{exc}"
     finally:

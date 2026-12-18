@@ -158,22 +158,60 @@ def _is_pid_elevated(pid: int) -> bool | None:
     """Best-effort check whether a Windows process is running elevated (returns None if inaccessible)."""
     if os.name != "nt" or pid <= 4:
         return None
-    kernel32 = ctypes.windll.kernel32
-    advapi32 = ctypes.windll.advapi32
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    open_proc_token = advapi32.OpenProcessToken
+    open_proc_token.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    open_proc_token.restype = wintypes.BOOL
+
+    get_tok_info = advapi32.GetTokenInformation
+    get_tok_info.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    get_tok_info.restype = wintypes.BOOL
+
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     TOKEN_QUERY = 0x0008
     TokenElevation = 20
+    ERROR_ACCESS_DENIED = 5
 
-    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    h_proc = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not h_proc:
         return None
-    h_tok = ctypes.c_void_p()
+    h_tok = wintypes.HANDLE()
     try:
-        if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+        if not open_proc_token(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+            err = ctypes.get_last_error()
+            if err == ERROR_ACCESS_DENIED:
+                # Non-admin process can OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) on an elevated
+                # same-session target, but OpenProcessToken(TOKEN_QUERY) fails with ERROR_ACCESS_DENIED (5).
+                try:
+                    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+                    shell32.IsUserAnAdmin.argtypes = []
+                    shell32.IsUserAnAdmin.restype = wintypes.BOOL
+                    if not bool(shell32.IsUserAnAdmin()):
+                        return True
+                except Exception:
+                    pass
             return None
-        elev = ctypes.c_uint(0)
-        ret_len = ctypes.c_uint(0)
-        ok = advapi32.GetTokenInformation(
+        elev = wintypes.DWORD(0)
+        ret_len = wintypes.DWORD(0)
+        ok = get_tok_info(
             h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)
         )
         if not ok:
@@ -183,8 +221,8 @@ def _is_pid_elevated(pid: int) -> bool | None:
         return None
     finally:
         if h_tok.value:
-            kernel32.CloseHandle(h_tok)
-        kernel32.CloseHandle(h_proc)
+            close_handle(h_tok)
+        close_handle(h_proc)
 
 
 @dataclass

@@ -34,7 +34,9 @@ ENV_DEVICE_SIGNING_KEY = "NEKOPILOT_DEVICE_SIGNING_KEY"
 def _is_trusted_proxy_peer(peer_host: str) -> bool:
     """Return True only if the direct TCP peer is a local loopback reverse-proxy (cpolar/cloudflared/frpc/nginx)."""
     cleaned = (peer_host or "").strip().split("%", 1)[0].lower()
-    if not cleaned or cleaned in ("localhost", "testclient"):
+    if not cleaned:
+        return False
+    if cleaned in ("localhost", "testclient"):
         return True
     try:
         ip_obj = ipaddress.ip_address(cleaned)
@@ -440,6 +442,28 @@ class DeviceTrustManager:
             if not req.credential_nonce:
                 req.credential_nonce = secrets.token_hex(16)
             return self._format_proof(req.device_key, req.machine_id, req.credential_nonce)
+
+    def verify_pending_status_proof(self, approval_id: str, proof: str) -> bool:
+        """Verify that a caller polling /oauth/pending/{approval_id}/status owns the initiating device proof."""
+        if not approval_id or not proof:
+            return False
+        parsed = self._parse_proof_v2(proof)
+        if parsed is None:
+            return False
+        dk, mid, exp_unix, presented_mac = parsed
+        if exp_unix <= time.time():
+            return False
+        with self._lock:
+            self._prune_expired_locked()
+            req = self._pending_by_id.get(approval_id)
+            if req is None or not req.credential_nonce:
+                return False
+            if req.device_key != dk or req.machine_id.lower() != mid.lower():
+                return False
+            expected_mac = self._compute_proof_mac(
+                req.device_key, req.machine_id, exp_unix, req.credential_nonce
+            )
+            return hmac.compare_digest(expected_mac, presented_mac)
 
     def issue_proof_for_trusted(self, device_key: str, *, ttl_sec: int | None = None) -> str:
         """Issue (or slide-renew) a time-bounded HMAC-SHA256 signed device credential."""

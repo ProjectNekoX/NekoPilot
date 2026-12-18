@@ -160,6 +160,8 @@ def _discover_start_apps(timeout_sec: float = 8.0) -> list[dict[str, str]]:
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
     ]
+    from nekopilot.security.auth import scrub_internal_secrets_env
+
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
         cmd,
@@ -168,6 +170,7 @@ def _discover_start_apps(timeout_sec: float = 8.0) -> list[dict[str, str]]:
         encoding="utf-8",
         errors="replace",
         timeout=max(2.0, float(timeout_sec)),
+        env=scrub_internal_secrets_env(),
         creationflags=creationflags,
     )
     if res.returncode != 0 or not (res.stdout or "").strip():
@@ -541,7 +544,16 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                     )
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
                 shell_exec = ctypes.windll.shell32.ShellExecuteW
-                shell_exec.restype = ctypes.c_void_p
+                if hasattr(shell_exec, "argtypes"):
+                    shell_exec.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_int,
+                    ]
+                    shell_exec.restype = ctypes.c_void_p
                 rc = int(shell_exec(None, "runas", exe_str, params, None, 1) or 0)
                 if rc <= 32:
                     raise PermissionError(
@@ -567,7 +579,16 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             if is_shell_target:
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
                 shell_exec = ctypes.windll.shell32.ShellExecuteW
-                shell_exec.restype = ctypes.c_void_p
+                if hasattr(shell_exec, "argtypes"):
+                    shell_exec.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_wchar_p,
+                        ctypes.c_int,
+                    ]
+                    shell_exec.restype = ctypes.c_void_p
                 rc = int(shell_exec(None, "open", exe_str, params, None, 1) or 0)
                 if rc <= 32:
                     raise OSError(f"Failed to open shell target '{exe_str}' (ShellExecuteW code={rc}).")

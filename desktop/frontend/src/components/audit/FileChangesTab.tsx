@@ -186,12 +186,12 @@ export default function FileChangesTab({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 md:grid-cols-12">
         {/* Left: Change List */}
-        <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
+        <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 md:col-span-4">
         {loadingChanges && <div className="neko-loading-bar" />}
         <div
-          className="space-y-2 px-3.5 py-2.5"
+          className="shrink-0 space-y-2 px-3.5 py-2.5"
           style={{
             background: 'var(--surface-soft)',
             borderBottom: '1px solid var(--line)',
@@ -368,13 +368,13 @@ export default function FileChangesTab({
       </div>
 
       {/* Right: Diff Viewer + Approve + Rollback (Zero-flicker with smooth loading animation) */}
-      <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden lg:col-span-8">
+      <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden md:col-span-8">
         {loadingDiff && selectedDiff && <PanelLoadingOverlay label="正在刷新改动差异..." />}
 
         {!selectedDiff && (loadingDiff || (loadingChanges && changes.length === 0)) ? (
           <DiffSkeleton label="正在加载文件改动 Diff..." fillHeight />
         ) : !selectedDiff ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4 py-8 text-center">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto px-4 py-8 text-center">
             <div
               className="flex h-12 w-12 items-center justify-center rounded-2xl"
               style={{

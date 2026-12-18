@@ -28,6 +28,28 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
                 {"error": "ADMIN_PROXY_FORBIDDEN"},
                 status_code=403,
             )
+        # Anti-DNS-rebinding Host & Origin check: Admin Plane only serves loopback / Wails desktop callers
+        from urllib.parse import urlparse as _urlparse
+        from nekopilot.security.browser_guard import is_loopback_or_unspecified_host
+
+        raw_host = (request.headers.get("host") or "").strip().lower()
+        if raw_host:
+            host_only = raw_host.split(":", 1)[0] if not raw_host.startswith("[") else raw_host.split("]", 1)[0].lstrip("[")
+            if host_only not in ("testserver", "testclient") and not is_loopback_or_unspecified_host(host_only):
+                return JSONResponse(
+                    {"error": "ADMIN_HOST_FORBIDDEN"},
+                    status_code=403,
+                )
+        raw_origin = (request.headers.get("origin") or "").strip()
+        if raw_origin:
+            parsed_origin = _urlparse(raw_origin)
+            orig_scheme = (parsed_origin.scheme or "").lower()
+            orig_host = (parsed_origin.hostname or "").lower()
+            if orig_scheme != "wails" and not is_loopback_or_unspecified_host(orig_host):
+                return JSONResponse(
+                    {"error": "ADMIN_ORIGIN_FORBIDDEN"},
+                    status_code=403,
+                )
         if not verify_admin_secret(request.headers.get("x-admin-secret")):
             return JSONResponse(
                 {"error": "ADMIN_UNAUTHORIZED"},
@@ -156,7 +178,8 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if err := _auth_guard(request):
             return err
         guard = GuiGuard(runtime.config)
-        windows = [w.to_dict() for w in guard.discover_all_windows()]
+        discovered = await asyncio.to_thread(guard.discover_all_windows)
+        windows = [w.to_dict() for w in discovered]
         return JSONResponse({"windows": windows})
 
     async def oauth_state(request: Request) -> JSONResponse:
@@ -416,7 +439,8 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         decision = request.query_params.get("decision") or None
         date_str = request.query_params.get("date") or None
         try:
-            events = runtime.audit.recent(
+            events = await asyncio.to_thread(
+                runtime.audit.recent,
                 limit=limit,
                 module=module,
                 decision=decision,
@@ -449,7 +473,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         change_id = str(request.query_params.get("id", "")).strip()
         if not change_id:
             return JSONResponse({"error": "MISSING_CHANGE_ID"}, status_code=400)
-        diff_data = runtime.changes.get_diff(change_id)
+        diff_data = await asyncio.to_thread(runtime.changes.get_diff, change_id)
         if diff_data is None:
             return JSONResponse({"error": "CHANGE_NOT_FOUND", "id": change_id}, status_code=404)
         return JSONResponse(diff_data)
@@ -465,7 +489,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if not change_id:
             return JSONResponse({"error": "MISSING_CHANGE_ID"}, status_code=400)
         try:
-            res = runtime.changes.rollback_change(change_id)
+            res = await asyncio.to_thread(runtime.changes.rollback_change, change_id)
         except KeyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except (ValueError, FileNotFoundError, FileExistsError, PermissionError, OSError) as exc:
@@ -532,7 +556,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if err := _auth_guard(request):
             return err
         roots = runtime.config.resolved_allowed_roots()
-        items = runtime.changes.list_trash_items(roots)
+        items = await asyncio.to_thread(runtime.changes.list_trash_items, roots)
         return JSONResponse({"items": items})
 
     async def trash_restore(request: Request) -> JSONResponse:
@@ -546,8 +570,15 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if not trash_path:
             return JSONResponse({"error": "MISSING_TRASH_PATH"}, status_code=400)
         roots = runtime.config.resolved_allowed_roots()
+        from nekopilot.security.path_guard import PathGuard
+
         try:
-            res = runtime.changes.restore_trash_item(trash_path, roots)
+            res = await asyncio.to_thread(
+                runtime.changes.restore_trash_item,
+                trash_path,
+                roots,
+                path_guard=PathGuard(runtime.config),
+            )
         except PermissionError as exc:
             return JSONResponse({"error": str(exc)}, status_code=403)
         except FileNotFoundError as exc:
@@ -578,7 +609,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
             return JSONResponse({"error": "MISSING_TRASH_PATH"}, status_code=400)
         roots = runtime.config.resolved_allowed_roots()
         try:
-            res = runtime.changes.delete_trash_item(trash_path, roots)
+            res = await asyncio.to_thread(runtime.changes.delete_trash_item, trash_path, roots)
         except PermissionError as exc:
             return JSONResponse({"error": str(exc)}, status_code=403)
         except FileNotFoundError as exc:
@@ -601,7 +632,7 @@ def create_admin_app(runtime: RuntimeState) -> Starlette:
         if err := _auth_guard(request):
             return err
         roots = runtime.config.resolved_allowed_roots()
-        res = runtime.changes.empty_trash(roots)
+        res = await asyncio.to_thread(runtime.changes.empty_trash, roots)
         if res["removed_items"] > 0:
             runtime.audit.record_sync(
                 client_id="admin",

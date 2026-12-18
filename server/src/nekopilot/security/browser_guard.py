@@ -8,8 +8,46 @@ from urllib.parse import urlparse
 from nekopilot.config import AppConfig
 from nekopilot.security.path_guard import SandboxViolationError
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "ip6-localhost", "ip6-loopback", "::1", "0.0.0.0"})
 _CLOUD_METADATA_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "metadata"})
+
+
+def is_loopback_or_unspecified_host(host: str) -> bool:
+    """Return True for any loopback or unspecified host alias (127.0.0.0/8, ::1, ::ffff:127.x, localhost., 0.0.0.0, decimal/hex IPv4)."""
+    cleaned = (host or "").strip().lower().strip("[]").split("%", 1)[0].rstrip(".")
+    if not cleaned:
+        return False
+    if cleaned in _LOOPBACK_HOSTS or cleaned.endswith(".localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+        if getattr(ip_obj, "ipv4_mapped", None) is not None:
+            ip_obj = ip_obj.ipv4_mapped  # type: ignore[assignment]
+        return bool(ip_obj.is_loopback or ip_obj.is_unspecified)
+    except ValueError:
+        pass
+    # Catch non-canonical integer/hex/octal IPv4 forms (e.g. 0x7f000001, 2130706433, 0177.0.0.1)
+    try:
+        import socket
+
+        packed = socket.inet_aton(cleaned)
+        ip_obj = ipaddress.IPv4Address(packed)
+        return bool(ip_obj.is_loopback or ip_obj.is_unspecified)
+    except OSError:
+        return False
+
+
+def _is_cloud_metadata_host(host: str) -> bool:
+    cleaned = (host or "").strip().lower().strip("[]").split("%", 1)[0].rstrip(".")
+    if cleaned in _CLOUD_METADATA_HOSTS:
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+        if getattr(ip_obj, "ipv4_mapped", None) is not None:
+            ip_obj = ip_obj.ipv4_mapped  # type: ignore[assignment]
+        return bool(ip_obj.is_link_local)
+    except ValueError:
+        return False
 
 
 def _normalize_domain_pattern(raw: str) -> str:
@@ -64,11 +102,11 @@ class BrowserGuard:
 
         parsed = urlparse(url)
         scheme = (parsed.scheme or "").lower()
-        host = (parsed.hostname or "").lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
         port = parsed.port
 
         # Hard protection (NEVER bypassed, even in Turbo Mode): forbid accessing NekoPilot Admin Plane
-        if host in _LOOPBACK_HOSTS or host == self._admin_host:
+        if is_loopback_or_unspecified_host(host) or (host and host == self._admin_host.rstrip(".")):
             effective_port = port or (443 if scheme == "https" else 80)
             if effective_port == self._admin_port:
                 raise SandboxViolationError(
@@ -95,7 +133,7 @@ class BrowserGuard:
             raise SandboxViolationError("BROWSER_URL_BLOCKED", f"Invalid URL host: '{raw_url}'.")
 
         # Cloud metadata SSRF protection (strict mode)
-        if not self._turbo and host in _CLOUD_METADATA_HOSTS:
+        if not self._turbo and _is_cloud_metadata_host(host):
             raise SandboxViolationError(
                 "BROWSER_URL_BLOCKED",
                 f"Access to cloud metadata endpoint '{host}' is blocked in strict browser sandbox mode.",

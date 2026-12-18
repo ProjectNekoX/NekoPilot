@@ -585,6 +585,12 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
         for t in restart_watchdog:
             t.cancel()
         try:
+            from nekopilot.modules.browser import shutdown_managed_browsers
+
+            await shutdown_managed_browsers()
+        except Exception:
+            pass
+        try:
             from nekopilot.modules.image_utils import shutdown_winrt_ocr_worker
 
             shutdown_winrt_ocr_worker()

@@ -207,8 +207,13 @@ func (s *Supervisor) Stop() error {
 	s.lastError = ""
 	s.mu.Unlock()
 
-	// Graceful kill on Windows via taskkill /T /F to ensure child uvicorn workers exit cleanly
-	_ = exec.Command("taskkill", "/PID", fmt.Sprintf("%d", pid), "/T", "/F").Run()
+	// Graceful kill on Windows via taskkill /T /F (hidden window to avoid console flash)
+	killCmd := exec.Command("taskkill", "/PID", fmt.Sprintf("%d", pid), "/T", "/F")
+	killCmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+	_ = killCmd.Run()
 	time.Sleep(250 * time.Millisecond)
 
 	s.mu.Lock()
@@ -282,6 +287,8 @@ func (s *Supervisor) emitLogBatch(lines []string) {
 
 func (s *Supervisor) pipeLogs(r io.Reader, prefix string) {
 	scanner := bufio.NewScanner(r)
+	// Raise token limit from default 64KB to 1MB so long JSON/traceback lines never stall log streaming.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var bannerBuf []string
 	flushBanner := func() {
 		if len(bannerBuf) > 0 {

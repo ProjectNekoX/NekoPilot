@@ -186,6 +186,7 @@ class _AddonInstallState:
     timed_out: bool = False
     proc: subprocess.Popen[str] | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    worker_thread: threading.Thread | None = None
 
 
 class GameAddonManager:
@@ -206,6 +207,7 @@ class GameAddonManager:
         self._runner_join_timeout_sec = 2.0
         self._state_lock = threading.RLock()
         self._pip_lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._install_states: dict[AddonId, _AddonInstallState] = {
             aid: _AddonInstallState(timeout_sec=self.install_timeout_sec) for aid in ADDON_ORDER
         }
@@ -224,58 +226,61 @@ class GameAddonManager:
 
     def _persist_enabled_flag(self, addon_id: AddonId, enabled: bool) -> None:
         """Atomically persist toggle to config.yaml FIRST; only update in-memory state if disk write succeeds."""
-        field_name = ADDON_SPECS[addon_id].config_field
-        gacc = self.runtime.config.modules.gui.game_acceleration
-        desired = {
-            "enable_dxgi": bool(gacc.enable_dxgi),
-            "enable_opencv": bool(gacc.enable_opencv),
-            "enable_onnxruntime": bool(gacc.enable_onnxruntime),
-        }
-        desired[field_name] = bool(enabled)
+        with self._config_lock:
+            field_name = ADDON_SPECS[addon_id].config_field
+            gacc = self.runtime.config.modules.gui.game_acceleration
+            desired = {
+                "enable_dxgi": bool(gacc.enable_dxgi),
+                "enable_opencv": bool(gacc.enable_opencv),
+                "enable_onnxruntime": bool(gacc.enable_onnxruntime),
+            }
+            desired[field_name] = bool(enabled)
 
-        cfg_path: Path | None = getattr(self.runtime, "config_path", None)
-        if cfg_path is not None:
-            if not cfg_path.exists():
-                raise RuntimeError(f"配置持久化失败：配置文件不存在（{cfg_path}），已拒绝写入不完整配置。")
-            tmp_path = cfg_path.with_suffix(cfg_path.suffix + ".tmp")
-            try:
-                raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict) or not raw:
-                    raise ValueError(f"配置文件内容为空或非合法 YAML 映射（{cfg_path.name}），已拒绝覆盖写入。")
-                if "modules" not in raw:
-                    raw["modules"] = {}
-                modules = raw["modules"]
-                if not isinstance(modules, dict):
-                    raise ValueError("配置节点 'modules' 类型异常（期望映射对象），已拒绝覆盖写入。")
-
-                if "gui" not in modules:
-                    modules["gui"] = {}
-                gui_cfg = modules["gui"]
-                if not isinstance(gui_cfg, dict):
-                    raise ValueError("配置节点 'modules.gui' 类型异常（期望映射对象），已拒绝覆盖写入。")
-
-                if "game_acceleration" not in gui_cfg:
-                    gui_cfg["game_acceleration"] = {}
-                gacc_raw = gui_cfg["game_acceleration"]
-                if not isinstance(gacc_raw, dict):
-                    raise ValueError("配置节点 'modules.gui.game_acceleration' 类型异常（期望映射对象），已拒绝覆盖写入。")
-                gacc_raw.update(desired)
-
-                tmp_path.write_text(
-                    yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
-                    encoding="utf-8",
+            cfg_path: Path | None = getattr(self.runtime, "config_path", None)
+            if cfg_path is not None:
+                if not cfg_path.exists():
+                    raise RuntimeError(f"配置持久化失败：配置文件不存在（{cfg_path}），已拒绝写入不完整配置。")
+                tmp_path = cfg_path.with_suffix(
+                    f"{cfg_path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp"
                 )
-                os.replace(tmp_path, cfg_path)
-            except Exception as exc:
                 try:
-                    if tmp_path.exists():
-                        tmp_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                raise RuntimeError(f"配置持久化失败（无法写入 {cfg_path.name}）：{exc}") from exc
+                    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict) or not raw:
+                        raise ValueError(f"配置文件内容为空或非合法 YAML 映射（{cfg_path.name}），已拒绝覆盖写入。")
+                    if "modules" not in raw:
+                        raw["modules"] = {}
+                    modules = raw["modules"]
+                    if not isinstance(modules, dict):
+                        raise ValueError("配置节点 'modules' 类型异常（期望映射对象），已拒绝覆盖写入。")
 
-        setattr(gacc, field_name, bool(enabled))
-        set_active_addon_flag(addon_id, bool(enabled))
+                    if "gui" not in modules:
+                        modules["gui"] = {}
+                    gui_cfg = modules["gui"]
+                    if not isinstance(gui_cfg, dict):
+                        raise ValueError("配置节点 'modules.gui' 类型异常（期望映射对象），已拒绝覆盖写入。")
+
+                    if "game_acceleration" not in gui_cfg:
+                        gui_cfg["game_acceleration"] = {}
+                    gacc_raw = gui_cfg["game_acceleration"]
+                    if not isinstance(gacc_raw, dict):
+                        raise ValueError("配置节点 'modules.gui.game_acceleration' 类型异常（期望映射对象），已拒绝覆盖写入。")
+                    gacc_raw.update(desired)
+
+                    tmp_path.write_text(
+                        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
+                        encoding="utf-8",
+                    )
+                    os.replace(tmp_path, cfg_path)
+                except Exception as exc:
+                    try:
+                        if tmp_path.exists():
+                            tmp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    raise RuntimeError(f"配置持久化失败（无法写入 {cfg_path.name}）：{exc}") from exc
+
+            setattr(gacc, field_name, bool(enabled))
+            set_active_addon_flag(addon_id, bool(enabled))
 
     def _snapshot_item(self, addon_id: AddonId) -> dict[str, Any]:
         spec = ADDON_SPECS[addon_id]
@@ -839,6 +844,33 @@ class GameAddonManager:
 
         with self._state_lock:
             st = self._install_states[aid]
+            prev_worker = st.worker_thread
+            if st.status in ("queued", "installing"):
+                return {
+                    "ok": True,
+                    "started": False,
+                    "already_installed": False,
+                    "addon_id": aid,
+                    "message": f"{ADDON_SPECS[aid].name} 正在下载安装中...",
+                    "addon": self._snapshot_item(aid),
+                    "status": self.get_status(),
+                }
+        if prev_worker is not None and prev_worker.is_alive():
+            prev_worker.join(timeout=1.5)
+            if prev_worker.is_alive():
+                return {
+                    "ok": False,
+                    "error": "INSTALL_STILL_STOPPING",
+                    "started": False,
+                    "already_installed": False,
+                    "addon_id": aid,
+                    "message": f"{ADDON_SPECS[aid].name} 上一次安装任务仍在收尾终止中，请稍后再试。",
+                    "addon": self._snapshot_item(aid),
+                    "status": self.get_status(),
+                }
+
+        with self._state_lock:
+            st = self._install_states[aid]
             if st.status in ("queued", "installing"):
                 return {
                     "ok": True,
@@ -858,18 +890,19 @@ class GameAddonManager:
             st.logs = []
             st.updated_at = time.time()
 
-        worker = threading.Thread(
-            target=self._run_pip_install,
-            kwargs={
-                "addon_id": aid,
-                "enable_after": bool(enable_after),
-                "use_china_mirror": bool(use_china_mirror),
-                "timeout_sec": eff_timeout,
-            },
-            name=f"nekopilot-addon-{aid}",
-            daemon=True,
-        )
-        worker.start()
+            worker = threading.Thread(
+                target=self._run_pip_install,
+                kwargs={
+                    "addon_id": aid,
+                    "enable_after": bool(enable_after),
+                    "use_china_mirror": bool(use_china_mirror),
+                    "timeout_sec": eff_timeout,
+                },
+                name=f"nekopilot-addon-{aid}",
+                daemon=True,
+            )
+            st.worker_thread = worker
+            worker.start()
         if wait:
             worker.join(timeout=eff_timeout + 15.0)
 

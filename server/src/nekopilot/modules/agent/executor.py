@@ -36,6 +36,7 @@ class AgentConfirmationRequired(Exception):
         candidates: list[dict[str, Any]] | None = None,
         verification: dict[str, Any] | None = None,
         dialog: dict[str, Any] | None = None,
+        post_action: bool = False,
     ) -> None:
         super().__init__(reason)
         self.reason = reason
@@ -43,6 +44,7 @@ class AgentConfirmationRequired(Exception):
         self.candidates = list(candidates or [])
         self.verification = verification
         self.dialog = dialog
+        self.post_action = bool(post_action)
 
 
 class AgentLocalReplanRequested(Exception):
@@ -208,16 +210,19 @@ class AgentStepExecutor:
                 f"Elevated launch is disabled for '{app_alias}'.",
             )
 
+        from nekopilot.security.auth import scrub_internal_secrets_env
+
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         proc = subprocess.Popen(
             [exe_str, *clean_args],
+            env=scrub_internal_secrets_env(self.runtime.config.auth),
             creationflags=creationflags,
             close_fds=True,
         )
         try:
-            self.runtime.register_managed_process(proc.pid, app_alias, exe_str)
+            self.runtime.track_managed_process(proc.pid, app_alias, exe_str)
         except Exception:
             pass
         return {
@@ -241,6 +246,7 @@ class AgentStepExecutor:
         candidates: list[dict[str, Any]] | None = None,
         verification: dict[str, Any] | None = None,
         token: CancellationToken,
+        post_action: bool = False,
     ) -> tuple[bool, bool]:
         """Apply RecoveryDecision.
 
@@ -272,6 +278,7 @@ class AgentStepExecutor:
                 candidates=candidates,
                 verification=verification,
                 dialog=decision.dialog.model_dump() if decision.dialog else None,
+                post_action=post_action,
             )
 
         if decision.action == "ABORT_SAFE":
@@ -319,6 +326,7 @@ class AgentStepExecutor:
                     f"Could not automatically dismiss dialog '{decision.dialog.title}'; user review required.",
                     failure_kind="UNEXPECTED_DIALOG",
                     dialog=decision.dialog.model_dump(),
+                    post_action=post_action,
                 )
             token.sleep(0.3)
             return True, True
@@ -385,16 +393,18 @@ class AgentStepExecutor:
             if on_confirmation_consumed is not None:
                 on_confirmation_consumed()
 
-        # 0. If this step previously paused at post-action verification confirmation
-        #    (VERIFICATION_FAILED / NEEDS_CONFIRMATION), approving confirms the already-executed
+        # 0. If this step previously paused at post-action verification/dialog confirmation
+        #    (VERIFICATION_FAILED / POST_ACTION:*), approving confirms the already-executed
         #    action without replaying its side effect!
-        if is_confirmed and prior_pause_kind == "VERIFICATION_FAILED":
+        if is_confirmed and (
+            prior_pause_kind == "VERIFICATION_FAILED" or prior_pause_kind.startswith("POST_ACTION:")
+        ):
             _consume_confirmation_once()
             self._emit_event(
                 task.task_id,
                 "VERIFY_CONFIRMED",
-                f"User confirmed post-action verification for step '{plan_step.name or plan_step.step_id}'.",
-                payload={"step_id": plan_step.step_id, "action_kind": plan_step.action_kind},
+                f"User confirmed post-action outcome ({prior_pause_kind}) for step '{plan_step.name or plan_step.step_id}'.",
+                payload={"step_id": plan_step.step_id, "action_kind": plan_step.action_kind, "prior_pause_kind": prior_pause_kind},
             )
             return {
                 "ok": True,
@@ -663,6 +673,7 @@ class AgentStepExecutor:
                     vres.summary or "Verification requires explicit human confirmation.",
                     failure_kind="VERIFICATION_FAILED",
                     verification=vdict,
+                    post_action=True,
                 )
 
             # Verification FAILED or UNCERTAIN -> never claim SUCCESS, invoke RecoveryPolicy!
@@ -693,6 +704,7 @@ class AgentStepExecutor:
                 decision=decision,
                 verification=vdict,
                 token=token,
+                post_action=True,
             )
 
     def _check_preconditions(

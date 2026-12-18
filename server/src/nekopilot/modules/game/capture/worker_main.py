@@ -169,18 +169,29 @@ class _DxgiHolder:
     """Single-threaded lazy dxcam camera holder living inside the isolated capture worker.
 
     DXGI Desktop Duplication returns None whenever DWM has not painted a new desktop frame
-    since the previous grab. Caching the last full-desktop RGB frame allows zero-fallback
-    instant delivery on static frames while still returning fresh GPU frames in ~5-15ms
-    whenever pixels update.
+    since the previous grab. Bounded caching of the last full-desktop RGB frame allows
+    fast delivery on static frames while expiring stale frames (TTL + max consecutive reuse)
+    so lock-screen / UAC / output-reset stalls degrade cleanly to MSS instead of looping forever.
     """
+
+    _CACHE_TTL_SEC: float = 2.0
+    _MAX_CONSECUTIVE_REUSES: int = 8
 
     def __init__(self) -> None:
         self._camera: Any = None
         self._last_full_arr: Any = None
+        self._last_fresh_ts: float = 0.0
+        self._consecutive_reuses: int = 0
+
+    def _reset_cache(self) -> None:
+        self._last_full_arr = None
+        self._last_fresh_ts = 0.0
+        self._consecutive_reuses = 0
 
     def grab(self, req: dict[str, Any], shm_writer: _ShmWriter | None = None) -> dict[str, Any]:
         out_path = str(req.get("out_path") or "").strip()
         shm_name = str(req.get("shm_name") or "").strip()
+        want_fresh = bool(req.get("fresh", False))
         if os.name != "nt" or (not out_path and not shm_name):
             return {"ok": False, "reason": "invalid_args"}
         try:
@@ -189,7 +200,7 @@ class _DxgiHolder:
 
             if self._camera is None:
                 self._camera = dxcam.create(output_color="RGB")
-                self._last_full_arr = None
+                self._reset_cache()
                 if self._camera is None:
                     return {"ok": False, "reason": "dxcam_create_none"}
 
@@ -210,20 +221,37 @@ class _DxgiHolder:
                 region = (x1, y1, x2, y2)
 
             reused_unchanged = False
+            cache_age_ms = 0.0
             arr = self._camera.grab()
-            if arr is None and self._last_full_arr is None:
-                # Brief poll on very first frame if desktop is idle
-                for _ in range(3):
+            if arr is None and (self._last_full_arr is None or want_fresh):
+                # Brief poll on first frame or explicit fresh capture request (e.g. post-action verify)
+                polls = 3 if self._last_full_arr is None else 2
+                for _ in range(polls):
                     time.sleep(0.015)
                     arr = self._camera.grab()
                     if arr is not None:
                         break
 
+            now_mono = time.monotonic()
             if arr is not None:
                 self._last_full_arr = arr
+                self._last_fresh_ts = now_mono
+                self._consecutive_reuses = 0
             elif self._last_full_arr is not None:
-                arr = self._last_full_arr
-                reused_unchanged = True
+                age_sec = max(0.0, now_mono - self._last_fresh_ts)
+                if (
+                    not want_fresh
+                    and age_sec <= self._CACHE_TTL_SEC
+                    and self._consecutive_reuses < self._MAX_CONSECUTIVE_REUSES
+                ):
+                    arr = self._last_full_arr
+                    self._consecutive_reuses += 1
+                    reused_unchanged = True
+                    cache_age_ms = round(age_sec * 1000.0, 1)
+                else:
+                    # Cache expired or reuse budget reached — drop stale frame & force clean fallback
+                    self._reset_cache()
+                    return {"ok": False, "reason": "dxgi_cache_stale"}
             else:
                 return {"ok": False, "reason": "no_new_frame"}
 
@@ -252,6 +280,7 @@ class _DxgiHolder:
                         "nbytes": nbytes,
                         "transport": "shm",
                         "reused_unchanged": reused_unchanged,
+                        "cache_age_ms": cache_age_ms,
                     }
 
             if not out_path:
@@ -268,13 +297,14 @@ class _DxgiHolder:
                 "height": int(img.height),
                 "transport": "bmp",
                 "reused_unchanged": reused_unchanged,
+                "cache_age_ms": cache_age_ms,
             }
         except Exception as exc:
             self.release()
             return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
 
     def release(self) -> None:
-        self._last_full_arr = None
+        self._reset_cache()
         if self._camera is not None:
             try:
                 self._camera.release()

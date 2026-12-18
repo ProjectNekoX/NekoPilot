@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import re
 from typing import Any
 
-_CJK_INTER_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
-
 from nekopilot.modules.game.perception.models import FrameAnalysis
+from nekopilot.modules.game.perception.scene import normalize_ocr_text
 from nekopilot.modules.game.state.models import GameStateKind, GameStateSnapshot
 
 _ERROR_KEYWORDS = (
@@ -43,6 +41,9 @@ _PAUSED_KEYWORDS = (
     "继续游戏",
     "返回主菜单",
     "派蒙菜单",
+    "冒险等阶",
+    "世界等级",
+    "退出游戏",
 )
 _MAIN_MENU_KEYWORDS = (
     "start game",
@@ -197,25 +198,29 @@ class GenericGameAdapter(GameAdapter):
             "in_game_combat": ("IN_GAME", 0.82),
             "in_game_exploration": ("IN_GAME", 0.80),
         }
+        vision_backed = bool(scene.get("vision_backed", False))
         if scene_type in vision_scene_map:
             st_kind, st_weight = vision_scene_map[scene_type]
-            vision_backed = bool(scene.get("vision_backed", False))
             if vision_is_cached:
                 # Historical cached reference alone stays strictly below _MIN_EVIDENCE_SCORE (0.50)
                 _add(st_kind, min(0.32, st_weight * 0.4), f"vision_cached_ref:{scene_type}")
             elif vision_backed:
                 _add(st_kind, st_weight, f"vision_scene:{scene_type}")
             else:
-                _add(st_kind, st_weight, f"local_scene:{scene_type}")
+                # Local HUD-promoted scene stays strictly bounded below explicit overlay keywords
+                # (DIALOG 0.87, LOADING/MAIN_MENU 0.88, PAUSED 0.89, ERROR 0.92) even with HUD & motion.
+                _add(st_kind, min(0.74, st_weight), f"local_scene:{scene_type}")
 
         if player_present and scores["IN_GAME"] > 0.0:
             _add("IN_GAME", 0.06, "vision:player_present")
 
         # 2. Structural HUD evidence (minimap, party bar, health bar, quest tracker, skill bar, UID)
         if len(gameplay_hud_hits) >= 3:
-            _add("IN_GAME", 0.82 if scores["IN_GAME"] == 0.0 else 0.12, f"hud_cluster({','.join(gameplay_hud_hits)})")
+            delta_3 = 0.82 if scores["IN_GAME"] == 0.0 else (0.12 if vision_backed else 0.11)
+            _add("IN_GAME", delta_3, f"hud_cluster({','.join(gameplay_hud_hits)})")
         elif len(gameplay_hud_hits) == 2:
-            _add("IN_GAME", 0.68 if scores["IN_GAME"] == 0.0 else 0.08, f"hud_pair({','.join(gameplay_hud_hits)})")
+            delta_2 = 0.68 if scores["IN_GAME"] == 0.0 else (0.08 if vision_backed else 0.04)
+            _add("IN_GAME", delta_2, f"hud_pair({','.join(gameplay_hud_hits)})")
         elif len(gameplay_hud_hits) == 1:
             # Single HUD cue is supportive but intentionally below _MIN_EVIDENCE_SCORE alone
             _add("IN_GAME", 0.34 if scores["IN_GAME"] == 0.0 else 0.04, f"hud_single({gameplay_hud_hits[0]})")
@@ -225,8 +230,8 @@ class GenericGameAdapter(GameAdapter):
 
         # 3. OCR text evidence (ignore cached, malformed-JSON, or raw-JSON Vision text so keys never match prose rules)
         ocr_texts = [str(ln.get("text") or "").strip() for ln in analysis.ocr_lines if isinstance(ln, dict)]
-        # Normalize spaces inserted between CJK characters by WinRT OCR (e.g. "点 击 进 入" -> "点击进入")
-        ocr_blob = _CJK_INTER_SPACE_RE.sub("", " | ".join(t for t in ocr_texts if t).lower())
+        # Normalize spaces inserted between CJK characters & adjacent ASCII by WinRT OCR (e.g. "点 击 进 入" -> "点击进入", "按 F" -> "按f")
+        ocr_blob = normalize_ocr_text(" | ".join(t for t in ocr_texts if t))
         raw_v = (analysis.vision_summary or "").strip()
         suppress_vision_prose = (
             vision_is_cached
@@ -234,7 +239,7 @@ class GenericGameAdapter(GameAdapter):
             or raw_v.startswith("{")
             or raw_v.startswith("```")
         )
-        vision_blob = "" if suppress_vision_prose else _CJK_INTER_SPACE_RE.sub("", raw_v.lower())
+        vision_blob = "" if suppress_vision_prose else normalize_ocr_text(raw_v)
         combined_blob = " | ".join(p for p in (ocr_blob, vision_blob) if p)
 
         def _match_any(blob: str, keywords: tuple[str, ...]) -> str | None:
@@ -249,18 +254,20 @@ class GenericGameAdapter(GameAdapter):
         if hit := _match_any(combined_blob, _LOADING_KEYWORDS):
             _add("LOADING", 0.88, f"keyword:loading('{hit}')")
 
-        if hit := _match_any(ocr_blob or combined_blob, _PAUSED_KEYWORDS):
-            if hit == "继续游戏" and ("新的游戏" in combined_blob or "开始游戏" in combined_blob):
+        if hit := _match_any(combined_blob, _PAUSED_KEYWORDS):
+            if hit in ("继续游戏", "退出游戏") and any(
+                mk in combined_blob for mk in ("新的游戏", "开始游戏", "点击进入")
+            ):
                 _add("MAIN_MENU", 0.88, "keyword:main_menu('开始游戏/新的游戏')")
             else:
                 _add("PAUSED", 0.89, f"keyword:paused('{hit}')")
 
-        if scores["PAUSED"] == 0.0:
-            if hit := _match_any(ocr_blob or combined_blob, _MAIN_MENU_KEYWORDS):
+        if scores["PAUSED"] < _MIN_EVIDENCE_SCORE:
+            if hit := _match_any(combined_blob, _MAIN_MENU_KEYWORDS):
                 _add("MAIN_MENU", 0.88, f"keyword:main_menu('{hit}')")
 
         if hit := _match_any(ocr_blob, _DIALOG_KEYWORDS):
-            _add("DIALOG", 0.82, f"ocr:dialog('{hit}')")
+            _add("DIALOG", 0.87, f"ocr:dialog('{hit}')")
 
         if hit := _match_any(ocr_blob, _INTERACTION_KEYWORDS):
             _add("INTERACTION", 0.84, f"ocr:interaction('{hit}')")
@@ -282,7 +289,13 @@ class GenericGameAdapter(GameAdapter):
 
         # 5. Auxiliary motion modifier ONLY when IN_GAME already has semantic/HUD evidence (NEVER standalone!)
         if scores["IN_GAME"] >= _MIN_EVIDENCE_SCORE and analysis.motion_ratio >= 0.015:
-            _add("IN_GAME", 0.05, f"aux_motion({analysis.motion_ratio:.3f})")
+            if vision_backed:
+                _add("IN_GAME", 0.05, f"aux_motion({analysis.motion_ratio:.3f})")
+            else:
+                # Cap non-Vision IN_GAME at 0.86 so explicit overlays (DIALOG/LOADING/MAIN_MENU/PAUSED/ERROR) always win
+                motion_bonus = max(0.0, min(0.05, round(0.86 - scores["IN_GAME"], 3)))
+                if motion_bonus > 0.0:
+                    _add("IN_GAME", motion_bonus, f"aux_motion({analysis.motion_ratio:.3f})")
 
         # 6. Select winning state with deterministic overlay priority on ties
         priority_order: tuple[GameStateKind, ...] = (

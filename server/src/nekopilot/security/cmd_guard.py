@@ -254,7 +254,7 @@ class CmdGuard:
                 is_long_prefix = (
                     d_low.startswith("--")
                     and opt_name.startswith("--")
-                    and len(opt_name) >= 5
+                    and len(opt_name) >= 3
                     and d_low.startswith(opt_name)
                 )
                 if lower_arg == d_low or lower_arg.startswith(d_low + "=") or is_attached_short or is_long_prefix:
@@ -263,8 +263,17 @@ class CmdGuard:
                         f"Flag '{arg}' is explicitly blocked by command rule '{command_id}'.",
                     )
 
-            # Check path-like args for sandbox escape
+            # Check path-like args for sandbox escape & sensitive deny_globs
             self._validate_path_like_arg(arg, resolved_cwd)
+
+        # P0-5: Enforce strict read-only guard for 'git branch' in git_readonly rules
+        if (
+            clean_args
+            and clean_args[0] == "branch"
+            and Path(rule.executable).stem.lower() == "git"
+            and (command_id == "git_readonly" or "--edit-description" in rule.denied_flags)
+        ):
+            self._enforce_git_branch_readonly(clean_args[1:], command_id)
 
         # Resolve executable path
         exe_path = shutil.which(rule.executable)
@@ -285,7 +294,87 @@ class CmdGuard:
         effective_timeout = max(1, effective_timeout)
         return rule, exe_path, clean_args, resolved_cwd, effective_timeout
 
-    def _validate_path_segment(self, val: str, raw_arg: str) -> None:
+    @staticmethod
+    def _enforce_git_branch_readonly(branch_args: list[str], command_id: str) -> None:
+        """Prevent 'git branch' from deleting, renaming, editing, or creating branches in read-only mode."""
+        _MUTATING_BRANCH_FLAGS = frozenset(
+            {
+                "-d",
+                "-D",
+                "-m",
+                "-M",
+                "-c",
+                "-C",
+                "-f",
+                "-u",
+                "--delete",
+                "--move",
+                "--copy",
+                "--force",
+                "--edit-description",
+                "--set-upstream-to",
+                "--unset-upstream",
+                "--track",
+                "--no-track",
+                "--create-reflog",
+                "--recurse-submodules",
+            }
+        )
+        has_list_mode = False
+        positionals: list[str] = []
+        skip_next = False
+        for tok in branch_args:
+            if skip_next:
+                skip_next = False
+                continue
+            low = tok.lower()
+            opt_name = low.split("=", 1)[0]
+            if tok == "--list" or tok == "-l":
+                has_list_mode = True
+                continue
+            if tok in _MUTATING_BRANCH_FLAGS or opt_name in _MUTATING_BRANCH_FLAGS:
+                raise SandboxViolationError(
+                    "FLAG_BLOCKED",
+                    f"Mutating git branch flag '{tok}' is blocked by read-only rule '{command_id}'.",
+                )
+            # Short combined flags like -Df, -dfoo, -mbar
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                for ch in tok[1:]:
+                    if f"-{ch}" in _MUTATING_BRANCH_FLAGS:
+                        raise SandboxViolationError(
+                            "FLAG_BLOCKED",
+                            f"Mutating git branch flag '{tok}' is blocked by read-only rule '{command_id}'.",
+                        )
+                if tok in ("-a", "-r", "-v", "-vv"):
+                    continue
+                continue
+            if tok.startswith("--"):
+                # Prefix check against mutating long flags
+                for mf in _MUTATING_BRANCH_FLAGS:
+                    if mf.startswith("--") and len(opt_name) >= 3 and mf.startswith(opt_name):
+                        raise SandboxViolationError(
+                            "FLAG_BLOCKED",
+                            f"Mutating git branch flag '{tok}' is blocked by read-only rule '{command_id}'.",
+                        )
+                if opt_name in ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format") and "=" not in tok:
+                    skip_next = True
+                continue
+            positionals.append(tok)
+
+        if positionals and not has_list_mode:
+            raise SandboxViolationError(
+                "FLAG_BLOCKED",
+                f"Positional 'git branch' arguments ({positionals}) can create/mutate branches; pass '--list' for read-only listing.",
+            )
+
+    def _validate_path_segment(
+        self,
+        val: str,
+        raw_arg: str,
+        resolved_cwd: Path,
+        *,
+        check_relative_sandbox: bool = False,
+    ) -> None:
         if not val:
             return
         # Reject UNC / device paths anywhere
@@ -317,12 +406,53 @@ class CmdGuard:
             m = re.search(r"[A-Za-z]:[/\\].*", val)
             if m:
                 self._path_guard.resolve_and_validate(m.group(0), allow_root=True)
+                return
+
+        if check_relative_sandbox:
+            # Handle git revspec path syntax (e.g. HEAD:.env) without false-positiving on --format=%H:%s
+            if ":" in val:
+                _, after_colon = val.split(":", 1)
+                if after_colon and not val.startswith("%"):
+                    self._validate_path_segment(
+                        after_colon,
+                        raw_arg,
+                        resolved_cwd,
+                        check_relative_sandbox=True,
+                    )
+                return
+            candidate_str = str(resolved_cwd / val)
+            # Validate via PathGuard to enforce deny_globs (.env, .git/config, *.key), .mcp_trash,
+            # Windows reserved names, trailing dot/space, and symlink/junction escape checks.
+            self._path_guard.resolve_and_validate(candidate_str, allow_root=True)
 
     def _validate_path_like_arg(self, arg: str, resolved_cwd: Path) -> None:
-        self._validate_path_segment(arg, arg)
+        is_flag = arg.startswith("-")
+        self._validate_path_segment(arg, arg, resolved_cwd, check_relative_sandbox=not is_flag)
         if "=" in arg:
             _, val = arg.split("=", 1)
-            self._validate_path_segment(val, arg)
+            looks_path = (
+                bool(val)
+                and (
+                    val[0] in ("/", "\\", ".", "~")
+                    or "/" in val
+                    or "\\" in val
+                    or (resolved_cwd / val).exists()
+                    or (resolved_cwd / val).is_symlink()
+                )
+            )
+            self._validate_path_segment(val, arg, resolved_cwd, check_relative_sandbox=looks_path)
+        elif is_flag and not arg.startswith("--") and len(arg) > 2:
+            # Attached short-flag value, e.g. -o\Windows\win.ini, -o\\server\share, -fC:secret, -f.env
+            attached = arg[2:]
+            looks_path = (
+                attached[0] in ("/", "\\", ".", "~")
+                or "/" in attached
+                or "\\" in attached
+                or (len(attached) >= 2 and attached[0].isalpha() and attached[1] == ":")
+                or (resolved_cwd / attached).exists()
+                or (resolved_cwd / attached).is_symlink()
+            )
+            self._validate_path_segment(attached, arg, resolved_cwd, check_relative_sandbox=looks_path)
 
     def build_scrubbed_env(self) -> dict[str, str]:
         env: dict[str, str] = {}

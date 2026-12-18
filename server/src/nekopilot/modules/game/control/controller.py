@@ -56,17 +56,6 @@ def _send_win32_scancode_key(key: str, *, key_up: bool) -> bool:
 
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
-    scancode = int(user32.MapVirtualKeyW(int(vk), _MAPVK_VK_TO_VSC)) & 0xFF
-    if scancode == 0:
-        return False
-
-    flags = _KEYEVENTF_SCANCODE
-    if vk in gui_input._EXTENDED_VKS:
-        flags |= _KEYEVENTF_EXTENDEDKEY
-    if key_up:
-        flags |= _KEYEVENTF_KEYUP
-
     class _KEYBDINPUT(ctypes.Structure):
         _fields_ = [
             ("wVk", wintypes.WORD),
@@ -106,13 +95,33 @@ def _send_win32_scancode_key(key: str, *, key_up: bool) -> bool:
             ("union", _INPUT_UNION),
         ]
 
+    # Private WinDLL instance isolates SendInput.argtypes from gui_input.py and other ctypes callers
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    map_vk = user32.MapVirtualKeyW
+    map_vk.argtypes = [wintypes.UINT, wintypes.UINT]
+    map_vk.restype = wintypes.UINT
+
+    scancode = int(map_vk(int(vk), _MAPVK_VK_TO_VSC)) & 0xFF
+    if scancode == 0:
+        return False
+
+    flags = _KEYEVENTF_SCANCODE
+    if vk in gui_input._EXTENDED_VKS:
+        flags |= _KEYEVENTF_EXTENDEDKEY
+    if key_up:
+        flags |= _KEYEVENTF_KEYUP
+
+    send_input = user32.SendInput
+    send_input.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+    send_input.restype = wintypes.UINT
+
     inp = _INPUT(
         type=_INPUT_KEYBOARD,
         union=_INPUT_UNION(
             ki=_KEYBDINPUT(wVk=0, wScan=scancode, dwFlags=flags, time=0, dwExtraInfo=0)
         ),
     )
-    sent = int(user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)))
+    sent = int(send_input(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)))
     return sent == 1
 
 
@@ -166,10 +175,17 @@ class GameController:
         )
 
     def _find_detection(self, analysis: FrameAnalysis, label_sub: str) -> Detection | None:
-        q = (label_sub or "").strip().lower()
-        if not q:
+        from nekopilot.modules.game.perception.scene import normalize_ocr_text
+
+        raw_q = (label_sub or "").strip().lower()
+        norm_q = normalize_ocr_text(raw_q)
+        if not raw_q:
             return None
-        matches = [d for d in analysis.detections if q in d.label.lower()]
+        matches = [
+            d
+            for d in analysis.detections
+            if raw_q in d.label.lower() or (norm_q and norm_q in normalize_ocr_text(d.label))
+        ]
         if not matches:
             return None
         matches.sort(key=lambda d: (-d.confidence, 0 if d.source in ("template", "color", "onnx") else 1))
@@ -285,6 +301,7 @@ class GameController:
         task_id: str,
         token: CancellationToken,
         dry_run: bool = False,
+        source_bounds: dict[str, int] | None = None,
     ) -> GameActionResult:
         """Execute a single GameActionSpec under M0 DesktopInputLock + InputStateTracker + CancellationToken."""
         t0 = time.monotonic()
@@ -345,9 +362,15 @@ class GameController:
                     raise RuntimeError("Game click action requires a valid target window.")
                 if action.rel_x is None or action.rel_y is None:
                     raise ValueError("Game click action requires rel_x and rel_y coordinates.")
-                abs_x, abs_y = guard.clamp_and_convert_coords(window, int(action.rel_x), int(action.rel_y))
+                eff_rel_x = int(action.rel_x)
+                eff_rel_y = int(action.rel_y)
+                # Compensate when capture region was clamped (e.g. off-screen window border left=-8 -> source_bounds.left=0)
+                if source_bounds and "left" in source_bounds and "top" in source_bounds:
+                    eff_rel_x += int(source_bounds["left"]) - int(window.left)
+                    eff_rel_y += int(source_bounds["top"]) - int(window.top)
+                abs_x, abs_y = guard.clamp_and_convert_coords(window, eff_rel_x, eff_rel_y)
                 if self._click_fn is not None:
-                    click_meta = self._click_fn(window, int(action.rel_x), int(action.rel_y), token)
+                    click_meta = self._click_fn(window, eff_rel_x, eff_rel_y, token)
                 else:
                     click_meta = gui_batch.execute_gui_action_batch(
                         runtime=self.runtime,
@@ -356,7 +379,7 @@ class GameController:
                         turbo=self.runtime.config.server.turbo_mode,
                         notify_gui=self._notify_gui,
                         window_id=window.hwnd,
-                        steps=[{"type": "click", "rel_x": int(action.rel_x), "rel_y": int(action.rel_y)}],
+                        steps=[{"type": "click", "rel_x": eff_rel_x, "rel_y": eff_rel_y}],
                         background=False,
                         verify_visual_change=False,
                         cancellation_token=token,
@@ -364,9 +387,9 @@ class GameController:
                 return GameActionResult(
                     executed=True,
                     kind=action.kind,
-                    detail=action.reason or f"Clicked ({action.rel_x},{action.rel_y}) -> screen ({abs_x},{abs_y}).",
+                    detail=action.reason or f"Clicked ({eff_rel_x},{eff_rel_y}) -> screen ({abs_x},{abs_y}).",
                     elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
-                    metadata={"abs_x": abs_x, "abs_y": abs_y, "click_meta": click_meta},
+                    metadata={"abs_x": abs_x, "abs_y": abs_y, "rel_x": eff_rel_x, "rel_y": eff_rel_y, "click_meta": click_meta},
                 )
 
             if action.kind in ("key_tap", "key_hold", "move_direction"):
@@ -384,14 +407,27 @@ class GameController:
                     if action.kind == "key_tap"
                     else max(0.02, min(float(action.duration_sec), 1.5))
                 )
-                if is_real_input and window is not None and window.hwnd > 0:
-                    try:
-                        fg_hwnd = int(ctypes.windll.user32.GetForegroundWindow()) if os.name == "nt" else 0
+                if is_real_input and window is not None and window.hwnd > 0 and os.name == "nt":
+                    from ctypes import wintypes
+
+                    u32 = ctypes.WinDLL("user32", use_last_error=True)
+                    get_fg = u32.GetForegroundWindow
+                    get_fg.argtypes = []
+                    get_fg.restype = wintypes.HWND
+                    fg_hwnd = int(get_fg() or 0)
+                    if fg_hwnd != int(window.hwnd):
+                        gui_capture._focus_hwnd(window.hwnd)
+                        token.sleep(0.20)
+                        fg_hwnd = int(get_fg() or 0)
                         if fg_hwnd != int(window.hwnd):
                             gui_capture._focus_hwnd(window.hwnd)
-                            token.sleep(0.20)
-                    except Exception:
-                        pass
+                            token.sleep(0.15)
+                            fg_hwnd = int(get_fg() or 0)
+                    if fg_hwnd != int(window.hwnd):
+                        raise RuntimeError(
+                            f"TARGET_WINDOW_NOT_FOREGROUND: Refusing to send keyboard input '{key}' because "
+                            f"target window hwnd={window.hwnd} ({window.process_name}) is not in foreground (fg={fg_hwnd})."
+                        )
                 self._notify_gui(
                     f"游戏按键: {key}",
                     target_hwnd=window.hwnd if window is not None else 0,

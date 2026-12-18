@@ -793,19 +793,23 @@ $out | ConvertTo-Json -Depth 4 -Compress
 
 def _is_local_url(url: str) -> bool:
     try:
+        from nekopilot.security.browser_guard import is_loopback_or_unspecified_host
+
         host = (urllib.parse.urlparse(url).hostname or "").lower()
     except Exception:
         return False
-    return host in {"127.0.0.1", "localhost", "::1"}
+    return is_loopback_or_unspecified_host(host)
 
 
 def _validate_vision_base_url(url: str) -> str | None:
     """Validate that a Vision Bridge base URL uses http(s) and never targets the local admin plane."""
+    from nekopilot.security.browser_guard import is_loopback_or_unspecified_host
+
     raw = (url or "").strip()
     try:
         parsed = urllib.parse.urlparse(raw)
         scheme = (parsed.scheme or "").lower()
-        host = (parsed.hostname or "").lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
         port = parsed.port
     except ValueError:
         return "Vision Bridge Base URL 格式无效。"
@@ -818,9 +822,35 @@ def _validate_vision_base_url(url: str) -> str | None:
     if env_admin_port.isdigit():
         admin_ports.add(int(env_admin_port))
 
-    if host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} and port in admin_ports:
-        return f"禁止将视觉桥接地址指向 NekoPilot 本地管理面端口（{port}）。"
+    effective_port = port or (443 if scheme == "https" else 80)
+    if is_loopback_or_unspecified_host(host) and effective_port in admin_ports:
+        return f"禁止将视觉桥接地址指向 NekoPilot 本地管理面端口（{effective_port}）。"
     return None
+
+
+_ORIG_URLLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SafeVisionRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP 3xx redirect target against _validate_vision_base_url to block SSRF to Admin Plane."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        err = _validate_vision_base_url(str(newurl))
+        if err:
+            raise urllib.error.URLError(f"SSRF_REDIRECT_BLOCKED: {err}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_VISION_URL_OPENER = urllib.request.build_opener(_SafeVisionRedirectHandler)
+
+
+def _vision_urlopen(req: urllib.request.Request, *, timeout: float) -> Any:
+    err = _validate_vision_base_url(req.full_url)
+    if err:
+        raise urllib.error.URLError(f"SSRF_URL_BLOCKED: {err}")
+    if urllib.request.urlopen is _ORIG_URLLIB_URLOPEN:
+        return _VISION_URL_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 _VISION_ENV_KEYS = (
@@ -1000,7 +1030,7 @@ def analyze_image_via_vision_bridge(
                 headers=headers,
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            with _vision_urlopen(req, timeout=timeout_sec) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             parts_out: list[str] = []
             for cand in data.get("candidates") or []:
@@ -1050,7 +1080,7 @@ def analyze_image_via_vision_bridge(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        with _vision_urlopen(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         choices = data.get("choices") or []
         msg_content = choices[0].get("message", {}).get("content", "") if choices else ""
@@ -1298,7 +1328,7 @@ def list_vision_bridge_models(
                 headers={"x-goog-api-key": resolved_key, "Accept": "application/json"},
                 method="GET",
             )
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            with _vision_urlopen(req, timeout=timeout_sec) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             for item in data.get("models") or []:
                 if not isinstance(item, dict):
@@ -1332,7 +1362,7 @@ def list_vision_bridge_models(
                 if resolved_key:
                     headers["Authorization"] = f"Bearer {resolved_key}"
                 req = urllib.request.Request(endpoint, headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with _vision_urlopen(req, timeout=timeout_sec) as resp:
                     payload = json.loads(resp.read().decode("utf-8", errors="replace"))
                 raw_list = payload.get("data") if isinstance(payload, dict) else payload
                 if not isinstance(raw_list, list):
@@ -1362,7 +1392,7 @@ def list_vision_bridge_models(
                     parsed = urllib.parse.urlparse(resolved_base)
                     tags_url = f"{parsed.scheme}://{parsed.netloc}/api/tags"
                     req = urllib.request.Request(tags_url, headers={"Accept": "application/json"}, method="GET")
-                    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    with _vision_urlopen(req, timeout=timeout_sec) as resp:
                         payload = json.loads(resp.read().decode("utf-8", errors="replace"))
                     for entry in payload.get("models") or []:
                         if not isinstance(entry, dict):

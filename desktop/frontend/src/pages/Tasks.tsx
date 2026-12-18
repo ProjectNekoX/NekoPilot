@@ -394,9 +394,9 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
       </div>
 
       {/* Main Master-Detail Layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 lg:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 md:grid-cols-12">
         {/* Left Task List */}
-        <div className="neko-card flex min-h-0 flex-col gap-2 overflow-hidden p-3 lg:col-span-5">
+        <div className="neko-card flex min-h-0 flex-col gap-2 overflow-hidden p-3 md:col-span-5">
           <div className="flex shrink-0 items-center justify-between px-1">
             <span className="text-xs font-extrabold" style={{ color: 'var(--muted)' }}>
               任务队列 ({filteredTasks.length})
@@ -493,7 +493,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
         </div>
 
         {/* Right Task Detail */}
-        <div className="neko-card flex min-h-0 flex-col gap-3 overflow-hidden p-4 lg:col-span-7">
+        <div className="neko-card flex min-h-0 flex-col gap-3 overflow-hidden p-4 md:col-span-7">
           {!detail ? (
             <div
               className="neko-subbox flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-xs"
@@ -736,7 +736,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
               <div
                 className={
                   showEvents
-                    ? 'flex min-h-0 flex-1 flex-col gap-1.5 border-t pt-2.5'
+                    ? 'flex min-h-[120px] flex-1 flex-col gap-1.5 border-t pt-2.5'
                     : 'flex shrink-0 flex-col gap-1.5 border-t pt-2.5'
                 }
                 style={{ borderColor: 'var(--line)' }}

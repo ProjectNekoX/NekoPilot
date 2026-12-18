@@ -352,8 +352,8 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
           const isInitialLoading = !gitStatus && loadingGit
           const isWorkingClean = Boolean(gitStatus && gitStatus.files.length === 0)
           return (
-            <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
-              <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
+            <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 md:grid-cols-12">
+              <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 md:col-span-4">
                 {loadingGit && <div className="neko-loading-bar" />}
                 <div
                   className="flex shrink-0 items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
@@ -369,7 +369,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                 <div
                   className={
                     isInitialLoading || isWorkingClean || !gitStatus
-                      ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
+                      ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 py-10 text-center'
                       : 'min-h-0 flex-1 overflow-y-auto'
                   }
                 >
@@ -459,7 +459,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
               </div>
 
               <div
-                className={`neko-card relative flex min-h-0 flex-col overflow-hidden lg:col-span-8 ${
+                className={`neko-card relative flex min-h-0 flex-col overflow-hidden md:col-span-8 ${
                   isWorkingClean ? 'gap-4' : 'gap-2.5'
                 }`}
               >
@@ -607,8 +607,8 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
           )
         })()
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
-          <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
+        <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 md:grid-cols-12">
+          <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 md:col-span-4">
             {loadingGit && <div className="neko-loading-bar" />}
             <div
               className="flex shrink-0 items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
@@ -666,7 +666,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
             </div>
           </div>
 
-          <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden lg:col-span-8">
+          <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden md:col-span-8">
             {loadingCommitFiles && commitFilesResult && (
               <PanelLoadingOverlay label="正在加载提交文件列表..." />
             )}

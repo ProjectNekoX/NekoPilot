@@ -697,6 +697,20 @@ class BrowserSessionManager:
         return remote.get("description")
 
 
+_ACTIVE_BROWSER_MANAGERS: set[BrowserSessionManager] = set()
+
+
+async def shutdown_managed_browsers() -> None:
+    """Cleanly terminate all NekoPilot-managed Chromium sessions during server shutdown."""
+    managers = list(_ACTIVE_BROWSER_MANAGERS)
+    _ACTIVE_BROWSER_MANAGERS.clear()
+    for mgr in managers:
+        try:
+            await mgr.close()
+        except Exception:
+            pass
+
+
 def register_browser_module(mcp: MCPServer, runtime: RuntimeState) -> None:
     cfg = runtime.config.modules.browser
     if not cfg.enabled:
@@ -704,6 +718,7 @@ def register_browser_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
     turbo = runtime.config.server.turbo_mode
     mgr = BrowserSessionManager(runtime)
+    _ACTIVE_BROWSER_MANAGERS.add(mgr)
     path_guard = PathGuard(runtime.config)
     disabled = set(cfg.disabled_tools)
     panic_hk = runtime.config.server.panic_hotkey or "Ctrl+Alt+Shift+K"
@@ -936,42 +951,48 @@ def register_browser_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 params["captureBeyondViewport"] = True
 
             shot = await conn.send("Page.captureScreenshot", params, timeout=float(cfg.action_timeout_sec))
-            raw_png = base64.b64decode(shot["data"])
 
-            from PIL import Image as PILImage  # type: ignore
+            def _process_browser_screenshot() -> tuple[bytes, str, dict[str, Any], bool]:
+                raw_png = base64.b64decode(shot["data"])
+                from PIL import Image as PILImage  # type: ignore
 
-            with PILImage.open(io.BytesIO(raw_png)) as opened:
-                opened.load()
-                pil_img = opened.copy()
+                with PILImage.open(io.BytesIO(raw_png)) as opened:
+                    opened.load()
+                    pil_img = opened.copy()
 
-            orig_w, orig_h = pil_img.width, pil_img.height
-            out_dir = runtime.config.resolved_cache_dir() / "tmp" / "screenshots"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            saved_png = out_dir / f"latest_browser_{tab['tab_id'][:8]}.png"
-            saved_png.write_bytes(raw_png)
+                orig_w, orig_h = pil_img.width, pil_img.height
+                out_dir = runtime.config.resolved_cache_dir() / "tmp" / "screenshots"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                saved_png = out_dir / f"latest_browser_{tab['tab_id'][:8]}.png"
+                saved_png.write_bytes(raw_png)
 
-            copied = copy_pil_image_to_clipboard(pil_img) if copy_to_clipboard else False
-            raw_enc, actual_fmt, out_w, out_h = encode_pil_image(
-                pil_img, format, quality, max_width, max_bytes=300_000
-            )
-            meta: dict[str, Any] = {
-                "tab_id": tab["tab_id"],
-                "url": tab["url"],
-                "title": tab["title"],
-                "full_page": full_page,
-                "original_size": {"width": orig_w, "height": orig_h},
-                "image_size": {"width": out_w, "height": out_h},
-                "format": actual_fmt,
-                "bytes": len(raw_enc),
-                "saved_path": str(saved_png),
-            }
-            if copy_to_clipboard:
-                meta["copied_to_clipboard"] = copied
+                copied = copy_pil_image_to_clipboard(pil_img) if copy_to_clipboard else False
+                raw_enc, actual_fmt, out_w, out_h = encode_pil_image(
+                    pil_img, format, quality, max_width, max_bytes=300_000
+                )
+                meta_out: dict[str, Any] = {
+                    "tab_id": tab["tab_id"],
+                    "url": tab["url"],
+                    "title": tab["title"],
+                    "full_page": full_page,
+                    "original_size": {"width": orig_w, "height": orig_h},
+                    "image_size": {"width": out_w, "height": out_h},
+                    "format": actual_fmt,
+                    "bytes": len(raw_enc),
+                    "saved_path": str(saved_png),
+                }
+                if copy_to_clipboard:
+                    meta_out["copied_to_clipboard"] = copied
 
-            if analyze_prompt.strip():
-                mime = "image/png" if actual_fmt == "png" else "image/jpeg"
-                meta["vision"] = analyze_image_via_vision_bridge(raw_enc, mime, analyze_prompt.strip())
-                meta["ocr"] = run_winrt_ocr(str(saved_png), scale_x=1.0, scale_y=1.0)
+                if analyze_prompt.strip():
+                    mime = "image/png" if actual_fmt == "png" else "image/jpeg"
+                    meta_out["vision"] = analyze_image_via_vision_bridge(raw_enc, mime, analyze_prompt.strip())
+                    meta_out["ocr"] = run_winrt_ocr(str(saved_png), scale_x=1.0, scale_y=1.0)
+                    return raw_enc, actual_fmt, meta_out, True
+                return raw_enc, actual_fmt, meta_out, False
+
+            raw_enc, actual_fmt, meta, return_meta_only = await asyncio.to_thread(_process_browser_screenshot)
+            if return_meta_only:
                 return meta
 
             img_content = Image(data=raw_enc, format=actual_fmt).to_image_content()
@@ -1413,6 +1434,9 @@ def register_browser_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             selector: str = "",
             tab_id: str = "",
         ) -> dict[str, Any]:
+            from nekopilot.modules.base import require_filesystem_read_access
+
+            require_filesystem_read_access(runtime, "browser_upload_file")
             alias, resolved = path_guard.resolve_and_validate(path, allow_root=False)
             if not resolved.exists() or not resolved.is_file():
                 raise FileNotFoundError(f"Upload file not found: {path}")

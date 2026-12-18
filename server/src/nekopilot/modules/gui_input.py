@@ -712,7 +712,7 @@ def _get_gui_thread_focus_targets(top_hwnd: int) -> tuple[int, int]:
                 ("rcCaret", wintypes.RECT),
             ]
 
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         get_tid = user32.GetWindowThreadProcessId
         get_tid.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         get_tid.restype = wintypes.DWORD
@@ -739,7 +739,7 @@ def _find_editable_child_hwnd(top_hwnd: int) -> tuple[int, str]:
     try:
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         enum_children = user32.EnumChildWindows
         enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         enum_children.argtypes = [wintypes.HWND, enum_proc_type, wintypes.LPARAM]
@@ -1075,7 +1075,9 @@ def _send_unicode_text_foreground(text: str) -> bool:
         class _INPUT(ctypes.Structure):
             _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
 
-        send_input = ctypes.windll.user32.SendInput
+        # Use a private WinDLL handle so SendInput.argtypes never collides with global ctypes.windll.user32
+        user32_local = ctypes.WinDLL("user32", use_last_error=True)
+        send_input = user32_local.SendInput
         send_input.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
         send_input.restype = wintypes.UINT
 

@@ -192,6 +192,21 @@ def check_tool_access(runtime: RuntimeState, module_name: str, tool_name: str) -
     return principal.token_id
 
 
+def require_filesystem_read_access(runtime: RuntimeState, tool_name: str) -> None:
+    """Enforce filesystem module toggle and caller token 'filesystem' scope before cross-module file reads (S2)."""
+    if not runtime.config.server.turbo_mode and not runtime.config.modules.filesystem.enabled:
+        raise SandboxViolationError(
+            "MODULE_DISABLED",
+            f"Tool '{tool_name}' requires modules.filesystem.enabled=true to read local files.",
+        )
+    principal = get_current_principal()
+    if principal is not None and "filesystem" not in principal.allowed_modules:
+        raise SandboxViolationError(
+            "MODULE_SCOPE_DENIED",
+            f"Token '{principal.token_id}' does not have 'filesystem' module scope required by '{tool_name}' to read local files.",
+        )
+
+
 def guarded_tool(
     runtime: RuntimeState,
     module_name: str,

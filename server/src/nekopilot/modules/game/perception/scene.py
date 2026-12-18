@@ -33,6 +33,17 @@ _UID_RE = re.compile(r"\bUID\s*[:：]?\s*\d{6,}\b", re.IGNORECASE)
 _HP_RATIO_RE = re.compile(r"\b\d{2,6}\s*/\s*\d{2,6}\b")
 _LEVEL_RE = re.compile(r"\bLv\.?\s*\d{1,3}\b", re.IGNORECASE)
 _DIST_RE = re.compile(r"\b\d{1,4}\s*(?:m|米)\b", re.IGNORECASE)
+_CJK_INTER_SPACE_RE = re.compile(
+    r"(?:(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fffA-Za-z0-9])|(?<=[A-Za-z0-9])\s+(?=[\u4e00-\u9fff]))"
+)
+
+
+def normalize_ocr_text(text: str) -> str:
+    """Lowercase and collapse spaces inserted by WinRT OCR between CJK characters and adjacent ASCII tokens."""
+    cleaned = (text or "").strip().lower()
+    if not cleaned:
+        return ""
+    return _CJK_INTER_SPACE_RE.sub("", cleaned)
 
 # Standard normalized (x1, y1, x2, y2) anchor boxes for 16:9 action-RPG / open-world HUD elements
 _HUD_ANCHOR_BOXES: dict[str, tuple[float, float, float, float]] = {
@@ -425,13 +436,15 @@ class GameSceneAnalyzer:
             nx = (bx + bw / 2.0) / float(w)
             ny = (by + bh / 2.0) / float(h)
 
+            norm_txt = normalize_ocr_text(txt)
+
             if _UID_RE.search(txt):
                 hud["uid_watermark"] = {"present": True, "source": "ocr", "confidence": 0.95, "bbox": [bx, by, bw, bh], "text": txt}
 
             if 0.28 <= nx <= 0.72 and ny >= 0.80 and (_HP_RATIO_RE.search(txt) or _LEVEL_RE.search(txt)):
                 hud["health_bar"] = {"present": True, "source": "ocr", "confidence": 0.88, "bbox": [bx, by, bw, bh], "text": txt}
 
-            if nx <= 0.28 and 0.18 <= ny <= 0.62 and (_DIST_RE.search(txt) or any(k in txt for k in ("追踪", "任务", "目标"))):
+            if nx <= 0.28 and 0.18 <= ny <= 0.62 and (_DIST_RE.search(txt) or any(k in norm_txt for k in ("追踪", "任务", "目标"))):
                 hud["quest_tracker"] = {"present": True, "source": "ocr", "confidence": 0.82, "bbox": [bx, by, bw, bh], "text": txt}
 
             if nx >= 0.76 and 0.18 <= ny <= 0.72 and 1 <= len(txt) <= 12:
@@ -441,7 +454,7 @@ class GameSceneAnalyzer:
                 hud["skill_bar"] = {"present": True, "source": "ocr", "confidence": 0.78, "bbox": [bx, by, bw, bh], "text": txt}
 
             if 0.48 <= nx <= 0.80 and 0.34 <= ny <= 0.72 and any(
-                k in txt.lower() for k in ("按f", "按e", "拾取", "调查", "交互", "对话", "打开", "press f", "press e", "interact")
+                k in norm_txt for k in ("按f", "按e", "拾取", "调查", "交互", "对话", "打开", "press f", "press e", "interact")
             ):
                 hud["interaction_prompt"] = {"present": True, "source": "ocr", "confidence": 0.86, "bbox": [bx, by, bw, bh], "text": txt}
 

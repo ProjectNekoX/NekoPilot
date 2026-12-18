@@ -198,7 +198,9 @@ class RuntimeState:
         self._game_addons: Any = None
 
         from nekopilot.modules.game.addons import sync_addon_flags_from_config
+        from nekopilot.security.auth import register_active_auth_config
 
+        register_active_auth_config(config.auth)
         sync_addon_flags_from_config(config)
 
     @property
@@ -449,6 +451,9 @@ class RuntimeState:
             with self._lock:
                 self._managed_processes.pop(pid, None)
             return None
+        except psutil.AccessDenied:
+            # Elevated process still exists; cannot inspect create_time from non-admin engine
+            return mp
 
     def list_managed_pids(self) -> set[int]:
         with self._lock:
@@ -540,6 +545,7 @@ class RuntimeState:
                     ip_map[ip_clean] = rec
                 rec["hits"] = int(rec.get("hits", 0)) + 1
                 rec["last_seen_at"] = now
+                rec["_seq"] = existing["hits"]
                 if authenticated:
                     rec["authenticated"] = True
                 if caller_label not in rec["clients"]:
@@ -578,23 +584,24 @@ class RuntimeState:
         with self._lock:
             for v in self._observed_public_urls.values():
                 ip_map: dict[str, dict[str, Any]] = v.get("_ip_map") or {}
-                ip_records = sorted(
-                    (
-                        {
-                            "ip": r["ip"],
-                            "is_local": bool(r["is_local"]),
-                            "local_kind": str(r.get("local_kind") or ""),
-                            "subnet": str(r.get("subnet") or ""),
-                            "hits": int(r.get("hits", 1)),
-                            "last_seen_at": float(r.get("last_seen_at", 0.0)),
-                            "clients": list(r.get("clients") or []),
-                            "authenticated": bool(r.get("authenticated", False)),
-                        }
-                        for r in ip_map.values()
-                    ),
-                    key=lambda x: x["last_seen_at"],
+                ip_records_raw = sorted(
+                    ip_map.values(),
+                    key=lambda r: (float(r.get("last_seen_at", 0.0)), int(r.get("_seq", 0))),
                     reverse=True,
                 )
+                ip_records = [
+                    {
+                        "ip": r["ip"],
+                        "is_local": bool(r["is_local"]),
+                        "local_kind": str(r.get("local_kind") or ""),
+                        "subnet": str(r.get("subnet") or ""),
+                        "hits": int(r.get("hits", 1)),
+                        "last_seen_at": float(r.get("last_seen_at", 0.0)),
+                        "clients": list(r.get("clients") or []),
+                        "authenticated": bool(r.get("authenticated", False)),
+                    }
+                    for r in ip_records_raw
+                ]
                 client_map: dict[str, dict[str, Any]] = v.get("_client_map") or {}
                 client_summaries = sorted(
                     (

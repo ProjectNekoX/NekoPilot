@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import html
 import json
+import os
 import secrets
 import threading
 import time
@@ -223,10 +224,18 @@ class OAuthManager:
                     if not t.revoked and t.refresh_expires_at > time.time()
                 ],
             }
-            self._store_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            tmp_path = self._store_path.with_suffix(self._store_path.suffix + ".tmp")
+            tmp_path.write_bytes(data)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._store_path)
+            try:
+                os.chmod(self._store_path, 0o600)
+            except OSError:
+                pass
         except Exception:
             pass
 
@@ -316,7 +325,7 @@ class OAuthManager:
                 secret = entry.resolve_secret()
                 if secret and hmac.compare_digest(p, secret):
                     self._passcode_failed_attempts = 0
-                    return True, "ok_token"
+                    return True, f"ok_token:{entry.id}"
 
             self._passcode_failed_attempts += 1
             max_fails = max(1, int(self._cfg.passcode_max_failures))
@@ -333,6 +342,16 @@ class OAuthManager:
         """Accept either the OAuth approval passcode OR any valid primary static Bearer token."""
         ok, _ = self.verify_passcode_detailed(presented, consume=consume)
         return ok
+
+    def allowed_modules_for_passcode_reason(self, code_reason: str) -> set[str] | None:
+        """Return module scope cap when a scoped static Bearer token was used as OAuth approval passcode."""
+        if not code_reason.startswith("ok_token:"):
+            return None
+        tok_id = code_reason.split(":", 1)[1]
+        for entry in self._config.auth.tokens:
+            if entry.id == tok_id:
+                return set(entry.allowed_modules or ())
+        return set()
 
     def register_dynamic_client(self, body: dict[str, Any]) -> OAuthClient:
         redirect_uris = body.get("redirect_uris")
@@ -421,7 +440,10 @@ class OAuthManager:
             if client.client_secret and not hmac.compare_digest(client_secret, client.client_secret):
                 raise ValueError("invalid_client: invalid client_secret.")
 
-            # Verify PKCE S256 (required in OAuth 2.1 when code_challenge was provided)
+            # Verify PKCE S256 (mandatory in OAuth 2.1 for public / dynamically registered clients)
+            require_pkce = (not client.is_static) or client.token_endpoint_auth_method == "none"
+            if require_pkce and not rec.code_challenge:
+                raise ValueError("invalid_grant: PKCE code_challenge is required for OAuth 2.1 clients.")
             if rec.code_challenge:
                 if not code_verifier:
                     raise ValueError("invalid_grant: missing PKCE code_verifier.")
@@ -628,9 +650,17 @@ def get_public_base_url(request: Request, config: AppConfig | None = None) -> st
     if config is not None and config.server.public_base_url.strip():
         return config.server.public_base_url.strip().rstrip("/")
 
-    host = (
+    from nekopilot.security.device_trust import _is_trusted_proxy_peer
+
+    peer_host = request.client.host if request.client else ""
+    trust_forwarded = _is_trusted_proxy_peer(peer_host)
+
+    forwarded_host = (
         request.headers.get("x-forwarded-host", "").split(",")[0].strip()
         or request.headers.get("x-original-host", "").split(",")[0].strip()
+    ) if trust_forwarded else ""
+    host = (
+        forwarded_host
         or request.headers.get("host", "").strip()
         or request.url.netloc
     )
@@ -638,7 +668,7 @@ def get_public_base_url(request: Request, config: AppConfig | None = None) -> st
     xf_proto = (
         request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
         or request.headers.get("x-forwarded-scheme", "").split(",")[0].strip().lower()
-    )
+    ) if trust_forwarded else ""
     if xf_proto in ("http", "https"):
         scheme = xf_proto
     elif host_only not in ("127.0.0.1", "localhost", "::1"):
@@ -790,6 +820,10 @@ def build_oauth_routes(
             return HTMLResponse("<h1>redirect_uri does not match registered client</h1>", status_code=400)
         if not redirect_uri or not _is_safe_redirect_uri(redirect_uri):
             return HTMLResponse("<h1>Missing or unsafe redirect_uri</h1>", status_code=400)
+        if ((not client.is_static) or client.token_endpoint_auth_method == "none") and (
+            not code_challenge or code_challenge_method.upper() != "S256"
+        ):
+            return HTMLResponse("<h1>PKCE S256 code_challenge is required (OAuth 2.1)</h1>", status_code=400)
 
         enabled_mods = config.modules.enabled_module_names()
         cookie_mid = normalize_machine_id(request.cookies.get("nekopilot_machine_id", ""))
@@ -838,11 +872,26 @@ def build_oauth_routes(
             return HTMLResponse("<h1>Invalid OAuth client or redirect_uri</h1>", status_code=400)
 
         if action == "deny":
+            # Prevent unauthenticated open redirect when static client has no registered redirect_uris
+            if not client.redirect_uris:
+                from urllib.parse import urlparse as _deny_urlparse
+
+                deny_host = (_deny_urlparse(redirect_uri).hostname or "").strip().lower()
+                if deny_host not in ("127.0.0.1", "localhost", "::1"):
+                    return HTMLResponse(
+                        "<h1>Authorization Denied</h1><p>You declined this authorization request.</p>",
+                        status_code=200,
+                    )
             q = {"error": "access_denied", "error_description": "User denied authorization"}
             if state:
                 q["state"] = state
             sep = "&" if "?" in redirect_uri else "?"
             return RedirectResponse(f"{redirect_uri}{sep}{urlencode(q)}", status_code=302)
+
+        if ((not client.is_static) or client.token_endpoint_auth_method == "none") and (
+            not code_challenge or code_challenge_method.upper() != "S256"
+        ):
+            return HTMLResponse("<h1>PKCE S256 code_challenge is required (OAuth 2.1)</h1>", status_code=400)
 
         enabled_mods = config.modules.enabled_module_names()
         ok_code, code_reason = oauth.verify_passcode_detailed(passcode, consume=True)
@@ -877,9 +926,20 @@ def build_oauth_routes(
                 status_code=429 if code_reason.startswith("locked:") else 403,
             )
 
-        selected = [str(m) for m in form.getlist("modules") if str(m) in enabled_mods]
+        token_mod_cap = oauth.allowed_modules_for_passcode_reason(code_reason)
+        effective_mods = (
+            [m for m in enabled_mods if m in token_mod_cap]
+            if token_mod_cap is not None
+            else list(enabled_mods)
+        )
+        if token_mod_cap is not None and not effective_mods:
+            return HTMLResponse(
+                "<h1>Scoped token has no permitted modules for OAuth consent</h1>",
+                status_code=403,
+            )
+        selected = [str(m) for m in form.getlist("modules") if str(m) in effective_mods]
         if not selected:
-            selected = list(enabled_mods)
+            selected = list(effective_mods)
 
         peer_host = request.client.host if request.client else ""
         remote_ip = extract_client_ip(req_headers, peer_host)
@@ -1041,6 +1101,17 @@ def build_oauth_routes(
         pending = device_trust.get_pending(approval_id)
         if pending is None:
             return JSONResponse({"status": "not_found"}, status_code=404)
+        req_headers = {k.lower(): v for k, v in request.headers.items()}
+        presented_proof = (
+            request.cookies.get(DEVICE_PROOF_COOKIE_NAME, "").strip()
+            or extract_device_proof_from_headers(req_headers)
+        )
+        if not device_trust.verify_pending_status_proof(approval_id, presented_proof):
+            return JSONResponse(
+                {"status": "forbidden", "detail": "Missing or invalid device proof for pending approval."},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
         resp = JSONResponse(
             {
                 "status": pending.status,

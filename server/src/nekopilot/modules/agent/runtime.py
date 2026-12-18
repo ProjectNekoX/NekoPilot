@@ -172,22 +172,24 @@ class AgentRuntime:
         if task is None:
             raise FileNotFoundError(f"Task '{task_id}' was not found.")
 
-        target_step: WorkflowStep | None = None
-        if step_id.strip():
-            for st in task.steps:
-                if st.step_id == step_id.strip():
-                    target_step = st
-                    break
-        if target_step is None:
-            for st in task.steps:
-                if st.status == "NEEDS_CONFIRMATION":
-                    target_step = st
-                    break
-        if target_step is None and 0 <= task.current_step_index < len(task.steps):
-            target_step = task.steps[task.current_step_index]
+        awaiting_step: WorkflowStep | None = None
+        for st in task.steps:
+            if st.status == "NEEDS_CONFIRMATION":
+                awaiting_step = st
+                break
+        if awaiting_step is None and 0 <= task.current_step_index < len(task.steps):
+            awaiting_step = task.steps[task.current_step_index]
 
-        if target_step is None:
+        if awaiting_step is None:
             raise ValueError(f"Task '{task_id}' has no step awaiting confirmation.")
+
+        req_step_id = step_id.strip()
+        if req_step_id and req_step_id != awaiting_step.step_id:
+            raise ValueError(
+                f"Step '{req_step_id}' is not the step currently awaiting confirmation "
+                f"(expected '{awaiting_step.step_id}')."
+            )
+        target_step = awaiting_step
 
         if not approve:
             deny_reason = reason.strip() or f"Confirmation denied for step '{target_step.name or target_step.step_id}'."
@@ -310,21 +312,34 @@ class AgentRuntime:
             return result
 
         except AgentConfirmationRequired as pause_exc:
+            if is_confirmed:
+                _consume_confirmation_token()
             pmap = dict(task.metadata.get("pending_confirm_by_step") or {})
-            pmap[plan_step.step_id] = str(pause_exc.failure_kind or "")
+            pause_tag = str(pause_exc.failure_kind or "")
+            if getattr(pause_exc, "post_action", False):
+                pause_tag = f"POST_ACTION:{pause_tag or 'VERIFICATION_FAILED'}"
+            pmap[plan_step.step_id] = pause_tag
             task.metadata["pending_confirm_by_step"] = pmap
             self._save_context(task, context)
             return {
                 "_agent_pause_confirmation": True,
                 "confirmation_reason": pause_exc.reason,
                 "failure_kind": pause_exc.failure_kind,
+                "post_action": bool(getattr(pause_exc, "post_action", False)),
                 "candidates": pause_exc.candidates,
                 "verification": pause_exc.verification,
                 "dialog": pause_exc.dialog,
             }
 
         except AgentLocalReplanRequested as replan_exc:
+            if is_confirmed:
+                _consume_confirmation_token()
             return self._perform_local_replan(task, context, replan_exc)
+
+        except Exception:
+            if is_confirmed:
+                _consume_confirmation_token()
+            raise
 
     def _perform_local_replan(
         self,

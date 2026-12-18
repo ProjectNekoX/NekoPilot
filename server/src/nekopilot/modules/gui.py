@@ -300,6 +300,9 @@ def register_gui_module(mcp: MCPServer, runtime: RuntimeState) -> None:
             pil_img: Any = None
 
             if path:
+                from nekopilot.modules.base import require_filesystem_read_access
+
+                require_filesystem_read_access(runtime, "gui_analyze_image")
                 path_guard = PathGuard(runtime.config)
                 alias, target = path_guard.resolve_and_validate(path, allow_root=False)
                 if not target.exists() or not target.is_file():

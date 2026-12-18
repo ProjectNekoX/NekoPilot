@@ -7,6 +7,7 @@ import difflib
 import json
 import os
 import shutil
+import stat
 import struct
 import tempfile
 import threading
@@ -882,7 +883,11 @@ class ChangeTracker:
         return items
 
     def restore_trash_item(
-        self, trash_path: str, allowed_roots: dict[str, Path]
+        self,
+        trash_path: str,
+        allowed_roots: dict[str, Path],
+        *,
+        path_guard: Any | None = None,
     ) -> dict[str, Any]:
         candidate, matched_root = self._resolve_valid_trash_candidate(trash_path, allowed_roots)
         if not candidate.exists():
@@ -905,21 +910,72 @@ class ChangeTracker:
             raise ValueError("缺少原始路径元数据，无法自动还原该回收站条目。")
 
         dest = Path(original_path)
+        # Reject symlink / Windows NTFS junction targets or ancestors
+        def _is_reparse_link(p: Path) -> bool:
+            if p.is_symlink():
+                return True
+            if os.name == "nt":
+                is_junc = getattr(p, "is_junction", None)
+                if callable(is_junc):
+                    try:
+                        if is_junc():
+                            return True
+                    except OSError:
+                        pass
+                try:
+                    st = os.lstat(str(p))
+                    attrs = int(getattr(st, "st_file_attributes", 0) or 0)
+                    if (attrs & 0x0400) != 0 and stat.S_ISDIR(st.st_mode):
+                        return True
+                except OSError:
+                    pass
+            return False
+
+        if _is_reparse_link(dest):
+            raise PermissionError(f"拒绝还原：目标路径为符号链接或目录联接点 ({dest})")
+
+        # P0-4 security check: validate destination via PathGuard (enforces deny_globs, allow_root=False,
+        # .mcp_trash blocking, symlink/junction containment, and Windows reserved/trailing-dot rules).
         dest_resolved = dest.resolve(strict=False)
-        # P0-4 security check: a workspace .mcp_trash entry MUST only restore inside its own allowed root,
-        # preventing forged .meta.json files from writing outside the sandbox!
-        if matched_root is not None:
+        if path_guard is not None and not getattr(path_guard, "turbo", False):
+            _, dest_resolved = path_guard.resolve_and_validate(original_path, allow_root=False)
+            if matched_root is not None:
+                try:
+                    dest_resolved.relative_to(matched_root.resolve())
+                except ValueError as exc:
+                    raise PermissionError(
+                        f"拒绝还原：回收站元数据中的目标路径超出所属沙箱根目录 ({dest_resolved})"
+                    ) from exc
+        elif matched_root is not None:
+            root_resolved = matched_root.resolve()
             try:
-                dest_resolved.relative_to(matched_root.resolve())
+                rel = dest_resolved.relative_to(root_resolved)
             except ValueError as exc:
                 raise PermissionError(
                     f"拒绝还原：回收站元数据中的目标路径超出所属沙箱根目录 ({dest_resolved})"
                 ) from exc
+            if dest_resolved == root_resolved:
+                raise PermissionError(f"拒绝还原：目标路径不能指向沙箱根目录本身 ({dest_resolved})")
+            if any(part.lower() == ".mcp_trash" for part in rel.parts):
+                raise PermissionError(f"拒绝还原：目标路径不能指向 .mcp_trash 内部目录 ({dest_resolved})")
+            # Walk existing ancestors inside root to guard against symlink/junction traversal
+            cur = dest.parent
+            while cur != root_resolved and len(cur.parts) >= len(root_resolved.parts):
+                if cur.exists() and _is_reparse_link(cur):
+                    raise PermissionError(f"拒绝还原：目标路径祖先包含符号链接或目录联接点 ({cur})")
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
         elif allowed_roots:
             in_allowed = False
             for rpath in allowed_roots.values():
+                r_res = rpath.resolve()
                 try:
-                    dest_resolved.relative_to(rpath.resolve())
+                    rel = dest_resolved.relative_to(r_res)
+                    if dest_resolved == r_res:
+                        raise PermissionError(f"拒绝还原：目标路径不能指向沙箱根目录本身 ({dest_resolved})")
+                    if any(part.lower() == ".mcp_trash" for part in rel.parts):
+                        raise PermissionError(f"拒绝还原：目标路径不能指向 .mcp_trash 内部目录 ({dest_resolved})")
                     in_allowed = True
                     break
                 except ValueError:

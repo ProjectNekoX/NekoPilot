@@ -25,16 +25,34 @@ def _win_file_version(dll_path: Path) -> tuple[int, int, int, int]:
         import ctypes
         from ctypes import wintypes
 
-        ver_dll = ctypes.windll.version
-        size = ver_dll.GetFileVersionInfoSizeW(str(dll_path), None)
-        if not size:
+        ver_dll = ctypes.WinDLL("version", use_last_error=True)
+        get_size = ver_dll.GetFileVersionInfoSizeW
+        get_size.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        get_size.restype = wintypes.DWORD
+
+        get_info = ver_dll.GetFileVersionInfoW
+        get_info.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        get_info.restype = wintypes.BOOL
+
+        ver_query = ver_dll.VerQueryValueW
+        ver_query.argtypes = [
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        ver_query.restype = wintypes.BOOL
+
+        dummy = wintypes.DWORD(0)
+        size = int(get_size(str(dll_path), ctypes.byref(dummy)) or 0)
+        if size <= 0:
             return (0, 0, 0, 0)
         buf = ctypes.create_string_buffer(size)
-        if not ver_dll.GetFileVersionInfoW(str(dll_path), 0, size, buf):
+        if not get_info(str(dll_path), 0, size, buf):
             return (0, 0, 0, 0)
         lptr = ctypes.c_void_p()
-        ulen = wintypes.UINT()
-        if not ver_dll.VerQueryValueW(buf, "\\", ctypes.byref(lptr), ctypes.byref(ulen)):
+        ulen = wintypes.UINT(0)
+        if not ver_query(buf, "\\", ctypes.byref(lptr), ctypes.byref(ulen)):
             return (0, 0, 0, 0)
 
         class _VSFixedFileInfo(ctypes.Structure):
@@ -45,7 +63,12 @@ def _win_file_version(dll_path: Path) -> tuple[int, int, int, int]:
                 ("dwFileVersionLS", wintypes.DWORD),
             ]
 
+        if not lptr.value or int(ulen.value) < ctypes.sizeof(_VSFixedFileInfo):
+            return (0, 0, 0, 0)
+
         info = ctypes.cast(lptr, ctypes.POINTER(_VSFixedFileInfo)).contents
+        if int(info.dwSignature) != 0xFEEF04BD:
+            return (0, 0, 0, 0)
         return (
             (info.dwFileVersionMS >> 16) & 0xFFFF,
             info.dwFileVersionMS & 0xFFFF,

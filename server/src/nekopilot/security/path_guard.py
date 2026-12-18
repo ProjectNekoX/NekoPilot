@@ -114,9 +114,18 @@ class PathGuard:
             )
 
         # On Windows, NTFS silently strips trailing dots/spaces (e.g. 'secret.key.' -> 'secret.key')
-        # and reserves DOS device names (CON, NUL, PRN, AUX, COM1-9, LPT1-9). Reject in strict mode.
+        # and reserves DOS device names (CON, CONIN$, CONOUT$, NUL, PRN, AUX, COM1-9, LPT1-9). Reject in strict mode.
         _reserved_dos = frozenset(
-            {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+            {
+                "CON",
+                "CONIN$",
+                "CONOUT$",
+                "PRN",
+                "AUX",
+                "NUL",
+                *(f"COM{i}" for i in range(1, 10)),
+                *(f"LPT{i}" for i in range(1, 10)),
+            }
         )
         raw_parts = [seg for seg in cleaned.replace("\\", "/").split("/") if seg]
         for idx, seg in enumerate(raw_parts):

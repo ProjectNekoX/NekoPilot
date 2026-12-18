@@ -76,7 +76,9 @@ _INTERNAL_SECRET_ENV_KEYS: frozenset[str] = frozenset(
         "NEKOPILOT_OAUTH_CLIENT_SECRET",
         "NEKOPILOT_VISION_API_KEY",
         "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
         "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
     }
 )
 _INTERNAL_SECRET_PREFIXES: tuple[str, ...] = (
@@ -85,6 +87,14 @@ _INTERNAL_SECRET_PREFIXES: tuple[str, ...] = (
     "NEKOPILOT_OAUTH_",
     "LOCAL_PC_MCP_",
 )
+
+_ACTIVE_AUTH_CFG: AuthConfig | None = None
+
+
+def register_active_auth_config(auth_cfg: AuthConfig | None) -> None:
+    """Register the live AuthConfig so helpers without a direct config handle still scrub custom env keys."""
+    global _ACTIVE_AUTH_CFG
+    _ACTIVE_AUTH_CFG = auth_cfg
 
 
 def scrub_internal_secrets_env(
@@ -97,13 +107,14 @@ def scrub_internal_secrets_env(
     inheriting NEKOPILOT_ADMIN_SECRET (127.0.0.1:8766 admin plane key) or MCP/OAuth/Vision credentials.
     """
     env = dict(os.environ if base_env is None else base_env)
+    effective_auth = auth_cfg if auth_cfg is not None else _ACTIVE_AUTH_CFG
     blocked: set[str] = {k.upper() for k in _INTERNAL_SECRET_ENV_KEYS}
-    if auth_cfg is not None:
-        for tok in getattr(auth_cfg, "tokens", ()) or ():
+    if effective_auth is not None:
+        for tok in getattr(effective_auth, "tokens", ()) or ():
             env_name = str(getattr(tok, "token_env", "") or "").strip()
             if env_name:
                 blocked.add(env_name.upper())
-        oauth_cfg = getattr(auth_cfg, "oauth", None)
+        oauth_cfg = getattr(effective_auth, "oauth", None)
         if oauth_cfg is not None:
             for attr in ("approval_passcode_env", "static_client_secret_env"):
                 env_name = str(getattr(oauth_cfg, attr, "") or "").strip()

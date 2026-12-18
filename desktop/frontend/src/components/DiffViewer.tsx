@@ -193,7 +193,15 @@ export default function DiffViewer({
     <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
       {/* Visual Image Diff Preview */}
       {hasImages && (
-        <div className="space-y-2.5">
+        <div
+          className={
+            fillHeight
+              ? hasMeaningfulTextLines
+                ? 'max-h-[45%] shrink-0 space-y-2.5 overflow-y-auto pr-0.5'
+                : 'min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5'
+              : 'space-y-2.5'
+          }
+        >
           {images.map((img, idx) => {
             const st = statusMeta(img.status)
             const deltaBytes = (img.after_size || 0) - (img.before_size || 0)

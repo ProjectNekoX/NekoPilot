@@ -458,6 +458,13 @@ def init_workspace_config(
                             "--output",
                             "--ext-diff",
                             "--textconv",
+                            "--delete",
+                            "--move",
+                            "--copy",
+                            "--force",
+                            "--edit-description",
+                            "--set-upstream-to",
+                            "--unset-upstream",
                         ],
                         max_timeout_sec=15,
                     )
