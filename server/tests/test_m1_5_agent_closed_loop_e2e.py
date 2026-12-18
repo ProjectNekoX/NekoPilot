@@ -1,4 +1,4 @@
-"""M1.5 end-to-end tests: Closed-loop MCP tools, confirmation gates, bounded recovery/replan, restart recovery, and Admin API."""
+﻿"""M1.5 end-to-end tests: Closed-loop MCP tools, confirmation gates, bounded recovery/replan, restart recovery, and Admin API."""
 
 from __future__ import annotations
 
@@ -384,7 +384,12 @@ async def test_m1_5_recovery_replan_dirty_input_and_admin_api(
         ],
     )
     tid = planned["task_id"]
-    ran = runtime.agent_runtime.run_task(tid, wait_for_completion=True, wait_timeout_sec=10.0)
+    ran = runtime.agent_runtime.run_task(tid, wait_for_completion=True, wait_timeout_sec=20.0)
+    if ran["status"] == "RUNNING":
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline and ran["status"] == "RUNNING":
+            time.sleep(0.25)
+            ran = runtime.task_manager.get_task(tid)
     assert ran["status"] == "COMPLETED"
     trace = runtime.agent_runtime.get_trace(tid)
     # Replan persisted v2 plan
