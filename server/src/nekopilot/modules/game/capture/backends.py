@@ -157,11 +157,9 @@ class WindowFrameCapture(FrameCapture):
         try:
             pil_img, method, _ = self._grab_fn(win, prefer_background=self.prefer_background)
             if pil_img is None:
-                self._record_drop()
                 raise RuntimeError(f"Window capture returned empty image for hwnd={win.hwnd}.")
             valid_ok, frame_kind, note_reason = classify_captured_frame(pil_img, win)
             if not valid_ok:
-                self._record_drop()
                 raise RuntimeError(f"Window capture produced invalid frame for hwnd={win.hwnd}: {note_reason}")
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             ts = time.time()
@@ -282,93 +280,131 @@ class MssFrameCapture(FrameCapture):
 
 
 class DxgiFrameCapture(FrameCapture):
-    """High-FPS DXGI desktop duplication capture via optional dxcam, gracefully falling back to MSS/Window."""
+    """High-FPS DXGI desktop duplication capture via isolated dxcam worker, gracefully falling back to MSS/Window."""
 
     backend_name = "dxgi"
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_sec: float = 2.0,
+        dxgi_grab_fn: Callable[..., tuple[Any | None, str]] | None = None,
+    ) -> None:
         super().__init__()
-        self._camera: Any = None
+        self._timeout_sec = max(0.3, float(timeout_sec))
+        self._dxgi_grab_fn = dxgi_grab_fn
+        self._dxgi_ready = False
         self._delegate: FrameCapture | None = None
+
+    def _ensure_fallback(self, target_window: WindowInfo) -> FrameCapture:
+        if self._delegate is None:
+            avail = available_capture_backends()
+            if avail["mss"]:
+                self._delegate = MssFrameCapture()
+            else:
+                self._delegate = WindowFrameCapture()
+            self._delegate.initialize(target_window)
+        return self._delegate
 
     def initialize(self, target_window: WindowInfo | None = None) -> None:
         if target_window is None:
             raise ValueError("DxgiFrameCapture requires a target_window.")
         with self._lock:
             self._target_window = target_window
-            self._camera = None
             self._delegate = None
-            try:
-                if not is_addon_enabled("dxgi"):
-                    raise RuntimeError("DXGI acceleration add-on is disabled in settings")
-                import dxcam  # type: ignore
-
-                self._camera = dxcam.create(output_color="RGB")
-                if self._camera is None:
-                    raise RuntimeError("dxcam.create returned None")
+            dxgi_avail = (
+                is_addon_enabled("dxgi")
+                and importlib.util.find_spec("dxcam") is not None
+                and importlib.util.find_spec("numpy") is not None
+            )
+            if self._dxgi_grab_fn is not None or dxgi_avail:
+                self._dxgi_ready = True
                 self.backend_name = "dxgi"
-            except Exception:
-                # Graceful degradation to MSS or Window capture when dxcam is disabled/absent/unavailable
-                avail = available_capture_backends()
-                if avail["mss"]:
-                    self._delegate = MssFrameCapture()
-                    self.backend_name = "dxgi_fallback:mss"
-                else:
-                    self._delegate = WindowFrameCapture()
-                    self.backend_name = "dxgi_fallback:window"
-                self._delegate.initialize(target_window)
+            else:
+                self._dxgi_ready = False
+                fb = self._ensure_fallback(target_window)
+                self.backend_name = f"dxgi_fallback:{fb.backend_name}"
             self._initialized = True
 
     def capture(self) -> CapturedFrame:
         win = self.target_window
         if win is None or not self._initialized:
             raise RuntimeError("DxgiFrameCapture is not initialized.")
-        if self._delegate is not None:
-            frame = self._delegate.capture()
-            frame.backend = self.backend_name
+        geo_ok, geo_reason = validate_window_geometry(win)
+        if not geo_ok:
+            self._record_drop()
+            raise RuntimeError(f"Cannot capture invalid/minimized window hwnd={win.hwnd}: {geo_reason}")
+
+        if not self._dxgi_ready:
+            fb = self._ensure_fallback(win)
+            frame = fb.capture()
+            frame.backend = f"dxgi_fallback:{frame.backend}"
             self._record_frame_stats(frame.capture_ms)
             self._next_frame_id()
             return frame
 
         t0 = time.monotonic()
-        region = (
-            max(0, int(win.left)),
-            max(0, int(win.top)),
-            max(1, int(win.left + win.width)),
-            max(1, int(win.top + win.height)),
-        )
-        arr = self._camera.grab(region=region)
-        if arr is None:
-            self._record_drop()
-            raise RuntimeError("DXGI grab returned None (no new frame available).")
-        pil_img = Image.fromarray(arr)
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
-        fid = self._next_frame_id()
-        self._record_frame_stats(elapsed_ms)
-        return CapturedFrame(
-            frame_id=fid,
-            timestamp=time.time(),
-            window_id=win.hwnd,
-            width=int(pil_img.width),
-            height=int(pil_img.height),
-            capture_ms=elapsed_ms,
-            backend="dxgi",
-            image=pil_img,
-            source_bounds={"left": win.left, "top": win.top, "width": win.width, "height": win.height},
-            source_label=win.title,
-        )
+        v_left, v_top, v_width, v_height = get_virtual_screen_bounds()
+        c_left = max(0, max(v_left, int(win.left)))
+        c_top = max(0, max(v_top, int(win.top)))
+        c_right = min(v_left + v_width, int(win.left + win.width))
+        c_bottom = min(v_top + v_height, int(win.top + win.height))
+        region = (c_left, c_top, c_right, c_bottom) if (c_right - c_left >= _MIN_VALID_FRAME_WIDTH and c_bottom - c_top >= _MIN_VALID_FRAME_HEIGHT) else None
+
+        grab_fn = self._dxgi_grab_fn
+        if grab_fn is None:
+            from nekopilot.modules.game.capture.safe_capture import safe_dxgi_grab
+
+            grab_fn = safe_dxgi_grab
+
+        pil_img: Any = None
+        err = ""
+        if region is not None:
+            pil_img, err = grab_fn(region=region, timeout_sec=self._timeout_sec)
+        else:
+            err = "region_outside_primary_monitor"
+
+        if pil_img is not None:
+            valid_ok, frame_kind, note_reason = classify_captured_frame(pil_img, win)
+            if valid_ok:
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+                fid = self._next_frame_id()
+                self._record_frame_stats(elapsed_ms)
+                return CapturedFrame(
+                    frame_id=fid,
+                    timestamp=time.time(),
+                    window_id=win.hwnd,
+                    width=int(pil_img.width),
+                    height=int(pil_img.height),
+                    capture_ms=elapsed_ms,
+                    backend="dxgi",
+                    image=pil_img,
+                    source_bounds={
+                        "left": region[0] if region else win.left,
+                        "top": region[1] if region else win.top,
+                        "width": int(pil_img.width),
+                        "height": int(pil_img.height),
+                    },
+                    source_label=win.title,
+                    valid=True,
+                    frame_kind=frame_kind,
+                    invalid_reason="",
+                )
+            err = note_reason or "invalid_dxgi_frame"
+
+        # Graceful degradation to MSS / Window whenever DXGI times out, crashes, or returns no_new_frame
+        fb = self._ensure_fallback(win)
+        frame = fb.capture()
+        frame.backend = f"dxgi_fallback:{frame.backend}"
+        self._record_frame_stats(frame.capture_ms)
+        self._next_frame_id()
+        return frame
 
     def release(self) -> None:
         super().release()
         if self._delegate is not None:
             self._delegate.release()
             self._delegate = None
-        if self._camera is not None:
-            try:
-                self._camera.release()
-            except Exception:
-                pass
-            self._camera = None
 
 
 class ReplayFrameCapture(FrameCapture):

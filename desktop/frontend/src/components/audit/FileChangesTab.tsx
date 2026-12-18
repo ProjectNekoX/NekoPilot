@@ -185,10 +185,10 @@ export default function FileChangesTab({
   const isChangesEmpty = filteredChanges.length === 0
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      <div className="grid flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
         {/* Left: Change List */}
-        <div className="neko-card relative flex min-h-[460px] flex-col overflow-hidden p-0 lg:col-span-4">
+        <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
         {loadingChanges && <div className="neko-loading-bar" />}
         <div
           className="space-y-2 px-3.5 py-2.5"
@@ -252,8 +252,8 @@ export default function FileChangesTab({
         <div
           className={
             isChangesEmpty
-              ? 'flex flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
-              : 'min-h-0 flex-1 max-h-[calc(100vh-235px)] overflow-y-auto p-2 space-y-1.5'
+              ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
+              : 'min-h-0 flex-1 overflow-y-auto p-2 space-y-1.5'
           }
         >
           {loadingChanges && changes.length === 0 ? (
@@ -368,7 +368,7 @@ export default function FileChangesTab({
       </div>
 
       {/* Right: Diff Viewer + Approve + Rollback (Zero-flicker with smooth loading animation) */}
-      <div className="neko-card relative flex min-h-[460px] flex-col gap-3 overflow-hidden lg:col-span-8">
+      <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden lg:col-span-8">
         {loadingDiff && selectedDiff && <PanelLoadingOverlay label="正在刷新改动差异..." />}
 
         {!selectedDiff && (loadingDiff || (loadingChanges && changes.length === 0)) ? (
@@ -533,7 +533,6 @@ export default function FileChangesTab({
               images={selectedDiff.images}
               truncated={selectedDiff.truncated}
               note={selectedDiff.note}
-              maxHeightClass="max-h-[calc(100vh-285px)]"
               fillHeight
             />
           </>

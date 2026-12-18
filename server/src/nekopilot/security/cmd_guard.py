@@ -238,12 +238,26 @@ class CmdGuard:
                     f"First argument must be one of allowed subcommands: {rule.allowed_subcommands}.",
                 )
 
-        # Check denied flags
+        # Check denied flags (exact match, =value, attached short flags like -cfoo=bar, or unambiguous --prefix)
         for arg in clean_args:
             lower_arg = arg.lower()
+            opt_name = lower_arg.split("=", 1)[0]
             for denied in rule.denied_flags:
                 d_low = denied.lower()
-                if lower_arg == d_low or lower_arg.startswith(d_low + "="):
+                is_attached_short = (
+                    len(d_low) == 2
+                    and d_low.startswith("-")
+                    and not d_low.startswith("--")
+                    and lower_arg.startswith(d_low)
+                    and len(lower_arg) > 2
+                )
+                is_long_prefix = (
+                    d_low.startswith("--")
+                    and opt_name.startswith("--")
+                    and len(opt_name) >= 5
+                    and d_low.startswith(opt_name)
+                )
+                if lower_arg == d_low or lower_arg.startswith(d_low + "=") or is_attached_short or is_long_prefix:
                     raise SandboxViolationError(
                         "FLAG_BLOCKED",
                         f"Flag '{arg}' is explicitly blocked by command rule '{command_id}'.",
@@ -271,33 +285,44 @@ class CmdGuard:
         effective_timeout = max(1, effective_timeout)
         return rule, exe_path, clean_args, resolved_cwd, effective_timeout
 
-    def _validate_path_like_arg(self, arg: str, resolved_cwd: Path) -> None:
-        # Reject UNC / device paths anywhere in args
-        if arg.startswith("\\\\") or arg.startswith("//"):
+    def _validate_path_segment(self, val: str, raw_arg: str) -> None:
+        if not val:
+            return
+        # Reject UNC / device paths anywhere
+        if val.startswith("\\\\") or val.startswith("//"):
             raise SandboxViolationError(
                 "UNC_ARG_BLOCKED", "UNC or Windows device paths are forbidden in arguments."
             )
-        # Reject parent directory traversal tokens
-        norm = arg.replace("\\", "/")
-        if norm == ".." or "/../" in norm or norm.startswith("../") or norm.endswith("/.."):
+        norm = val.replace("\\", "/")
+        parts = [p for p in norm.split("/") if p]
+        if ".." in parts or norm == ".." or "/../" in norm or norm.startswith("../") or norm.endswith("/.."):
             raise SandboxViolationError(
                 "TRAVERSAL_ARG_BLOCKED",
-                f"Parent traversal '..' in argument '{arg}' is forbidden.",
+                f"Parent traversal '..' in argument '{raw_arg}' is forbidden.",
             )
-        # If arg is an absolute drive path, it MUST pass PathGuard
-        if _ABS_DRIVE_RE.match(arg):
-            self._path_guard.resolve_and_validate(arg, allow_root=True)
-        # If arg has a path value after '=' like --file=C:\secret.txt
+        # Reject Windows root-relative paths (\Windows\..., /Users/...) and drive-relative paths (C:foo)
+        if val.startswith("\\") or val.startswith("/"):
+            self._path_guard.resolve_and_validate(val, allow_root=True)
+            return
+        if _ABS_DRIVE_RE.match(val):
+            self._path_guard.resolve_and_validate(val, allow_root=True)
+            return
+        # Drive-relative path like C:secret or attached flag path like -fC:\secret
+        if len(val) >= 2 and val[0].isalpha() and val[1] == ":":
+            raise SandboxViolationError(
+                "PATH_OUTSIDE_SANDBOX",
+                f"Drive-relative path '{raw_arg}' is forbidden in strict command arguments.",
+            )
+        if re.search(r"[A-Za-z]:[/\\]", val):
+            m = re.search(r"[A-Za-z]:[/\\].*", val)
+            if m:
+                self._path_guard.resolve_and_validate(m.group(0), allow_root=True)
+
+    def _validate_path_like_arg(self, arg: str, resolved_cwd: Path) -> None:
+        self._validate_path_segment(arg, arg)
         if "=" in arg:
             _, val = arg.split("=", 1)
-            if val.startswith("\\\\") or val.startswith("//") or _ABS_DRIVE_RE.match(val):
-                self._path_guard.resolve_and_validate(val, allow_root=True)
-            val_norm = val.replace("\\", "/")
-            if val_norm == ".." or "/../" in val_norm or val_norm.startswith("../"):
-                raise SandboxViolationError(
-                    "TRAVERSAL_ARG_BLOCKED",
-                    f"Parent traversal '..' in argument '{arg}' is forbidden.",
-                )
+            self._validate_path_segment(val, arg)
 
     def build_scrubbed_env(self) -> dict[str, str]:
         env: dict[str, str] = {}
@@ -543,7 +568,9 @@ class CmdGuard:
         else:
             argv = ["/bin/sh", "-c", command]
 
-        env = os.environ.copy()
+        from nekopilot.security.auth import scrub_internal_secrets_env
+
+        env = scrub_internal_secrets_env(self._runtime.config.auth)
         tmp_str = str(self._runtime.tmp_dir)
         env["TEMP"] = tmp_str
         env["TMP"] = tmp_str

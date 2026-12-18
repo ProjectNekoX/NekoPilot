@@ -13,7 +13,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -32,6 +32,26 @@ from nekopilot.security.device_trust import (
 )
 
 ALL_MODULES = ("filesystem", "terminal", "gui", "system", "browser")
+
+
+def _is_safe_redirect_uri(uri: str) -> bool:
+    """Allow only https:// URIs or loopback http:// (127.0.0.1 / localhost / ::1); block javascript:/data:/http://remote."""
+    cleaned = (uri or "").strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        return False
+    try:
+        parsed = urlparse(cleaned)
+    except Exception:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if scheme == "https":
+        return True
+    if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    return False
 
 
 @dataclass
@@ -321,6 +341,9 @@ class OAuthManager:
         clean_uris = [str(u).strip() for u in redirect_uris if str(u).strip()]
         if not clean_uris:
             raise ValueError("redirect_uris cannot be empty.")
+        for uri in clean_uris:
+            if not _is_safe_redirect_uri(uri):
+                raise ValueError(f"Unsupported or unsafe redirect_uri scheme/host: {uri}")
 
         client_name = str(body.get("client_name") or "Web MCP Agent").strip()[:80]
         auth_method = str(body.get("token_endpoint_auth_method") or "none").strip()
@@ -451,11 +474,20 @@ class OAuthManager:
         client_id: str,
         client_secret: str,
         requested_scope: str = "",
+        device_trust: DeviceTrustManager | None = None,
     ) -> OAuthTokenRecord:
         with self._lock:
             client = self._clients.get(client_id)
             if client is None or not client.client_secret:
                 raise ValueError("invalid_client: client credentials not enabled for this client.")
+            if not client.is_static:
+                raise ValueError(
+                    "unauthorized_client: client_credentials is forbidden for dynamically registered clients."
+                )
+            if device_trust is not None and device_trust.enabled:
+                raise ValueError(
+                    "unauthorized_client: client_credentials cannot bypass Device Trust 2FA; use authorization_code flow."
+                )
             if not hmac.compare_digest(client_secret, client.client_secret):
                 raise ValueError("invalid_client: invalid client_secret.")
 
@@ -756,8 +788,8 @@ def build_oauth_routes(
 
         if client.redirect_uris and redirect_uri not in client.redirect_uris:
             return HTMLResponse("<h1>redirect_uri does not match registered client</h1>", status_code=400)
-        if not redirect_uri:
-            return HTMLResponse("<h1>Missing redirect_uri</h1>", status_code=400)
+        if not redirect_uri or not _is_safe_redirect_uri(redirect_uri):
+            return HTMLResponse("<h1>Missing or unsafe redirect_uri</h1>", status_code=400)
 
         enabled_mods = config.modules.enabled_module_names()
         cookie_mid = normalize_machine_id(request.cookies.get("nekopilot_machine_id", ""))
@@ -797,7 +829,12 @@ def build_oauth_routes(
         presented_mid = form_mid or cookie_mid or header_mid
 
         client = oauth.get_client(client_id)
-        if client is None or (client.redirect_uris and redirect_uri not in client.redirect_uris):
+        if (
+            client is None
+            or not redirect_uri
+            or not _is_safe_redirect_uri(redirect_uri)
+            or (client.redirect_uris and redirect_uri not in client.redirect_uris)
+        ):
             return HTMLResponse("<h1>Invalid OAuth client or redirect_uri</h1>", status_code=400)
 
         if action == "deny":
@@ -1068,6 +1105,7 @@ def build_oauth_routes(
                     client_id=client_id,
                     client_secret=client_secret,
                     requested_scope=data.get("scope", ""),
+                    device_trust=device_trust,
                 )
             else:
                 return JSONResponse(

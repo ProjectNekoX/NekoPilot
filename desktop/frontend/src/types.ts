@@ -59,6 +59,12 @@ export interface WindowRuleConfig {
   title_regex: string
 }
 
+export interface GameAccelerationConfig {
+  enable_dxgi: boolean
+  enable_opencv: boolean
+  enable_onnxruntime: boolean
+}
+
 export interface GuiModuleConfig {
   enabled: boolean
   allow_fullscreen_capture: boolean
@@ -69,6 +75,7 @@ export interface GuiModuleConfig {
   disabled_tools: string[]
   allowed_windows: WindowRuleConfig[]
   blocked_hotkeys: string[]
+  game_acceleration?: GameAccelerationConfig
 }
 
 export interface AppAliasConfig {
@@ -210,6 +217,16 @@ export interface DeviceApprovalEvent {
   device_key?: string
 }
 
+export interface DesktopConfig {
+  close_action: string
+  start_minimized: boolean
+  run_as_admin?: boolean
+  auto_check_updates?: boolean | null
+  auto_download_updates?: boolean
+  include_prerelease?: boolean
+  ignored_version?: string
+}
+
 export interface AppConfig {
   server: ServerConfig
   auth: {
@@ -225,6 +242,7 @@ export interface AppConfig {
     browser?: BrowserModuleConfig
   }
   tunnel: TunnelConfig
+  desktop?: DesktopConfig
 }
 
 export interface EngineState {

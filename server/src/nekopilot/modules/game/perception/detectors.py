@@ -14,7 +14,7 @@ from typing import Any, Callable
 from PIL import Image, ImageChops
 
 from nekopilot.modules import gui_capture, image_utils
-from nekopilot.modules.game.addons import is_addon_enabled
+from nekopilot.modules.game.addons import ensure_windows_vc_runtime_loaded, is_addon_enabled
 from nekopilot.modules.game.perception.models import (
     ColorTargetSpec,
     Detection,
@@ -497,6 +497,7 @@ class OnnxObjectDetector:
     def load(self) -> bool:
         if not self.is_available() or self.model_path is None or not self.model_path.exists():
             return False
+        ensure_windows_vc_runtime_loaded()
         import onnxruntime as ort  # type: ignore
 
         self._session = ort.InferenceSession(str(self.model_path), providers=["CPUExecutionProvider"])

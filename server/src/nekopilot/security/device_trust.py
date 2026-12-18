@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -30,12 +31,27 @@ DEVICE_PROOF_HEADER_NAME = "x-device-proof"
 ENV_DEVICE_SIGNING_KEY = "NEKOPILOT_DEVICE_SIGNING_KEY"
 
 
+def _is_trusted_proxy_peer(peer_host: str) -> bool:
+    """Return True only if the direct TCP peer is a local loopback reverse-proxy (cpolar/cloudflared/frpc/nginx)."""
+    cleaned = (peer_host or "").strip().split("%", 1)[0].lower()
+    if not cleaned or cleaned in ("localhost", "testclient"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+        if getattr(ip_obj, "ipv4_mapped", None) is not None:
+            ip_obj = ip_obj.ipv4_mapped  # type: ignore[assignment]
+        return bool(ip_obj.is_loopback)
+    except ValueError:
+        return False
+
+
 def extract_client_ip(headers: dict[str, str], peer_host: str = "") -> str:
-    """Extract real remote IP behind Cloudflare / cpolar / reverse proxy headers."""
-    for h in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
-        val = headers.get(h, "").strip()
-        if val:
-            return val.split(",")[0].strip()
+    """Extract real remote IP behind Cloudflare / cpolar / reverse proxy headers (only from trusted local/private peers)."""
+    if _is_trusted_proxy_peer(peer_host):
+        for h in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+            val = headers.get(h, "").strip()
+            if val:
+                return val.split(",")[0].strip()
     return peer_host or "unknown"
 
 
@@ -556,7 +572,7 @@ class DeviceTrustManager:
                 or (
                     dev.proof_issued
                     and bool(dev.credential_nonce)
-                    and machine_id_source in ("device_id", "machine_code", "derived_ua")
+                    and machine_id_source in ("device_id", "machine_code", "derived_ua", "derived_ip_ua")
                 )
             )
             if must_verify_proof:

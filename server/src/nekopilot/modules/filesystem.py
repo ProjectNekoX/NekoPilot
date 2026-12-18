@@ -527,7 +527,12 @@ def register_filesystem_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                             before_bytes, _ = _safe_read_bytes_from_handle(
                                 target, guard, max_file_bytes, display_path=path
                             )
-                        except (OSError, SandboxViolationError):
+                        except SandboxViolationError as exc:
+                            if exc.code == "FILE_TOO_LARGE":
+                                before_bytes = None
+                            else:
+                                raise
+                        except OSError:
                             before_bytes = None
                     _reject_symlink_in_strict(target, turbo)
                     _atomic_write_bytes(target, data)

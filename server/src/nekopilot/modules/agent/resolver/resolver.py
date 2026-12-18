@@ -44,20 +44,27 @@ class GuiResolver:
         wid = (target.window_id if target and target.window_id else 0) or (
             context.active_window_id if context else 0
         )
-        wq = (
-            (target.window_query if target else "")
-            or (context.active_window_title if context else "")
+        target_wq = (target.window_query if target else "").strip()
+        context_wq = (
+            (context.active_window_title if context else "")
             or (context.active_process_name if context else "")
         ).strip()
 
+        # When a valid HWND is known, verify it directly without rejecting it against
+        # a stale context.active_window_title (window titles frequently change during edits/navigation).
         if wid > 0:
             try:
                 win = guard.verify_window_allowed(wid)
-                if not wq or wq.lower() in win.title.lower() or wq.lower() in win.process_name.lower():
+                if (
+                    not target_wq
+                    or target_wq.lower() in win.title.lower()
+                    or target_wq.lower() in win.process_name.lower()
+                ):
                     return win
             except Exception:
                 pass
 
+        wq = target_wq or context_wq
         if wq:
             q_low = wq.lower()
             allowed = guard.list_allowed_windows(include_untitled=False)

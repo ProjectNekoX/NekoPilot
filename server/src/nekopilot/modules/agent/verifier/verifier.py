@@ -118,13 +118,13 @@ class GuiVerifier:
         q = (window_query or "").strip()
         if q:
             q_low = q.lower()
-            for w in self._get_allowed_windows():
-                if q_low in w.title.lower() or q_low in w.process_name.lower():
-                    return w
             if window_id > 0:
                 win = self._get_window_by_id(window_id)
                 if win and (q_low in win.title.lower() or q_low in win.process_name.lower()):
                     return win
+            for w in self._get_allowed_windows():
+                if q_low in w.title.lower() or q_low in w.process_name.lower():
+                    return w
             return None
 
         wid = window_id or (context.active_window_id if context else 0)

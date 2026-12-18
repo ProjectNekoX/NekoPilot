@@ -116,9 +116,9 @@ export default function TrashTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* Top Filter, Storage Stats & Empty Trash Toolbar */}
-      <div className="neko-card flex flex-wrap items-center justify-between gap-2.5 py-2.5 px-3.5 text-xs">
+      <div className="neko-card flex shrink-0 flex-wrap items-center justify-between gap-2.5 py-2.5 px-3.5 text-xs">
         <div className="flex flex-1 flex-wrap items-center gap-2 min-w-[220px]">
           <div className="relative flex-1 min-w-[180px] max-w-[340px]">
             <Search
@@ -194,10 +194,10 @@ export default function TrashTab({
       </div>
 
       {/* Full-Height Trash Items Card */}
-      <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[460px]">
+      <div className="neko-card relative flex min-h-0 flex-1 flex-col overflow-hidden p-0">
         {loadingTrash && <div className="neko-loading-bar" />}
         <div
-          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-bold"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-bold"
           style={{
             background: 'var(--surface-soft)',
             borderBottom: '1px solid var(--line)',
@@ -214,7 +214,7 @@ export default function TrashTab({
           </span>
         </div>
 
-        <div className="flex flex-1 flex-col overflow-y-auto p-3">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
           {loadingTrash && trashItems.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-xs" style={{ color: 'var(--muted)' }}>
               <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />

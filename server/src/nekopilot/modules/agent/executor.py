@@ -370,8 +370,37 @@ class AgentStepExecutor:
         token: CancellationToken,
         *,
         is_confirmed: bool = False,
+        prior_pause_kind: str = "",
+        on_confirmation_consumed: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         token.raise_if_cancelled()
+
+        confirmation_consumed = False
+
+        def _consume_confirmation_once() -> None:
+            nonlocal confirmation_consumed
+            if confirmation_consumed or not is_confirmed:
+                return
+            confirmation_consumed = True
+            if on_confirmation_consumed is not None:
+                on_confirmation_consumed()
+
+        # 0. If this step previously paused at post-action verification confirmation
+        #    (VERIFICATION_FAILED / NEEDS_CONFIRMATION), approving confirms the already-executed
+        #    action without replaying its side effect!
+        if is_confirmed and prior_pause_kind == "VERIFICATION_FAILED":
+            _consume_confirmation_once()
+            self._emit_event(
+                task.task_id,
+                "VERIFY_CONFIRMED",
+                f"User confirmed post-action verification for step '{plan_step.name or plan_step.step_id}'.",
+                payload={"step_id": plan_step.step_id, "action_kind": plan_step.action_kind},
+            )
+            return {
+                "ok": True,
+                "action_kind": plan_step.action_kind,
+                "confirmed_post_verification": True,
+            }
 
         # 1. Input state safety check before executing any step
         if self.runtime.automation.input_state.has_held_inputs():
@@ -457,38 +486,60 @@ class AgentStepExecutor:
                     },
                 )
                 if resolve_res.status != "RESOLVED" or resolve_res.chosen is None:
-                    fkind_map: dict[str, FailureKind] = {
-                        "AMBIGUOUS": "AMBIGUOUS_TARGET",
-                        "LOW_CONFIDENCE": "LOW_CONFIDENCE",
-                        "WINDOW_MISMATCH": "WINDOW_NOT_FOUND",
-                        "NOT_FOUND": "ELEMENT_NOT_FOUND",
-                    }
-                    fkind = fkind_map.get(resolve_res.status, "ELEMENT_NOT_FOUND")
-                    dlg: DialogInfo | None = None
-                    if fkind == "ELEMENT_NOT_FOUND":
-                        dlg = self._detect_dialog(
-                            self.runtime,
-                            expected_window_id=context.active_window_id,
-                            expected_process=context.active_process_name,
+                    # If the user explicitly confirmed this step after an AMBIGUOUS / LOW_CONFIDENCE pause,
+                    # honor the approval by selecting the top-ranked candidate instead of looping forever.
+                    if (
+                        is_confirmed
+                        and not confirmation_consumed
+                        and resolve_res.status in ("AMBIGUOUS", "LOW_CONFIDENCE")
+                        and (resolve_res.chosen is not None or bool(resolve_res.candidates))
+                    ):
+                        picked = resolve_res.chosen or resolve_res.candidates[0].element
+                        resolve_res.chosen = picked
+                        resolve_res.status = "RESOLVED"
+                        self._emit_event(
+                            task.task_id,
+                            "CONFIRM_OVERRIDE_RESOLVE",
+                            f"Proceeding with top candidate '{picked.name}' after explicit user confirmation.",
+                            payload={
+                                "step_id": plan_step.step_id,
+                                "element_id": picked.element_id,
+                                "confidence": resolve_res.confidence,
+                            },
                         )
-                        if dlg is not None:
-                            fkind = "UNEXPECTED_DIALOG"
-                    decision = self.recovery_policy.decide(
-                        fkind,
-                        plan_step,
-                        context,
-                        dialog=dlg,
-                        detail=resolve_res.reason,
-                    )
-                    _, force_refresh = self._apply_recovery_decision(
-                        task=task,
-                        plan_step=plan_step,
-                        context=context,
-                        decision=decision,
-                        candidates=cands,
-                        token=token,
-                    )
-                    continue
+                    else:
+                        fkind_map: dict[str, FailureKind] = {
+                            "AMBIGUOUS": "AMBIGUOUS_TARGET",
+                            "LOW_CONFIDENCE": "LOW_CONFIDENCE",
+                            "WINDOW_MISMATCH": "WINDOW_NOT_FOUND",
+                            "NOT_FOUND": "ELEMENT_NOT_FOUND",
+                        }
+                        fkind = fkind_map.get(resolve_res.status, "ELEMENT_NOT_FOUND")
+                        dlg: DialogInfo | None = None
+                        if fkind == "ELEMENT_NOT_FOUND":
+                            dlg = self._detect_dialog(
+                                self.runtime,
+                                expected_window_id=context.active_window_id,
+                                expected_process=context.active_process_name,
+                            )
+                            if dlg is not None:
+                                fkind = "UNEXPECTED_DIALOG"
+                        decision = self.recovery_policy.decide(
+                            fkind,
+                            plan_step,
+                            context,
+                            dialog=dlg,
+                            detail=resolve_res.reason,
+                        )
+                        _, force_refresh = self._apply_recovery_decision(
+                            task=task,
+                            plan_step=plan_step,
+                            context=context,
+                            decision=decision,
+                            candidates=cands,
+                            token=token,
+                        )
+                        continue
 
             # 5. Execute action
             started_at = time.time()
@@ -508,6 +559,11 @@ class AgentStepExecutor:
                     before_image, _, _ = gui_capture._grab_window_pil(win, prefer_background=True)
                 except Exception:
                     before_image = None
+
+            # Consume one-time confirmation token IMMEDIATELY before triggering side effects,
+            # so any post-action verification failure/pause can NEVER replay an irreversible action.
+            if is_confirmed and not confirmation_consumed:
+                _consume_confirmation_once()
 
             try:
                 action_res = self._dispatch_action(plan_step, context, resolve_res, token)
@@ -555,11 +611,13 @@ class AgentStepExecutor:
             )
 
             # 6. Verify post-condition via GuiVerifier (M1.3)
+            # Only pass explicit target.window_query (never stale context.active_window_title),
+            # so dynamic title changes on the same HWND do not break post-action verification.
             vres: VerificationResult = self.verifier.verify(
                 plan_step.success_condition,
                 action_kind=plan_step.action_kind,
                 window_id=context.active_window_id,
-                window_query=(plan_step.target.window_query if plan_step.target else "") or context.active_window_title,
+                window_query=(plan_step.target.window_query if plan_step.target else ""),
                 action_result=action_res,
                 target=plan_step.target,
                 target_element=resolve_res.chosen.model_dump() if (resolve_res and resolve_res.chosen) else None,

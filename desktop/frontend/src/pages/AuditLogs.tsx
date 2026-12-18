@@ -124,9 +124,9 @@ export default function AuditLogs({ events, config, onReload, onNotify }: Props)
   }
 
   return (
-    <div className="flex min-h-full flex-col gap-3.5 pb-4">
+    <div className="flex h-full min-h-[520px] flex-col gap-3.5 pb-2">
       {/* Header + Sub-tabs */}
-      <div id="tour-audit-tabs" className="flex flex-wrap items-center justify-between gap-3">
+      <div id="tour-audit-tabs" className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="m-0 text-[18px] font-extrabold tracking-tight">实时审计与改动追踪</h1>
           <p className="m-0 mt-0.5 text-xs" style={{ color: 'var(--muted)' }}>

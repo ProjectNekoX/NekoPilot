@@ -145,6 +145,12 @@ def is_addon_enabled(addon_id: AddonId, *, config: Any | None = None) -> bool:
     return True
 
 
+from nekopilot._win_vc_runtime import ensure_windows_vc_runtime_loaded
+
+# Ensure System32's newer VC++ runtime is loaded before any C++ add-on (cv2 / onnxruntime) imports
+ensure_windows_vc_runtime_loaded()
+
+
 def probe_addon_installed(addon_id: AddonId) -> tuple[bool, str]:
     """Check whether required Python modules for addon_id are importable and return (installed, version)."""
     spec = ADDON_SPECS[addon_id]
@@ -486,7 +492,9 @@ class GameAddonManager:
             cmd.extend(["-i", CHINA_PYPI_INDEX, "--trusted-host", CHINA_PYPI_HOST])
         cmd.extend(spec.packages)
 
-        env = os.environ.copy()
+        from nekopilot.security.auth import scrub_internal_secrets_env
+
+        env = scrub_internal_secrets_env(self.runtime.config.auth)
         env["PIP_CACHE_DIR"] = str(pip_cache_dir)
         env["TEMP"] = str(tmp_dir)
         env["TMP"] = str(tmp_dir)

@@ -905,10 +905,48 @@ class ChangeTracker:
             raise ValueError("缺少原始路径元数据，无法自动还原该回收站条目。")
 
         dest = Path(original_path)
-        if dest.exists():
-            raise FileExistsError(f"原始位置已存在同名文件，取消还原以免覆盖: {dest}")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(candidate), str(dest))
+        dest_resolved = dest.resolve(strict=False)
+        # P0-4 security check: a workspace .mcp_trash entry MUST only restore inside its own allowed root,
+        # preventing forged .meta.json files from writing outside the sandbox!
+        if matched_root is not None:
+            try:
+                dest_resolved.relative_to(matched_root.resolve())
+            except ValueError as exc:
+                raise PermissionError(
+                    f"拒绝还原：回收站元数据中的目标路径超出所属沙箱根目录 ({dest_resolved})"
+                ) from exc
+        elif allowed_roots:
+            in_allowed = False
+            for rpath in allowed_roots.values():
+                try:
+                    dest_resolved.relative_to(rpath.resolve())
+                    in_allowed = True
+                    break
+                except ValueError:
+                    continue
+            if not in_allowed:
+                # Only allow restoring outside allowed_roots if this trash item came from internal .cache/trash
+                # AND matches an audited delete record recorded by ChangeTracker itself (e.g. Turbo mode delete).
+                verified_turbo_delete = False
+                with self._lock:
+                    for rec in self._records:
+                        if (
+                            rec.action == "delete"
+                            and rec.trash_path
+                            and Path(rec.trash_path).resolve() == candidate
+                            and rec.abs_path
+                            and Path(rec.abs_path).resolve(strict=False) == dest_resolved
+                        ):
+                            verified_turbo_delete = True
+                            break
+                if not verified_turbo_delete:
+                    raise PermissionError(
+                        f"拒绝还原：目标路径不在允许的沙箱目录内且无对应删除审计记录 ({dest_resolved})"
+                    )
+        if dest_resolved.exists():
+            raise FileExistsError(f"原始位置已存在同名文件，取消还原以免覆盖: {dest_resolved}")
+        dest_resolved.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(candidate), str(dest_resolved))
         if meta_file.is_file():
             try:
                 meta_file.unlink()

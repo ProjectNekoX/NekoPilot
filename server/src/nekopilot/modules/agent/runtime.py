@@ -278,6 +278,19 @@ class AgentRuntime:
         confirmed_ids = set(str(x) for x in (task.metadata.get("confirmed_step_ids") or []))
         resume_confirmed_id = str(task.metadata.get("_resume_confirm_step_id") or "")
         is_confirmed = (plan_step.step_id in confirmed_ids) or (wf_step.step_id == resume_confirmed_id)
+        pending_map = dict(task.metadata.get("pending_confirm_by_step") or {})
+        prior_pause_kind = str(pending_map.get(plan_step.step_id) or "")
+
+        def _consume_confirmation_token() -> None:
+            remaining = [x for x in (task.metadata.get("confirmed_step_ids") or []) if x != plan_step.step_id]
+            task.metadata["confirmed_step_ids"] = remaining
+            if task.metadata.get("_resume_confirm_step_id") == wf_step.step_id:
+                task.metadata.pop("_resume_confirm_step_id", None)
+            pmap = dict(task.metadata.get("pending_confirm_by_step") or {})
+            if plan_step.step_id in pmap:
+                pmap.pop(plan_step.step_id, None)
+                task.metadata["pending_confirm_by_step"] = pmap
+            self.runtime.task_manager.store.save_task(task)
 
         try:
             result = self.executor.execute_step(
@@ -287,17 +300,19 @@ class AgentRuntime:
                 context,
                 token,
                 is_confirmed=is_confirmed,
+                prior_pause_kind=prior_pause_kind,
+                on_confirmation_consumed=_consume_confirmation_token,
             )
-            # Consume one-time step confirmation token after successful execution
+            # Ensure one-time step confirmation token is cleared even if step had no side-effect dispatch
             if is_confirmed:
-                remaining = [x for x in (task.metadata.get("confirmed_step_ids") or []) if x != plan_step.step_id]
-                task.metadata["confirmed_step_ids"] = remaining
-                if task.metadata.get("_resume_confirm_step_id") == wf_step.step_id:
-                    task.metadata.pop("_resume_confirm_step_id", None)
+                _consume_confirmation_token()
             self._save_context(task, context)
             return result
 
         except AgentConfirmationRequired as pause_exc:
+            pmap = dict(task.metadata.get("pending_confirm_by_step") or {})
+            pmap[plan_step.step_id] = str(pause_exc.failure_kind or "")
+            task.metadata["pending_confirm_by_step"] = pmap
             self._save_context(task, context)
             return {
                 "_agent_pause_confirmation": True,

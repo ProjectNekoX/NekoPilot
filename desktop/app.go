@@ -100,8 +100,8 @@ func (a *App) ShouldAutoElevateOnLaunch(args []string) bool {
 	return winnative.ShouldAutoElevate(runAsAdmin, winnative.IsRunningAsAdmin(), args)
 }
 
-// CacheDir resolves the unified root cache directory (defaulting to <repoRoot>/.cache, never C:\Users).
-func (a *App) CacheDir() string {
+// cacheDirLocked resolves the unified root cache directory while the caller already holds a.mu.
+func (a *App) cacheDirLocked() string {
 	raw := a.cfg.Server.CacheDir
 	if raw == "" {
 		raw = "./.cache"
@@ -110,6 +110,19 @@ func (a *App) CacheDir() string {
 		return raw
 	}
 	return filepath.Join(a.repoRoot, raw)
+}
+
+// CacheDir resolves the unified root cache directory (defaulting to <repoRoot>/.cache, never C:\Users).
+func (a *App) CacheDir() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cacheDirLocked()
+}
+
+func (a *App) getAdmin() *adminclient.Client {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.admin
 }
 
 func detectRepoRoot() string {
@@ -147,7 +160,9 @@ func (a *App) startup(ctx context.Context) {
 	// Self-heal stale autostart path (HKCU Run or elevated Task Scheduler) if the install folder was moved or renamed
 	_ = winnative.SyncAutoStartIfEnabled(a.cfg.Desktop.StartMinimized, a.cfg.Desktop.RunAsAdmin)
 
+	a.mu.Lock()
 	a.admin = adminclient.New(a.cfg.Server.AdminHost, a.cfg.Server.AdminPort, a.adminSecret)
+	a.mu.Unlock()
 	a.sup = supervisor.New(
 		a.repoRoot,
 		a.configPath,
@@ -162,9 +177,11 @@ func (a *App) startup(ctx context.Context) {
 	a.tunnel = tunnelmgr.New(
 		func(host, fullURL string) {
 			// Automatically register runtime tunnel hostname in Python Host allowlist
-			callCtx, c := context.WithTimeout(context.Background(), 4*time.Second)
-			defer c()
-			_ = a.admin.AddAllowedHost(callCtx, host)
+			if admin := a.getAdmin(); admin != nil {
+				callCtx, c := context.WithTimeout(context.Background(), 4*time.Second)
+				defer c()
+				_ = admin.AddAllowedHost(callCtx, host)
+			}
 			wailsRuntime.EventsEmit(a.ctx, "tunnel:url", fullURL)
 		},
 		func(status tunnelmgr.TunnelStatus) {
@@ -230,11 +247,12 @@ func (a *App) auditStreamLoop(ctx context.Context) {
 			return
 		default:
 		}
-		if a.admin == nil {
+		admin := a.getAdmin()
+		if admin == nil {
 			time.Sleep(time.Second)
 			continue
 		}
-		_ = a.admin.StreamAudit(
+		_ = admin.StreamAudit(
 			ctx,
 			func(ev adminclient.AuditEvent) {
 				wailsRuntime.EventsEmit(a.ctx, "audit:event", ev)
@@ -265,11 +283,12 @@ func (a *App) healthPollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if a.admin == nil {
+			admin := a.getAdmin()
+			if admin == nil {
 				continue
 			}
 			c, cancel := context.WithTimeout(ctx, 2*time.Second)
-			snap, err := a.admin.Health(c)
+			snap, err := admin.Health(c)
 			cancel()
 			if err == nil {
 				wailsRuntime.EventsEmit(a.ctx, "health:update", snap)
@@ -402,10 +421,10 @@ func (a *App) SetUITheme(theme string) error {
 	_ = os.MkdirAll(cacheDir, 0o755)
 	_ = os.WriteFile(filepath.Join(cacheDir, "ui_theme.txt"), []byte(norm), 0o644)
 
-	if a.admin != nil {
+	if admin := a.getAdmin(); admin != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = a.admin.SetUITheme(ctx, norm)
+		_ = admin.SetUITheme(ctx, norm)
 	}
 	return nil
 }
@@ -469,6 +488,40 @@ func removeDirContentsBestEffort(root string, removeSelf bool) (freed int64, rem
 	return freed, removed, skipped
 }
 
+// protectedCacheEntries lists persistent runtime state stored inside .cache that
+// ClearCache must NEVER count as clearable junk or delete.
+var protectedCacheEntries = map[string]bool{
+	"workflows.db":         true,
+	"workflows.db-wal":     true,
+	"workflows.db-shm":     true,
+	"workflows.db-journal": true,
+	"snapshots":            true,
+	"trash":                true,
+	"uv-python":            true,
+	"tools":                true,
+	"updates":              true,
+	"browser_profile":      true,
+	"pip":                  true,
+	"ui_theme.txt":         true,
+	"webquota_cache.json":  true,
+	"oauth_store.json":     true,
+	"device_trust.json":    true,
+}
+
+func isProtectedCacheEntry(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if protectedCacheEntries[lower] {
+		return true
+	}
+	if strings.HasSuffix(lower, ".db") ||
+		strings.HasSuffix(lower, ".db-wal") ||
+		strings.HasSuffix(lower, ".db-shm") ||
+		strings.HasSuffix(lower, ".db-journal") {
+		return true
+	}
+	return false
+}
+
 func (a *App) GetCacheStats() CacheStats {
 	base := a.CacheDir()
 	_ = os.MkdirAll(base, 0o755)
@@ -486,7 +539,7 @@ func (a *App) GetCacheStats() CacheStats {
 
 	wvB, wvF := dirSizeAndCount(filepath.Join(base, "webview2"))
 
-	// Count any remaining top-level entries inside .cache
+	// Count only non-protected remaining top-level entries inside .cache
 	known := map[string]bool{
 		"tmp": true, "pycache": true, "go-build": true, "vite": true, "pytest": true, "webview2": true,
 	}
@@ -494,7 +547,7 @@ func (a *App) GetCacheStats() CacheStats {
 	var otherF int
 	if entries, err := os.ReadDir(base); err == nil {
 		for _, e := range entries {
-			if known[e.Name()] {
+			if known[strings.ToLower(e.Name())] || isProtectedCacheEntry(e.Name()) {
 				continue
 			}
 			p := filepath.Join(base, e.Name())
@@ -616,7 +669,7 @@ func (a *App) ClearCache(scope string) (CacheCleanResult, error) {
 		}
 		if entries, err := os.ReadDir(base); err == nil {
 			for _, e := range entries {
-				if known[e.Name()] {
+				if known[strings.ToLower(e.Name())] || isProtectedCacheEntry(e.Name()) {
 					continue
 				}
 				addRes(removeDirContentsBestEffort(filepath.Join(base, e.Name()), true))
@@ -664,14 +717,42 @@ func (a *App) GetConfigPath() string {
 }
 
 func (a *App) SaveConfigAndRestart(cfg configstore.AppConfig) error {
+	// Read latest on-disk config best-effort so fields managed outside this dialog
+	// (such as Python-persisted game_acceleration toggles) are never silently clobbered.
+	diskCfg, diskErr := configstore.LoadOrCreate(a.configPath)
+
 	a.mu.Lock()
+	// Desktop preferences (close action, autostart, admin elevation, updater prefs)
+	// are managed by SaveDesktopSettings / SaveUpdatePreferences, not the generic config save.
+	if strings.TrimSpace(cfg.Desktop.CloseAction) == "" {
+		cfg.Desktop = a.cfg.Desktop
+	} else if cfg.Desktop.AutoCheckUpdates == nil {
+		cfg.Desktop.AutoCheckUpdates = a.cfg.Desktop.AutoCheckUpdates
+		if !cfg.Desktop.AutoDownloadUpdates {
+			cfg.Desktop.AutoDownloadUpdates = a.cfg.Desktop.AutoDownloadUpdates
+		}
+		if !cfg.Desktop.IncludePrerelease {
+			cfg.Desktop.IncludePrerelease = a.cfg.Desktop.IncludePrerelease
+		}
+		if strings.TrimSpace(cfg.Desktop.IgnoredVersion) == "" {
+			cfg.Desktop.IgnoredVersion = a.cfg.Desktop.IgnoredVersion
+		}
+	}
+
+	// Preserve game_acceleration flags managed via GameAddonsCard / Python Admin API.
+	if diskErr == nil {
+		cfg.Modules.Gui.GameAcceleration = diskCfg.Modules.Gui.GameAcceleration
+	} else {
+		cfg.Modules.Gui.GameAcceleration = a.cfg.Modules.Gui.GameAcceleration
+	}
+
 	a.cfg = cfg
+	a.admin = adminclient.New(cfg.Server.AdminHost, cfg.Server.AdminPort, a.adminSecret)
 	a.mu.Unlock()
 
 	if err := configstore.Save(a.configPath, cfg); err != nil {
 		return err
 	}
-	a.admin = adminclient.New(cfg.Server.AdminHost, cfg.Server.AdminPort, a.adminSecret)
 	if a.sup != nil {
 		return a.sup.Restart()
 	}
@@ -1418,7 +1499,7 @@ func (a *App) ensureUpdater() *updater.Manager {
 	defer a.mu.Unlock()
 	if a.updater == nil {
 		prefs := a.readUpdatePrefsLocked()
-		cacheDir := a.CacheDir()
+		cacheDir := a.cacheDirLocked()
 		a.updater = updater.NewManager(a.repoRoot, cacheDir, prefs, func(st updater.State) {
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "updater:status", st)
@@ -1514,7 +1595,7 @@ func (a *App) ensureBootstrap() *bootstrap.Manager {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.bootstrap == nil {
-		a.bootstrap = bootstrap.NewManager(a.repoRoot, a.CacheDir(), func(st bootstrap.State) {
+		a.bootstrap = bootstrap.NewManager(a.repoRoot, a.cacheDirLocked(), func(st bootstrap.State) {
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "bootstrap:status", st)
 			}

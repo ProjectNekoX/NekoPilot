@@ -101,62 +101,12 @@ def _compute_visual_diff(before_img: Any, after_img: Any) -> dict[str, Any]:
 
 
 def _capture_via_print_window(hwnd: int, width: int, height: int) -> Any | None:
-    """Fallback Win32 PrintWindow(PW_RENDERFULLCONTENT=2) capture for DWM/occluded/3D windows."""
+    """Crash- and hang-isolated Win32 PrintWindow(PW_RENDERFULLCONTENT=2) capture for DWM/occluded/3D windows."""
     if os.name != "nt" or width <= 0 or height <= 0:
         return None
-    hwnd_dc = 0
-    mfc_dc = None
-    save_dc = None
-    bitmap = None
-    try:
-        from ctypes import wintypes
-        import win32gui  # type: ignore
-        import win32ui  # type: ignore
-        from PIL import Image as PILImage  # type: ignore
+    from nekopilot.modules.game.capture.safe_capture import safe_print_window_capture
 
-        hwnd_dc = win32gui.GetWindowDC(hwnd)
-        if not hwnd_dc:
-            return None
-        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
-        save_dc = mfc_dc.CreateCompatibleDC()
-        bitmap = win32ui.CreateBitmap()
-        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-        save_dc.SelectObject(bitmap)
-
-        # Explicit 64-bit Win32 types so 64-bit HDC/HWND handles are never truncated on x64 Windows
-        pw = ctypes.windll.user32.PrintWindow
-        pw.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-        pw.restype = wintypes.BOOL
-        ok = bool(pw(hwnd, save_dc.GetSafeHdc(), 2))
-        if not ok:
-            return None
-        bmpinfo = bitmap.GetInfo()
-        bmpstr = bitmap.GetBitmapBits(True)
-        return PILImage.frombuffer(
-            "RGB",
-            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
-            bmpstr,
-            "raw",
-            "BGRX",
-            0,
-            1,
-        )
-    except Exception:
-        return None
-    finally:
-        try:
-            import win32gui  # type: ignore
-
-            if bitmap is not None:
-                win32gui.DeleteObject(bitmap.GetHandle())
-            if save_dc is not None:
-                save_dc.DeleteDC()
-            if mfc_dc is not None:
-                mfc_dc.DeleteDC()
-            if hwnd_dc:
-                win32gui.ReleaseDC(hwnd, hwnd_dc)
-        except Exception:
-            pass
+    return safe_print_window_capture(hwnd, width, height)
 
 
 def _encode_pil_image(
@@ -475,6 +425,7 @@ def _capture_desktop_via_win32_dc() -> Any | None:
     mfc_dc = None
     save_dc = None
     bitmap = None
+    old_bmp = None
     try:
         import win32api  # type: ignore
         import win32con  # type: ignore
@@ -495,7 +446,7 @@ def _capture_desktop_via_win32_dc() -> Any | None:
         save_dc = mfc_dc.CreateCompatibleDC()
         bitmap = win32ui.CreateBitmap()
         bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-        save_dc.SelectObject(bitmap)
+        old_bmp = save_dc.SelectObject(bitmap)
         save_dc.BitBlt((0, 0), (width, height), mfc_dc, (0, 0), win32con.SRCCOPY)
 
         bmpinfo = bitmap.GetInfo()
@@ -510,6 +461,11 @@ def _capture_desktop_via_win32_dc() -> Any | None:
             1,
         )
     finally:
+        if save_dc is not None and old_bmp is not None:
+            try:
+                save_dc.SelectObject(old_bmp)
+            except Exception:
+                pass
         if bitmap is not None:
             try:
                 import win32gui as _w32g  # type: ignore
@@ -522,11 +478,8 @@ def _capture_desktop_via_win32_dc() -> Any | None:
                 save_dc.DeleteDC()
             except Exception:
                 pass
-        if mfc_dc is not None:
-            try:
-                mfc_dc.DeleteDC()
-            except Exception:
-                pass
+        # mfc_dc wraps GetWindowDC(hwnd); release via ReleaseDC rather than DeleteDC.
+        mfc_dc = None
         if hwnd_dc:
             try:
                 import win32gui as _w32g  # type: ignore

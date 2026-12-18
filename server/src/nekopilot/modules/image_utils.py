@@ -418,6 +418,8 @@ class _PersistentWinRTOcrWorker:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._stop_locked()
+        from nekopilot.security.auth import scrub_internal_secrets_env
+
         encoded = base64.b64encode(_PERSISTENT_OCR_PS_SCRIPT.encode("utf-16-le")).decode("ascii")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
@@ -433,6 +435,7 @@ class _PersistentWinRTOcrWorker:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            env=scrub_internal_secrets_env(),
             creationflags=creationflags,
         )
         line_q: queue.Queue[str | None] = queue.Queue()
@@ -718,8 +721,10 @@ $out | ConvertTo-Json -Depth 4 -Compress
                 # Fall back cleanly to one-shot PowerShell invocation on transient worker error
                 pass
 
+        from nekopilot.security.auth import scrub_internal_secrets_env
+
         encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-        env = dict(os.environ)
+        env = scrub_internal_secrets_env()
         env["NEKOPILOT_OCR_IMG"] = str(Path(image_path).resolve())
         env["NEKOPILOT_OCR_SX"] = str(scale_x)
         env["NEKOPILOT_OCR_SY"] = str(scale_y)

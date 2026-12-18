@@ -98,8 +98,8 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
   )
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      <div className="neko-card flex flex-wrap items-center gap-2 py-2.5 px-3.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="neko-card flex shrink-0 flex-wrap items-center gap-2 py-2.5 px-3.5">
         <div className="relative flex-1 min-w-[180px]">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
@@ -178,7 +178,7 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
 
       {!isViewingToday && (
         <div
-          className="neko-subbox flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+          className="neko-subbox flex shrink-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
           style={{ borderColor: 'var(--line-strong)' }}
         >
           <div className="flex flex-wrap items-center gap-2" style={{ color: 'var(--muted)' }}>
@@ -211,10 +211,10 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
         </div>
       )}
 
-      <div className="neko-card relative flex flex-1 flex-col overflow-hidden p-0 min-h-[460px]">
+      <div className="neko-card relative flex min-h-0 flex-1 flex-col overflow-hidden p-0">
         {loadingAuditDate && <div className="neko-loading-bar" />}
         <div
-          className="grid grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
+          className="grid shrink-0 grid-cols-12 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider"
           style={{
             background: 'var(--surface-soft)',
             borderBottom: '1px solid var(--line)',
@@ -229,7 +229,7 @@ export default function AuditStreamTab({ events, onNotify, refreshRef }: Props) 
           <div className="col-span-1 text-right">耗时</div>
         </div>
 
-        <div className={filtered.length === 0 ? 'flex flex-1 flex-col items-center justify-center p-4' : 'max-h-[58vh] flex-1 overflow-y-auto p-1.5 space-y-1'}>
+        <div className={filtered.length === 0 ? 'flex min-h-0 flex-1 flex-col items-center justify-center p-4' : 'min-h-0 flex-1 overflow-y-auto p-1.5 space-y-1'}>
           {loadingAuditDate && filtered.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: 'var(--muted)' }}>
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

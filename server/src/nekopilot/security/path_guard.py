@@ -113,6 +113,35 @@ class PathGuard:
                 "Colon / NTFS Alternate Data Streams are forbidden in paths.",
             )
 
+        # On Windows, NTFS silently strips trailing dots/spaces (e.g. 'secret.key.' -> 'secret.key')
+        # and reserves DOS device names (CON, NUL, PRN, AUX, COM1-9, LPT1-9). Reject in strict mode.
+        _reserved_dos = frozenset(
+            {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+        )
+        raw_parts = [seg for seg in cleaned.replace("\\", "/").split("/") if seg]
+        for idx, seg in enumerate(raw_parts):
+            if idx == 0 and _DRIVE_PREFIX_RE.match(seg + "\\"):
+                continue
+            if seg in (".", ".."):
+                continue
+            if seg.lower() == ".mcp_trash":
+                raise SandboxViolationError(
+                    "SENSITIVE_FILE_BLOCKED",
+                    "Direct access to internal '.mcp_trash' metadata directory is forbidden.",
+                )
+            if os.name == "nt":
+                if seg.endswith(".") or seg.endswith(" "):
+                    raise SandboxViolationError(
+                        "SENSITIVE_FILE_BLOCKED",
+                        f"Path component '{seg}' with trailing dot or space is forbidden on Windows.",
+                    )
+                stem = seg.split(".", 1)[0].upper()
+                if stem in _reserved_dos:
+                    raise SandboxViolationError(
+                        "UNC_OR_DEVICE_PATH_BLOCKED",
+                        f"Reserved Windows device name '{seg}' is forbidden in paths.",
+                    )
+
         if not self._roots:
             raise SandboxViolationError("NO_SANDBOX_ROOTS", "No allowed_roots configured.")
 
@@ -214,6 +243,12 @@ class PathGuard:
         if resolved == root:
             return
         rel_posix = resolved.relative_to(root).as_posix()
+        rel_parts = [p.lower() for p in resolved.relative_to(root).parts]
+        if ".mcp_trash" in rel_parts:
+            raise SandboxViolationError(
+                "SENSITIVE_FILE_BLOCKED",
+                f"Access to '{alias}/{rel_posix}' is denied (internal trash directory).",
+            )
         name = resolved.name
         for pattern in self._deny_globs:
             # Support both full relative path matching and basename matching

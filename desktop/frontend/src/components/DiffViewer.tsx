@@ -437,7 +437,7 @@ export default function DiffViewer({
           </div>
           <div
             ref={scrollBoxRef}
-            className={`${maxHeightClass} ${fillHeight ? 'min-h-0 flex-1' : ''} overflow-auto mono text-[11.5px] leading-[1.55]`}
+            className={`${fillHeight ? 'min-h-0 flex-1' : maxHeightClass} overflow-auto mono text-[11.5px] leading-[1.55]`}
           >
             {visibleLines.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--muted)' }}>

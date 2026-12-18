@@ -532,10 +532,11 @@ class BrowserSessionManager:
             profile_dir = self._runtime.config.resolved_cache_dir() / "browser_profile"
             profile_dir.mkdir(parents=True, exist_ok=True)
 
+            from nekopilot.security.auth import scrub_internal_secrets_env
+
             args = [
                 exe,
                 f"--remote-debugging-port={int(self._cfg.debug_port)}",
-                "--remote-allow-origins=*",
                 f"--user-data-dir={profile_dir}",
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -552,6 +553,7 @@ class BrowserSessionManager:
                 "close_fds": True,
                 "stdout": subprocess.DEVNULL,
                 "stderr": subprocess.DEVNULL,
+                "env": scrub_internal_secrets_env(self._runtime.config.auth),
             }
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

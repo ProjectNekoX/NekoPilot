@@ -449,7 +449,16 @@ def init_workspace_config(
                         executable="git",
                         description="只读 Git 状态与日志查询",
                         allowed_subcommands=["status", "diff", "log", "branch"],
-                        denied_flags=["-c", "--exec-path", "--git-dir", "--work-tree"],
+                        denied_flags=[
+                            "-c",
+                            "--exec-path",
+                            "--git-dir",
+                            "--work-tree",
+                            "--no-index",
+                            "--output",
+                            "--ext-diff",
+                            "--textconv",
+                        ],
                         max_timeout_sec=15,
                     )
                 },

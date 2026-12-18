@@ -163,6 +163,7 @@ class RuntimeState:
         self._active_requests = 0
         self._total_allowed = 0
         self._total_denied = 0
+        self._in_flight_tools: dict[str, dict[str, Any]] = {}
 
         # Active terminal subprocesses & Job Objects for instant panic termination
         self._active_subprocesses: set[subprocess.Popen[Any]] = set()
@@ -655,6 +656,43 @@ class RuntimeState:
             else:
                 self._total_denied += 1
 
+    def begin_tool_call(
+        self,
+        call_id: str,
+        *,
+        module: str,
+        tool: str,
+        client_id: str,
+    ) -> None:
+        with self._lock:
+            self._in_flight_tools[call_id] = {
+                "call_id": call_id,
+                "module": module,
+                "tool": tool,
+                "client_id": client_id,
+                "started_at": time.time(),
+                "started_mono": time.monotonic(),
+            }
+
+    def end_tool_call(self, call_id: str) -> None:
+        with self._lock:
+            self._in_flight_tools.pop(call_id, None)
+
+    def list_active_tool_calls(self) -> list[dict[str, Any]]:
+        now_mono = time.monotonic()
+        with self._lock:
+            return [
+                {
+                    "call_id": row["call_id"],
+                    "module": row["module"],
+                    "tool": row["tool"],
+                    "client_id": row["client_id"],
+                    "started_at": row["started_at"],
+                    "elapsed_ms": round((now_mono - float(row["started_mono"])) * 1000.0, 1),
+                }
+                for row in self._in_flight_tools.values()
+            ]
+
     def snapshot_health(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -667,6 +705,7 @@ class RuntimeState:
                 "port": self.config.server.port,
                 "admin_port": self.config.server.admin_port,
                 "active_requests": self._active_requests,
+                "active_tool_calls": self.list_active_tool_calls(),
                 "total_allowed": self._total_allowed,
                 "total_denied": self._total_denied,
                 "enabled_modules": self.config.modules.enabled_module_names(),

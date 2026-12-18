@@ -590,4 +590,10 @@ async def run_dual_servers(config: AppConfig, config_path: Path | None = None) -
             shutdown_winrt_ocr_worker()
         except Exception:
             pass
+        try:
+            from nekopilot.modules.game.capture.safe_capture import shutdown_capture_worker
+
+            shutdown_capture_worker()
+        except Exception:
+            pass
     return RESTART_EXIT_CODE if runtime.restart_requested else 0

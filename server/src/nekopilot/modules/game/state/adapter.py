@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import re
 from typing import Any
+
+_CJK_INTER_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
 
 from nekopilot.modules.game.perception.models import FrameAnalysis
 from nekopilot.modules.game.state.models import GameStateKind, GameStateSnapshot
@@ -196,11 +199,14 @@ class GenericGameAdapter(GameAdapter):
         }
         if scene_type in vision_scene_map:
             st_kind, st_weight = vision_scene_map[scene_type]
+            vision_backed = bool(scene.get("vision_backed", False))
             if vision_is_cached:
                 # Historical cached reference alone stays strictly below _MIN_EVIDENCE_SCORE (0.50)
                 _add(st_kind, min(0.32, st_weight * 0.4), f"vision_cached_ref:{scene_type}")
-            else:
+            elif vision_backed:
                 _add(st_kind, st_weight, f"vision_scene:{scene_type}")
+            else:
+                _add(st_kind, st_weight, f"local_scene:{scene_type}")
 
         if player_present and scores["IN_GAME"] > 0.0:
             _add("IN_GAME", 0.06, "vision:player_present")
@@ -219,7 +225,8 @@ class GenericGameAdapter(GameAdapter):
 
         # 3. OCR text evidence (ignore cached, malformed-JSON, or raw-JSON Vision text so keys never match prose rules)
         ocr_texts = [str(ln.get("text") or "").strip() for ln in analysis.ocr_lines if isinstance(ln, dict)]
-        ocr_blob = " | ".join(t for t in ocr_texts if t).lower()
+        # Normalize spaces inserted between CJK characters by WinRT OCR (e.g. "点 击 进 入" -> "点击进入")
+        ocr_blob = _CJK_INTER_SPACE_RE.sub("", " | ".join(t for t in ocr_texts if t).lower())
         raw_v = (analysis.vision_summary or "").strip()
         suppress_vision_prose = (
             vision_is_cached
@@ -227,7 +234,7 @@ class GenericGameAdapter(GameAdapter):
             or raw_v.startswith("{")
             or raw_v.startswith("```")
         )
-        vision_blob = "" if suppress_vision_prose else raw_v.lower()
+        vision_blob = "" if suppress_vision_prose else _CJK_INTER_SPACE_RE.sub("", raw_v.lower())
         combined_blob = " | ".join(p for p in (ocr_blob, vision_blob) if p)
 
         def _match_any(blob: str, keywords: tuple[str, ...]) -> str | None:

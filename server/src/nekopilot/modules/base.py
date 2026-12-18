@@ -9,6 +9,7 @@ import inspect
 import logging
 import re
 import time
+import uuid
 from typing import Any, Callable
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -214,8 +215,11 @@ def guarded_tool(
                 bound_args = dict(kwargs)
 
             client_id = "unknown"
+            call_id = uuid.uuid4().hex[:10]
             try:
                 client_id = check_tool_access(runtime, module_name, tool_name)
+                logger.info("START %s.%s (client=%s, call=%s)", module_name, tool_name, client_id, call_id)
+                runtime.begin_tool_call(call_id, module=module_name, tool=tool_name, client_id=client_id)
                 async with runtime.concurrency_semaphore:
                     if is_coro:
                         result = await fn(*args, **kwargs)
@@ -290,6 +294,8 @@ def guarded_tool(
                 if isinstance(exc, ToolError):
                     raise
                 raise ToolError(model_text) from exc
+            finally:
+                runtime.end_tool_call(call_id)
 
         return async_wrapper
 

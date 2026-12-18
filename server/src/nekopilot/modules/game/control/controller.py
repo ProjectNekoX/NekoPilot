@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
+import os
 import time
 from typing import Any, Callable
 
-from nekopilot.modules import gui_batch
+from nekopilot.modules import gui_batch, gui_capture, gui_input
 from nekopilot.modules.game.control.models import (
     GameActionResult,
     GameActionSpec,
@@ -27,14 +29,104 @@ _DIRECTION_TO_KEY: dict[str, str] = {
 _L1_MENU_LABELS = ("开始游戏", "进入游戏", "继续游戏", "start game", "start", "play", "continue")
 _L1_DIALOG_LABELS = ("跳过", "下一句", "下一步", "确定", "skip", "next", "confirm", "ok")
 
+_INPUT_KEYBOARD = 1
+_KEYEVENTF_EXTENDEDKEY = 0x0001
+_KEYEVENTF_KEYUP = 0x0002
+_KEYEVENTF_SCANCODE = 0x0008
+_MAPVK_VK_TO_VSC = 0
+
+
+def _is_process_elevated() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _send_win32_scancode_key(key: str, *, key_up: bool) -> bool:
+    """Send a hardware ScanCode keyboard event via Win32 SendInput (required by DirectInput/Unity games)."""
+    if os.name != "nt":
+        return False
+    try:
+        vk = gui_input._map_key_to_vk(key)
+    except ValueError:
+        return False
+
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    scancode = int(user32.MapVirtualKeyW(int(vk), _MAPVK_VK_TO_VSC)) & 0xFF
+    if scancode == 0:
+        return False
+
+    flags = _KEYEVENTF_SCANCODE
+    if vk in gui_input._EXTENDED_VKS:
+        flags |= _KEYEVENTF_EXTENDEDKEY
+    if key_up:
+        flags |= _KEYEVENTF_KEYUP
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("ki", _KEYBDINPUT),
+            ("mi", _MOUSEINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("union", _INPUT_UNION),
+        ]
+
+    inp = _INPUT(
+        type=_INPUT_KEYBOARD,
+        union=_INPUT_UNION(
+            ki=_KEYBDINPUT(wVk=0, wScan=scancode, dwFlags=flags, time=0, dwExtraInfo=0)
+        ),
+    )
+    sent = int(user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)))
+    return sent == 1
+
 
 def _default_key_down(key: str) -> None:
+    if _send_win32_scancode_key(key, key_up=False):
+        return
     import pyautogui  # type: ignore
 
     pyautogui.keyDown(key)
 
 
 def _default_key_up(key: str) -> None:
+    if _send_win32_scancode_key(key, key_up=True):
+        return
     import pyautogui  # type: ignore
 
     pyautogui.keyUp(key)
@@ -228,9 +320,15 @@ class GameController:
                 metadata={"target_label": action.target_label, "rel_x": action.rel_x, "rel_y": action.rel_y, "key": action.key, "direction": action.direction},
             )
 
-        # Real desktop input requires unlocked desktop + exclusive M0 DesktopInputLock
-        if self._click_fn is None and self._key_down is _default_key_down:
+        # Real desktop input requires unlocked desktop + UIPI elevation check + exclusive M0 DesktopInputLock
+        is_real_input = self._click_fn is None and self._key_down is _default_key_down
+        if is_real_input:
             require_desktop_unlocked()
+            if window is not None and window.is_elevated and not _is_process_elevated():
+                raise PermissionError(
+                    f"TARGET_WINDOW_ELEVATED: Target window '{window.title}' ({window.process_name}, hwnd={window.hwnd}) "
+                    "runs with Administrator privileges; NekoPilot must also run as Administrator to send input (Windows UIPI)."
+                )
 
         guard = GuiGuard(self.runtime.config)
 
@@ -259,6 +357,7 @@ class GameController:
                         notify_gui=self._notify_gui,
                         window_id=window.hwnd,
                         steps=[{"type": "click", "rel_x": int(action.rel_x), "rel_y": int(action.rel_y)}],
+                        background=False,
                         verify_visual_change=False,
                         cancellation_token=token,
                     )
@@ -284,6 +383,18 @@ class GameController:
                     0.05
                     if action.kind == "key_tap"
                     else max(0.02, min(float(action.duration_sec), 1.5))
+                )
+                if is_real_input and window is not None and window.hwnd > 0:
+                    try:
+                        fg_hwnd = int(ctypes.windll.user32.GetForegroundWindow()) if os.name == "nt" else 0
+                        if fg_hwnd != int(window.hwnd):
+                            gui_capture._focus_hwnd(window.hwnd)
+                            token.sleep(0.20)
+                    except Exception:
+                        pass
+                self._notify_gui(
+                    f"游戏按键: {key}",
+                    target_hwnd=window.hwnd if window is not None else 0,
                 )
                 return self._execute_timed_key_hold(key, hold_sec, token=token, kind=action.kind, reason=action.reason, t0=t0)
 

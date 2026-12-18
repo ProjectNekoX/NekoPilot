@@ -64,3 +64,54 @@ def verify_admin_secret(header_value: str | None) -> bool:
     if not header_value:
         return False
     return hmac.compare_digest(header_value.strip(), expected)
+
+
+_INTERNAL_SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "NEKOPILOT_ADMIN_SECRET",
+        "NEKOPILOT_ADMIN_NO_AUTH",
+        "NEKOPILOT_DEVICE_SIGNING_KEY",
+        "NEKOPILOT_TOKEN",
+        "NEKOPILOT_OAUTH_PASSCODE",
+        "NEKOPILOT_OAUTH_CLIENT_SECRET",
+        "NEKOPILOT_VISION_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+    }
+)
+_INTERNAL_SECRET_PREFIXES: tuple[str, ...] = (
+    "NEKOPILOT_TOKEN_",
+    "NEKOPILOT_ADMIN_",
+    "NEKOPILOT_OAUTH_",
+    "LOCAL_PC_MCP_",
+)
+
+
+def scrub_internal_secrets_env(
+    auth_cfg: AuthConfig | None = None,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a child-process environment dict with all NekoPilot internal secrets stripped (P0-2).
+
+    Prevents shell commands, launched desktop apps, managed browsers, and OCR/capture workers from
+    inheriting NEKOPILOT_ADMIN_SECRET (127.0.0.1:8766 admin plane key) or MCP/OAuth/Vision credentials.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    blocked: set[str] = {k.upper() for k in _INTERNAL_SECRET_ENV_KEYS}
+    if auth_cfg is not None:
+        for tok in getattr(auth_cfg, "tokens", ()) or ():
+            env_name = str(getattr(tok, "token_env", "") or "").strip()
+            if env_name:
+                blocked.add(env_name.upper())
+        oauth_cfg = getattr(auth_cfg, "oauth", None)
+        if oauth_cfg is not None:
+            for attr in ("approval_passcode_env", "static_client_secret_env"):
+                env_name = str(getattr(oauth_cfg, attr, "") or "").strip()
+                if env_name:
+                    blocked.add(env_name.upper())
+
+    for key in list(env.keys()):
+        up = key.upper()
+        if up in blocked or any(up.startswith(pref) for pref in _INTERNAL_SECRET_PREFIXES):
+            env.pop(key, None)
+    return env

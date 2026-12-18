@@ -489,7 +489,13 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                 )
             )
 
-            popen_kwargs: dict[str, Any] = {"shell": False, "close_fds": True}
+            from nekopilot.security.auth import scrub_internal_secrets_env
+
+            popen_kwargs: dict[str, Any] = {
+                "shell": False,
+                "close_fds": True,
+                "env": scrub_internal_secrets_env(runtime.config.auth),
+            }
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
@@ -534,7 +540,9 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
                         }
                     )
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
-                rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_str, params, None, 1))
+                shell_exec = ctypes.windll.shell32.ShellExecuteW
+                shell_exec.restype = ctypes.c_void_p
+                rc = int(shell_exec(None, "runas", exe_str, params, None, 1) or 0)
                 if rc <= 32:
                     raise PermissionError(
                         f"UAC elevation failed or was cancelled on the local desktop (ShellExecuteW code={rc})."
@@ -558,7 +566,9 @@ def register_system_module(mcp: MCPServer, runtime: RuntimeState) -> None:
 
             if is_shell_target:
                 params = subprocess.list2cmdline(clean_args) if clean_args else None
-                rc = int(ctypes.windll.shell32.ShellExecuteW(None, "open", exe_str, params, None, 1))
+                shell_exec = ctypes.windll.shell32.ShellExecuteW
+                shell_exec.restype = ctypes.c_void_p
+                rc = int(shell_exec(None, "open", exe_str, params, None, 1) or 0)
                 if rc <= 32:
                     raise OSError(f"Failed to open shell target '{exe_str}' (ShellExecuteW code={rc}).")
                 return _attach_new_window(

@@ -295,9 +295,9 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
   const hasHeldInputs = heldKeys.length > 0 || heldMouse.length > 0
 
   return (
-    <div className="flex min-h-full flex-col gap-3.5 pb-4">
+    <div className="flex h-full min-h-[520px] flex-col gap-3.5 pb-2">
       {/* Header & Safety Status */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="m-0 flex items-center gap-2 text-[18px] font-extrabold tracking-tight">
             <ListChecks className="h-5 w-5" style={{ color: 'var(--accent)' }} />
@@ -364,7 +364,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
       </div>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="neko-modes">
           {(
             [
@@ -394,10 +394,10 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
       </div>
 
       {/* Main Master-Detail Layout */}
-      <div className="grid flex-1 grid-cols-1 gap-3.5 lg:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 lg:grid-cols-12">
         {/* Left Task List */}
-        <div className="neko-card flex flex-col gap-2 p-3 lg:col-span-5">
-          <div className="flex items-center justify-between px-1">
+        <div className="neko-card flex min-h-0 flex-col gap-2 overflow-hidden p-3 lg:col-span-5">
+          <div className="flex shrink-0 items-center justify-between px-1">
             <span className="text-xs font-extrabold" style={{ color: 'var(--muted)' }}>
               任务队列 ({filteredTasks.length})
             </span>
@@ -416,7 +416,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-2 overflow-y-auto pr-0.5" style={{ maxHeight: 580 }}>
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
               {filteredTasks.map((t) => {
                 const st = statusStyle(t.status)
                 const isSelected = t.task_id === selectedId
@@ -493,7 +493,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
         </div>
 
         {/* Right Task Detail */}
-        <div className="neko-card flex flex-col gap-3 p-4 lg:col-span-7">
+        <div className="neko-card flex min-h-0 flex-col gap-3 overflow-hidden p-4 lg:col-span-7">
           {!detail ? (
             <div
               className="neko-subbox flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-xs"
@@ -505,7 +505,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
           ) : (
             <>
               {/* Detail Header */}
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--line)' }}>
+              <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--line)' }}>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="m-0 text-sm font-extrabold">{detail.name}</h2>
@@ -569,7 +569,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
               {/* Irreversible Confirmation Banner */}
               {detail.status === 'WAITING' && pendingIrreversibleStep && (
                 <div
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl p-3.5"
                   style={{
                     background: 'var(--warn-soft)',
                     border: '1px solid rgba(217,119,6,0.45)',
@@ -626,11 +626,17 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
               )}
 
               {/* Steps Timeline */}
-              <div className="flex flex-col gap-2">
-                <div className="text-xs font-extrabold" style={{ color: 'var(--muted)' }}>
+              <div
+                className={
+                  showEvents
+                    ? 'flex min-h-0 max-h-[55%] shrink-0 flex-col gap-2'
+                    : 'flex min-h-0 flex-1 flex-col gap-2'
+                }
+              >
+                <div className="shrink-0 text-xs font-extrabold" style={{ color: 'var(--muted)' }}>
                   步骤执行时间线 ({detail.steps?.length ?? 0})
                 </div>
-                <div className="flex flex-col gap-2 overflow-y-auto pr-0.5" style={{ maxHeight: 310 }}>
+                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
                   {(detail.steps ?? []).map((step, idx) => {
                     const st = statusStyle(step.status)
                     const vBadge = verificationBadgeStyle(step.verification?.status)
@@ -727,11 +733,18 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
               </div>
 
               {/* Event Log */}
-              <div className="flex flex-col gap-1.5 border-t pt-2.5" style={{ borderColor: 'var(--line)' }}>
+              <div
+                className={
+                  showEvents
+                    ? 'flex min-h-0 flex-1 flex-col gap-1.5 border-t pt-2.5'
+                    : 'flex shrink-0 flex-col gap-1.5 border-t pt-2.5'
+                }
+                style={{ borderColor: 'var(--line)' }}
+              >
                 <button
                   type="button"
                   onClick={() => setShowEvents((v) => !v)}
-                  className="flex items-center justify-between text-xs font-extrabold"
+                  className="flex shrink-0 items-center justify-between text-xs font-extrabold"
                   style={{ background: 'transparent', border: 'none', color: 'var(--muted)', cursor: 'pointer', padding: 0 }}
                 >
                   <span className="inline-flex items-center gap-1.5">
@@ -742,10 +755,7 @@ export default function Tasks({ onNotify, onWaitingCountChange }: Props) {
                 </button>
 
                 {showEvents && (
-                  <div
-                    className="neko-subbox flex flex-col gap-1 overflow-y-auto p-2.5 text-[11px]"
-                    style={{ maxHeight: 165 }}
-                  >
+                  <div className="neko-subbox flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2.5 text-[11px]">
                     {(detail.events ?? []).length === 0 ? (
                       <span style={{ color: 'var(--muted)' }}>暂无事件记录</span>
                     ) : (

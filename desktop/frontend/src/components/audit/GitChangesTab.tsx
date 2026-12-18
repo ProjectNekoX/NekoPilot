@@ -258,8 +258,8 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      <div className="neko-card flex flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="neko-card flex shrink-0 flex-wrap items-center gap-2.5 py-2.5 px-3.5 text-xs">
         <span className="font-semibold shrink-0">检查仓库:</span>
         {gitDirPresets.length > 0 && (
           <NekoSelect<string>
@@ -352,11 +352,11 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
           const isInitialLoading = !gitStatus && loadingGit
           const isWorkingClean = Boolean(gitStatus && gitStatus.files.length === 0)
           return (
-            <div className="grid flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
-              <div className="neko-card relative flex min-h-[460px] flex-col overflow-hidden p-0 lg:col-span-4">
+            <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
+              <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
                 {loadingGit && <div className="neko-loading-bar" />}
                 <div
-                  className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+                  className="flex shrink-0 items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
                   style={{
                     background: 'var(--surface-soft)',
                     borderBottom: '1px solid var(--line)',
@@ -369,8 +369,8 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                 <div
                   className={
                     isInitialLoading || isWorkingClean || !gitStatus
-                      ? 'flex flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
-                      : 'min-h-0 flex-1 max-h-[calc(100vh-275px)] overflow-y-auto'
+                      ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 py-10 text-center'
+                      : 'min-h-0 flex-1 overflow-y-auto'
                   }
                 >
                   {isInitialLoading ? (
@@ -459,7 +459,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
               </div>
 
               <div
-                className={`neko-card relative flex min-h-[460px] flex-col overflow-hidden lg:col-span-8 ${
+                className={`neko-card relative flex min-h-0 flex-col overflow-hidden lg:col-span-8 ${
                   isWorkingClean ? 'gap-4' : 'gap-2.5'
                 }`}
               >
@@ -468,7 +468,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                   <DiffSkeleton label="正在加载仓库状态与最近提交速览..." fillHeight variant="overview" />
                 ) : selectedGitFile ? (
                   <>
-                    <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex shrink-0 items-center justify-between gap-2 text-xs">
                       <code className="mono font-bold break-all select-text">{selectedGitFile}</code>
                       <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                         工作区对比 HEAD
@@ -482,7 +482,6 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                         images={gitFileDiff?.images}
                         truncated={gitFileDiff?.truncated}
                         note={gitFileDiff?.note}
-                        maxHeightClass="max-h-[calc(100vh-305px)]"
                         fillHeight
                       />
                     )}
@@ -608,11 +607,11 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
           )
         })()
       ) : (
-        <div className="grid flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
-          <div className="neko-card relative flex min-h-[460px] flex-col overflow-hidden p-0 lg:col-span-4">
+        <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3.5 lg:grid-cols-12">
+          <div className="neko-card relative flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-4">
             {loadingGit && <div className="neko-loading-bar" />}
             <div
-              className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
+              className="flex shrink-0 items-center justify-between px-3.5 py-2.5 text-[11px] font-bold"
               style={{
                 background: 'var(--surface-soft)',
                 borderBottom: '1px solid var(--line)',
@@ -622,7 +621,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
               <span>本地提交记录 ({gitCommits.length})</span>
               {loadingGit && <Loader2 className="h-3 w-3 animate-spin" />}
             </div>
-            <div className="min-h-0 flex-1 max-h-[calc(100vh-275px)] overflow-y-auto p-2 space-y-1.5">
+            <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1.5">
               {gitCommits.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-12 text-center text-xs" style={{ color: 'var(--muted)' }}>
                   {loadingGit && <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />}
@@ -667,7 +666,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
             </div>
           </div>
 
-          <div className="neko-card relative flex min-h-[460px] flex-col gap-3 overflow-hidden lg:col-span-8">
+          <div className="neko-card relative flex min-h-0 flex-col gap-3 overflow-hidden lg:col-span-8">
             {loadingCommitFiles && commitFilesResult && (
               <PanelLoadingOverlay label="正在加载提交文件列表..." />
             )}
@@ -771,7 +770,7 @@ export default function GitChangesTab({ config, repoRoot, onNotify, refreshRef }
                       {allFiles.length === 0 ? '该提交无文件改动' : '未匹配到符合条件的文件路径'}
                     </div>
                   ) : (
-                    <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-0.5">
+                    <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                       {shownFiles.map((file) => {
                         const badge = gitStatusBadge(file.status)
                         const fileKey = `${activeCommit.hash}::${file.path}`
