@@ -12,7 +12,7 @@
 [![Go](https://img.shields.io/badge/GO-1.23%2B-FF85B3?style=for-the-badge&logo=go&logoColor=white&labelColor=555555)](desktop/go.mod)
 [![WebUI](https://img.shields.io/badge/WEBUI-REACT%20%2B%20VITE-FFE082?style=for-the-badge&logo=react&logoColor=white&labelColor=555555)](desktop/frontend/package.json)
 
-让云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）与本地客户端，以**严格沙箱、可审计、可一键急停**的方式安全调用本机文件系统、终端命令、窗口 GUI/OCR、系统进程与原生浏览器自动化能力。
+让云端 Web 智能体（Gemini / ChatGPT / Claude / Dify / Coze）与本地客户端，以**严格沙箱、可审计、可人工二次确认、可一键急停**的方式安全调用本机文件系统、终端命令、窗口 GUI/OCR、GUI Agent 闭环任务、游戏实时感知操控、系统进程与原生浏览器自动化能力。
 
 <br />
 
@@ -36,24 +36,30 @@
 ## 核心特性
 
 - **双端口物理隔离架构**：
-  - **数据面 (`127.0.0.1:8765`)**：提供标准 **MCP 无状态 Streamable HTTP (`/mcp`)** 与兼容 **SSE (`/sse`)**，内置 **OAuth 2.1**（PKCE S256 + RFC 8414 / 9728 / 7591 自动发现与动态注册）、高熵 Bearer Token、**新设备 2FA 本地信任审批**、Host 防重绑定（支持 cpolar / Cloudflare 等公网隧道域名）以及 CORS + PNA 预检。
-  - **管理面 (`127.0.0.1:8766`)**：仅监听本地回环并校验每次启动随机生成的 `NEKOPILOT_ADMIN_SECRET`，用于桌面端实时同步健康指标、审计流与急停开关，永不经公网隧道暴露。
+  - **数据面 (`127.0.0.1:8765`)**：提供标准 **MCP 无状态 Streamable HTTP (`/mcp`)** 与兼容 **SSE (`/sse`，按来源 Token 严格绑定 `session_id`)**，内置 **OAuth 2.1**（公开/动态客户端强制 PKCE `S256`、RFC 8414 / 9728 / 7591 自动发现与动态注册、待审批状态设备 Proof 校验）、高熵 Bearer Token、**v2 时间受限签名设备凭据与本地 2FA 信任审批**、Host 防重绑定（支持 cpolar / Cloudflare 等公网隧道域名）以及 CORS + PNA 预检。
+  - **管理面 (`127.0.0.1:8766`)**：仅监听本地回环，强制校验随机 `NEKOPILOT_ADMIN_SECRET` 及环回 `Host`/`Origin`，拒绝代理转发头并永不经公网隧道暴露，用于桌面端实时同步健康指标、任务控制、审计流与急停开关。
 - **严格沙箱 + 可选 Turbo 无限制模式**：
-  - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`、`system`、`browser` 五大能力，支持单工具禁用与调用并发/速率限制。
-  - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell`、全屏截屏/OCR 与全桌面坐标/全局热键操控，同时依旧保留急停锁定、统一软删除、8766 管理面隔离与敏感信息脱敏防线。
+  - 默认严格沙箱按模块粒度管控 `filesystem`、`terminal`、`gui`（含 `agent` 与 `game`）、`system`、`browser` 五大能力，支持单工具禁用、跨模块文件读写 Scope 校验与调用并发/速率限制。
+  - 按需开启 **Turbo 无限制模式**（需高风险确认）可解除路径、命令、窗口与应用白名单，并解锁 `term_run_shell`、全屏截屏/OCR 与全桌面坐标/全局热键操控，同时依旧保留急停锁定、统一软删除、8766 管理面隔离、子进程密钥脱敏与敏感信息打码防线。
+- **GUI Agent 1.0 闭环自动化与任务中心**：
+  - 内置基于 SQLite（`.cache/workflows.db`）的持久化任务管理器与桌面端「**任务中心**」，覆盖 `Plan -> Validate -> Confirm -> Resolve -> Execute -> Verify -> Recover` 完整闭环。
+  - 多源目标解析融合 UIA 控件树、WinRT OCR 与视觉桥接；支持执行后条件核验、意外弹窗识别与有界局部重规划（Local Replan）；所有高风险/不可逆操作均强制暂停等待桌面端人工一次性确认，且执行后核验暂停态严格防重放。
+- **Game Automation 1.0 与零拷贝 DXGI 加速**：
+  - 内置独立隔离捕获子进程，支持 **零拷贝 SharedMemory DXGI 高速采集（~25ms）** 与 MSS / PrintWindow 优雅降级、跨请求连续帧序列与带去抖保护的证据评分状态机（`GameStateEngine`）、结构化 HUD/场景语义感知及 Win32 硬件 ScanCode 按键与前台焦点安全校验。
+  - 设置页提供 **游戏感知加速组件（DXGI / OpenCV / ONNX Runtime）** 一键下载、独立开关、超时与取消回收；内置 Windows System32 VC++ 运行时预加载自愈机制，避免 Anaconda 环境下 ONNX Runtime 原生崩溃。
 - **零依赖 Windows 原生视觉、OCR 与视觉桥接**：
   - `gui_screenshot` 与 `gui_ocr_window` 自动感知窗口遮挡状态，后台或被遮挡窗口优先通过 Win32 `PrintWindow` 后台采集，前台窗口走高速 `mss` 抓取；支持 `copy_to_clipboard=true` 直接写入系统图像剪贴板。
   - 内置零外部依赖的 **常驻热复用 WinRT 本地 OCR 引擎**（预热 Worker 消除冷启动，深色主题自适应 2× 放大反色与对比度增强），配合 **`gui_snapshot`** 融合 UIA 控件树与 OCR 输出去重编号的 `@u1/@u2` 语义元素表。
   - 支持 `fs_read_image`、`gui_analyze_image`（`.env` 视觉桥接 + OCR 自动回退）、全链路 `[DESKTOP_LOCKED]` 锁屏拦截、单次往返 **`act + observe`（`observe_after`）**、后台无响应自动切前台重试，以及最多 **25 步条件驱动 `gui_action_batch`**（`wait_until` / `click_text` / `if_exists_click` / `@uN` 引用），大幅压缩云端 Agent 操控往返耗时。
 - **原生 CDP 浏览器自动化（`browser` 模块）**：
-  - 零 Playwright/Selenium 重依赖，直接通过原生 Chrome DevTools Protocol 托管或附着本机 Edge/Chrome，提供 `@e1/@e2` 纯文本语义快照、精确点击/输入/下拉/滚动/上传/JS 执行与控制台网络日志诊断，并永久禁止访问 `127.0.0.1:8766` 本地管理面。
+  - 零 Playwright/Selenium 重依赖，直接通过原生 Chrome DevTools Protocol 托管或附着本机 Edge/Chrome，提供 `@e1/@e2` 纯文本语义快照、精确点击/输入/下拉/滚动/上传/JS 执行与控制台网络日志诊断，并永久禁止访问本地管理面及全部环回别名（`127.0.0.0/8` / `[::ffff:127.x]` / `localhost.` / 3xx 跳转）。
 - **全链路安全与密钥隔离**：
-  - **`.env` 密钥隔离**：Python 端与 Go 桌面端统一将 MCP Token、OAuth 审批码、静态 Client Secret、网页额度凭据与视觉桥接密钥写入 `.env`（支持进程环境变量优先覆盖），`config.yaml` 仅保存 `*_env` 变量名引用，旧版明文配置在加载时自动迁移。
-  - **原子写入与统一软删除**：`fs_write_file` 与 `fs_edit_file` 均采用同目录临时文件 + `fsync` + `os.replace` 原子替换；无论严格模式还是 Turbo 模式，开启 `soft_delete` 后删除均移入 `.mcp_trash` 或 `.cache/trash`（附原路径 `.meta.json` 元数据）。
-  - **深度脱敏与进程隐私保护**：审计日志递归脱敏嵌套参数及文本内嵌凭据；`sys_list_processes` 即使在 Turbo 模式下也不自动暴露进程命令行，显式开启 `expose_process_cmdline` 后仍会对敏感参数自动打码。
+  - **`.env` 密钥隔离与子进程脱敏**：Python 端与 Go 桌面端统一将 MCP Token、OAuth 审批码、静态 Client Secret、网页额度凭据与视觉桥接密钥写入 `.env`（`0600`），`config.yaml` 仅保存 `*_env` 变量名引用；所有子进程（终端、应用启动、OCR/捕获 Worker、托管浏览器）统一剥离 `NEKOPILOT_ADMIN_SECRET` 及内部凭据环境变量。
+  - **原子写入、防 TOCTOU 与统一软删除**：`fs_write_file` 与 `fs_edit_file` 均采用同目录临时文件 + `fsync` + `os.replace` 原子替换并校验句柄真实路径（`GetFinalPathNameByHandleW`），拦截符号链接、NTFS Junction 及 Windows 保留设备名；开启 `soft_delete` 后删除均移入 `.mcp_trash` 或 `.cache/trash`（回收站还原同步受 `PathGuard` 约束）。
+  - **深度脱敏与急停响应保障**：审计日志递归脱敏嵌套参数及文本内嵌凭据；`sys_list_processes` 即使在 Turbo 模式下也不自动暴露进程命令行；同步磁盘/PIL/Vision/Win32 操作全面下沉至工作线程，确保急停接口在重负载下依然毫秒级响应。
 - **Wails v2 原生桌面控制端**：
-  - 无边框毛玻璃双配色四主题 UI（**樱花暮玫**：浅色樱花粉 / 深色暮玫夜；**海盐天青**：浅色海盐青 / 深色星海夜，支持顶栏与设置页一键切换），支持最小化系统托盘、全局毛玻璃悬停提示、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
-  - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控、默认浏览器一键剪贴板捕获与 OAuth 缺模块重授权提醒）、沙箱策略编辑器、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 大提交双层懒加载）、结构化引擎运行日志台与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
+  - 无边框毛玻璃双配色四主题 UI（**樱花暮玫**：浅色樱花粉 / 深色暮玫夜；**海盐天青**：浅色海盐青 / 深色星海夜，支持顶栏与设置页一键切换），支持最小化系统托盘、一键本地 Python 引擎初始化向导、Ed25519 强制验签软件自动更新、系统级屏幕流光操控提醒与 **`Ctrl + Alt + Shift + K`** 全局急停锁定。
+  - 内置总览仪表盘（含 Claude / ChatGPT Codex / Gemini 网页端多窗口额度监控与 OAuth 缺模块重授权提醒）、沙箱策略编辑器、**自动化任务中心**（步骤时间线 / 核验依据 / 人工确认与中止）、实时审计（SSE 推送 / 文件 Diff 回滚 / 回收站 / Git 大提交双层懒加载）、结构化引擎运行日志台（1MB 大行缓冲）与公网隧道管理（Cloudflare Tunnel / FRP / 外部隧道自动探测）。
 
 ---
 
@@ -62,32 +68,33 @@
 ```text
                       ┌─────────────────────────────────────────┐
                       │  Web Agents / MCP Clients (Cloud/Local) │
-                      │   OAuth 2.1 (PKCE) / Bearer + 2FA Trust │
+                      │ OAuth 2.1 (PKCE S256) / Bearer + 2FA    │
                       └────────────────────┬────────────────────┘
                                            │ HTTPS (Tunnel / Localhost)
                                            ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                   Python MCP Core Engine (nekopilot)                    │
+│                    Python MCP Core Engine (nekopilot)                      │
 │  ┌───────────────────────────────────┐  ┌───────────────────────────────┐  │
 │  │  Data Plane  127.0.0.1:8765       │  │  Admin Plane  127.0.0.1:8766  │  │
-│  │  • /mcp (Stateless Streamable)    │  │  • Loopback + Ephemeral Secret│  │
-│  │  • /sse + /messages/              │  │  • Health / OAuth / 2FA Trust │  │
-│  │  • /.well-known/oauth-* + /oauth  │  │  • Live Audit SSE / Panic API │  │
+│  │  • /mcp (Stateless Streamable)    │  │  • Loopback + Host/Origin Gate│  │
+│  │  • /sse + /messages/ (Token Bound)│  │  • Health / OAuth / 2FA Trust │  │
+│  │  • /.well-known/oauth-* + /oauth  │  │  • Tasks / Addons / Panic SSE │  │
 │  └─────────────────┬─────────────────┘  └───────────────▲───────────────┘  │
 │                    ▼                                    │                  │
-│ Security Middleware → Guarded Tools (fs/term/gui/sys/browser) → Audit Log  │
+│ Security Middleware → Guarded Tools (fs/term/gui/agent/game/sys/browser)   │
+│   └─ SQLite TaskStore (.cache/workflows.db) • Isolated DXGI SHM Worker     │
 └─────────────────────────────────────────────────────────┼──────────────────┘
                                                           │ Local IPC / HTTP
                       ┌───────────────────────────────────┴───┐
                       │   NekoPilot Desktop (Wails v2 + Go)   │
                       │   React + TypeScript + Vite + Systray │
-                      │   Supervisor • TunnelMgr • ConfigStore│
+                      │ Supervisor•TunnelMgr•Bootstrap•Updater│
                       └───────────────────────────────────────┘
 ```
 
 ---
 
-## 内置 MCP 工具一览（共 44 个）
+## 内置 MCP 工具一览（共 60 个）
 
 所有模块均可在 `config.yaml` 或桌面端「沙箱策略」页按模块或单工具粒度动态开关。
 
@@ -119,7 +126,7 @@
 | `gui_list_windows` | 列出可见桌面窗口（含 `window_id`、标题、进程、提权状态与 `desktop_locked` 锁屏标志） | 严格模式下按 `allowed_windows` 过滤；Turbo 下支持 `include_untitled=true` |
 | `gui_focus_window` | 还原并聚焦指定窗口，返回 `is_foreground_after` 真实置前校验 | 校验窗口白名单与桌面未锁屏（`[DESKTOP_LOCKED]`） |
 | `gui_screenshot` | 截取窗口（Turbo 下支持 `window_id=0` 全屏），可选附带 OCR 或写入图像剪贴板 | 遮挡窗口自动切换 `PrintWindow` 后台截屏；写入剪贴板校验锁屏状态 |
-| `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（默认 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容 / 本地 Ollama VLM），未配置时回退 WinRT OCR |
+| `gui_analyze_image` | 分析本地图片或实时窗口/全屏截图，以纯文本返回视觉理解结果与可选 OCR | 走 `.env` 视觉桥接器（默认 Gemini `gemini-3.5-flash-lite` / OpenAI 兼容 / 本地 Ollama VLM），未配置时回退 WinRT OCR；读取本地文件时额外校验 `filesystem` 模块开关与 Token 权限 |
 | `gui_ocr_window` | 调用常驻热复用 WinRT OCR 提取窗口文本及点击中心坐标 | 零外部依赖，常驻预热 Worker 消除冷启动，深色界面自动 2× 放大反色增强，返回相对坐标 `(rel_x, rel_y)` |
 | `gui_inspect_ui_tree` | 读取 Windows UI Automation 控件树及相对坐标 | 校验窗口白名单与最大深度 |
 | `gui_snapshot` | 统一桌面语义快照：融合 UIA 控件树与热 WinRT OCR，输出去重编号的 `@u1/@u2/...` 精简元素表并按窗口缓存 | 遵循窗口白名单与全屏限制，支持纯 UIA 极速模式与关键词过滤 |
@@ -131,6 +138,32 @@
 | `gui_clipboard` | 读写本机纯文本剪贴板（无字符长度限制） | 需显式开启 `allow_clipboard` 或 Turbo 模式，并校验桌面未锁屏 |
 | `gui_list_tray_icons` | 枚举 Windows 10/11 系统托盘、隐藏溢出区及可选任务栏图标列表（不抢焦点） | 需开启 Turbo 模式或 `allow_fullscreen_capture` |
 | `gui_tray_action` | 按名称子串原生唤醒或点击/双击/右键托盘与溢出区图标，自动展开溢出区并返回唤醒窗口 `window_id` | 仅 Turbo 模式可用，并校验桌面未锁屏（解决 Electron 托盘假醒） |
+
+### GUI Agent 闭环自动化与工作流 (`agent`，归属 `gui` 模块)
+
+| 工具名 | 说明 | 安全策略 |
+| --- | --- | --- |
+| `agent_create_task` | 创建并持久化自定义多步骤自动化工作流任务至 SQLite | 校验步骤动作白名单，受全局急停与桌面输入互斥锁管控 |
+| `agent_get_task` | 查询任务执行状态、进度、步骤结果与审计事件流 | 只读 |
+| `agent_cancel_task` | 立即触发任务取消令牌并安全释放已按住的键鼠输入 | 联动 `InputStateTracker` 防卡键 |
+| `agent_resume_task` | 恢复暂停/等待确认的任务继续执行 | 严格校验步骤恢复边界，不重放已执行副作用 |
+| `agent_list_workflows` | 列出已注册的可复用声明式工作流模板 | 只读 |
+| `agent_run_workflow` | 按模板 ID 与参数实例化并运行工作流 | 继承 `agent_create_task` 与急停/取消约束 |
+| `agent_plan_task` | 根据目标描述自动生成并校验结构化 `AgentPlan`（支持 `steps_override`） | 自动分类低/中/高/不可逆风险等级并注入前置确认门槛 |
+| `agent_run_task` | 运行已规划的 GUI Agent 闭环任务（解析 → 执行 → 核验 → 有界恢复/局部重规划） | 严格遵守步数/恢复/重规划预算，高危操作自动挂起等待人工确认 |
+| `agent_get_trace` | 获取任务完整结构化追踪（计划版本演进、预算消耗与分阶段事件） | 只读 |
+| `agent_confirm_action` | 对挂起在 `NEEDS_CONFIRMATION` 的步骤显式批准或拒绝 | 严格校验 `step_id` 匹配，一次性令牌用后即焚且执行后暂停态不重放 |
+
+### 游戏实时感知与自动化操控 (`game`，归属 `gui` 模块)
+
+| 工具名 | 说明 | 安全策略 |
+| --- | --- | --- |
+| `game_list_windows` | 枚举当前允许捕获与操控的游戏/图形窗口（含分辨率、前台与提权状态） | 遵循窗口白名单并标记 Windows UIPI 提权状态 |
+| `game_capture_frame` | 捕获单帧游戏画面（支持零拷贝 DXGI / MSS / PrintWindow / Replay 离线回放） | 独立隔离子进程执行捕获（防 GDI/COM 崩溃牵连主引擎），自动拦截无效/最小化异常帧 |
+| `game_analyze_frame` | 对游戏帧执行结构化感知分析（帧差、颜色/模板/ONNX、WinRT OCR、HUD/场景解析与可选 Vision 桥接） | 支持 `reuse_last_frame` 同帧复分析与 Vision 冷却/预算管控 |
+| `game_get_state` | 基于多源证据评分与多帧去抖状态机返回游戏状态（`IN_GAME` / `PAUSED` / `MAIN_MENU` / `LOADING` / `DIALOG` / `INTERACTION` / `ERROR` / `UNKNOWN`） | 禁止仅凭画面运动量误判 `IN_GAME`，自动防乱序帧与重复帧推进 |
+| `game_start_task` | 启动有界游戏自动化闭环任务（L1 菜单/UI 点击、L2 目标交互与按键持续控制，支持 `dry_run` 演练） | 强制最大 tick/时长预算、前台窗口焦点复核、Win32 ScanCode 注入与停止态自动退出 |
+| `game_stop_task` | 立即停止运行中的游戏自动化任务并强制抬起所有按住的游戏按键 | 零卡键安全停止 |
 
 ### 系统与应用管理 (`system`)
 
@@ -156,7 +189,7 @@
 | `browser_select` | 选择 `<select>` 下拉选项或设置复选框/单选框状态 | 按 `@eN` 或 CSS 选择器精确定位 |
 | `browser_scroll_and_key` | 滚动页面或容器，并可选发送组合键（如 `Enter`、`Escape`、`PageDown`） | 仅作用于受管浏览器当前活动标签页 |
 | `browser_wait` | 等待目标 `@eN`/CSS 选择器、可见文本或 URL 子串出现（上限 30s） | 避免盲等与频繁轮询 |
-| `browser_upload_file` | 通过 CDP `DOM.setFileInputFiles` 直接向 `<input type="file">` 注入本地文件（无原生弹窗） | 文件路径经 `PathGuard` 严格沙箱校验 |
+| `browser_upload_file` | 通过 CDP `DOM.setFileInputFiles` 直接向 `<input type="file">` 注入本地文件（无原生弹窗） | 文件路径经 `PathGuard` 严格沙箱校验，且强制校验 `filesystem` 模块开关与调用方 Token 权限 |
 | `browser_eval_js` | 在活动标签页执行 JavaScript 并返回可序列化 JSON 结果 | 需显式开启 `allow_eval_js` 或 Turbo 模式，返回值自动脱敏凭据 |
 | `browser_inspect_logs` | 查看当前标签页控制台日志、未捕获 JS 异常与 `>=400` 失败网络请求 | 自动脱敏 Token 与敏感请求头 |
 
@@ -283,7 +316,8 @@ cd desktop
   2. 首次来自新设备的请求会触发桌面端 2FA 审批弹窗，批准后自动加入本机信任名单，后续免重复确认。
 
 ### 第 4 步：日常监控、急停与故障排查
-- **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求并终止正在执行的子进程。
+- **一键急停**：任意时刻按下全局热键 **`Ctrl + Alt + Shift + K`**（或点击左下角「一键急停」），立即拒绝所有远端请求、终止正在执行的子进程并自动抬起所有按住的键鼠输入。
+- **任务中心与加速组件管理**：前往「**任务中心**」实时查看 GUI Agent 与 Game Automation 任务的步骤执行时间线、核验依据与审计事件，并对不可逆操作一键「确认并继续」或「中止」；前往「**设置 → 游戏感知加速组件**」可按需一键安装或开关 DXGI、OpenCV 与 ONNX Runtime 加速后端。
 - **改动审查、一键回滚与回收站管理**：在「**实时审计**」页切换至「**文件改动**」可查看每次 `fs_write_file` / `fs_edit_file` / `fs_move_file` / `fs_delete_file` 的红删绿增 Diff 并一键回滚至修改前快照（快照存于 `.cache/snapshots/`）；切换至「**回收站**」可扫描 `.mcp_trash/` 与 `.cache/trash/` 并查看占用空间，支持一键还原、单项彻底删除或一键清空全部；切换至「**Git 改动**」可直接查看项目或任意本地仓库的实时未提交改动 (`git status` / `git diff`)、工作区干净态提交速览与本地提交记录（选中提交后按文件清单 + Diff 行分片双层懒加载，支持路径搜索与图片对比）。
 - **版本更新日志**：点击左侧栏底部的 **`NekoPilot 0.9.6`** 版本号即可弹出版本更新日志窗口，浏览各版本特性迭代。
 - **排障定位**：
@@ -312,26 +346,30 @@ NekoPilot/
 ├── server/                      # Python MCP 核心引擎
 │   ├── pyproject.toml           # 依赖与 CLI 入口定义 (v0.9.6)
 │   ├── src/nekopilot/
+│   │   ├── _win_vc_runtime.py   # Windows System32 VC++ 运行时预加载（修复 ONNX/C++ 冲突）
 │   │   ├── cli.py               # init / check-config / serve CLI
 │   │   ├── config.py            # Pydantic 配置模型与 .env 密钥加载
-│   │   ├── runtime.py           # 运行态、急停锁、受管进程防复用追踪
-│   │   ├── server.py            # 双端口装配、无状态 HTTP 与日志分流
-│   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面与审计 SSE
-│   │   ├── modules/             # filesystem / terminal / gui / system / browser / image_utils 工具实现
-│   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / browser & gui guards
-│   └── tests/                   # 82+ 项安全、沙箱、OAuth、浏览器、视觉桥接、托盘唤醒与 GUI 单元测试
+│   │   ├── runtime.py           # 运行态、急停锁、受管进程防复用追踪与自动化护栏
+│   │   ├── server.py            # 双端口装配、无状态 HTTP、日志分流与优雅退出清理
+│   │   ├── admin_api.py         # 127.0.0.1:8766 隔离管理面、任务/加速组件与审计 SSE
+│   │   ├── modules/             # filesystem / terminal / gui / agent / game / system / browser / image_utils
+│   │   └── security/            # auth / oauth / device_trust / audit / change_tracker / automation & guards
+│   └── tests/                   # 214+ 项安全、沙箱、OAuth、Agent、Game、浏览器与视觉单元测试
 └── desktop/                     # Wails v2 原生 Windows 桌面控制端
-    ├── app.go / main.go         # Wails 绑定、热键急停与系统托盘
-    ├── build.ps1                # 一键构建脚本
+    ├── app.go / main.go         # Wails 绑定、并发安全桥接、热键急停与系统托盘
+    ├── build.ps1                # 一键构建与 -Portable 便携完整包打包脚本
+    ├── cmd/nekosign/            # Ed25519 发布签名与验签 CLI 工具
     ├── internal/
+    │   ├── bootstrap/           # 本地 Python 引擎一键初始化与依赖自检
     │   ├── configstore/         # 配置读写、.env 密钥隔离与自动迁移
-    │   ├── supervisor/          # Python 子进程守护与 server.log 5MB 轮转
+    │   ├── supervisor/          # Python 子进程守护、1MB 日志流与 server.log 5MB 轮转
     │   ├── tunnelmgr/           # Cloudflare / FRP 隧道托管、本机探测与日志管理
+    │   ├── updater/             # GitHub Releases 自动更新、SHA256 与 Ed25519 强制验签
     │   ├── webquota/            # Claude / ChatGPT Codex / Gemini 网页端额度监控与凭据捕获
     │   ├── adminclient/         # 本地管理面 API 客户端
     │   ├── gitinfo/             # 本地 Git 状态、Diff 与版本更新日志解析
     │   └── winnative/           # Windows 全局热键、提权自启与窗口原语
-    └── frontend/                # React 18 + TypeScript + TailwindCSS + Vite UI
+    └── frontend/                # React 18 + TypeScript + TailwindCSS + Vite UI（7 个主页面）
 ```
 
 ---
@@ -339,10 +377,10 @@ NekoPilot/
 ## 测试与验证
 
 ```powershell
-# 运行 Python 后端单元测试（97 passed, 2 skipped）
+# 运行 Python 后端单元测试（214 passed, 2 skipped）
 .\server\.venv\Scripts\python.exe -m pytest server\tests -v
 
-# 运行 Go 桌面端单元测试与静态检查
+# 运行 Go 桌面端单元测试与静态检查（9 个包全量通过）
 cd desktop
 go test -count=1 ./...
 go vet ./...
